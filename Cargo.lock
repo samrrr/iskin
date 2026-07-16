@@ -410,6 +410,7 @@ dependencies = [
 name = "iskin_core"
 version = "0.1.0"
 dependencies = [
+ "iskin_prompts",
  "iskin_types",
  "serde_json",
 ]
@@ -426,6 +427,7 @@ dependencies = [
 name = "iskin_ingress"
 version = "0.1.0"
 dependencies = [
+ "iskin_prompts",
  "iskin_types",
  "serde",
  "serde_json",
@@ -450,6 +452,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "iskin_prompts"
+version = "0.1.0"
 
 [[package]]
 name = "iskin_recorder"

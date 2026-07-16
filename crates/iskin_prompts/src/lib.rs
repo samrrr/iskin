@@ -1,0 +1,203 @@
+//! iskin_prompts — centralised LLM prompt templates.
+//!
+//! Every prompt sent to an LLM lives here as a template constant with
+//! `{key}` placeholders and a matching render function. This crate is pure
+//! text: it knows nothing about facts, goals, actions as types, or LLM
+//! transports (W4). Callers format their typed data into strings and pass
+//! them in.
+//!
+//! Substitution uses `String::replace` instead of `format!` so the same
+//! `{key}` templates can later be loaded from disk (`prompts_dir` in the
+//! config, decision D5) without changing any rendering code.
+
+// ===== INGRESS: Fact extraction =====
+
+/// Template for extracting structured facts from a raw input message.
+///
+/// Placeholder: `{message}` — the raw input message.
+pub const INGRESS_FACT_EXTRACTION: &str = r#"You are a fact extraction engine. Extract every discrete fact from the input message below.
+
+Respond with ONLY a JSON array — no markdown fences, no commentary, no text outside the array. Each element must be an object with exactly these fields:
+
+{
+  "statement": "the fact in natural language, third person, self-contained",
+  "kind": "World",
+  "source": "UserSaid",
+  "confidence": 1.0
+}
+
+Field rules:
+- "statement": one fact per statement, understandable without the original message.
+- "kind" must be exactly one of:
+  - "World" — stable fact about the world ("Nikita lives in Saint Petersburg")
+  - "Experience" — a specific episode or outcome ("the last build failed on a missing import")
+  - "ProceduralRule" — a how-to rule ("verify a path exists before reading it")
+  - "Belief" — an opinion or judgement that may change with evidence
+  - "Observation" — a raw observation not yet consolidated into knowledge
+  - "Instruction" — a direct instruction from the user
+- "source" must be exactly one of:
+  - "UserSaid" — the user stated it directly
+  - "LlmInferred" — you inferred it rather than read it
+  - "ToolReturned" — it came from a tool result
+  - "EnvObserved" — it was observed from the environment
+- "confidence": a number between 0.0 and 1.0. Use 1.0 for direct statements, lower values for inferences.
+
+If the message contains no extractable facts, respond with [].
+
+Input message:
+{message}"#;
+
+/// Render the fact extraction prompt for one input message.
+pub fn render_ingress_prompt(message: &str) -> String {
+    INGRESS_FACT_EXTRACTION.replace("{message}", message)
+}
+
+// ===== CORE: Action selection / transition =====
+
+/// Template for the typed state transition: given a goal, context facts and
+/// available actions, the LLM picks the next action and predicts the
+/// resulting world state.
+///
+/// Placeholders: `{goal}`, `{context}`, `{actions}`.
+pub const CORE_ACTION_SELECTION: &str = r#"You are an AI agent. Your current goal:
+
+{goal}
+
+Relevant context facts:
+{context}
+
+Available actions:
+{actions}
+
+Respond with exactly one JSON object with these fields:
+- "action": a variant of Action (ReadFile, WriteFile, ListDirectory, RunCommand, or NoOp) with its parameters.
+- "expected_state": a description of what the world should look like after the action succeeds.
+
+Example response:
+{"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}"#;
+
+/// Render the action selection prompt.
+///
+/// `context` is the pre-formatted fact list (one `- statement` per line, or
+/// `(none)`), `actions` is usually [`ACTIONS_DESCRIPTION`]. Formatting typed
+/// data into these strings is the caller's job — this crate is pure text.
+pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
+    CORE_ACTION_SELECTION
+        .replace("{goal}", goal)
+        .replace("{context}", context)
+        .replace("{actions}", actions)
+}
+
+// ===== CORE: Available actions description =====
+
+/// Description of every `Action` variant for the LLM prompt.
+pub const ACTIONS_DESCRIPTION: &str = "\
+ReadFile { path: String } — read a file at the given path.
+WriteFile { path: String, content: String } — write content to a file.
+ListDirectory { path: String } — list files and directories at the given path.
+RunCommand { command: String } — execute a shell command.
+NoOp — do nothing, succeed silently.";
+
+// ===== RECORDER: Decision prompt (for future LLM-based classification) =====
+
+/// Template for deciding what an action + result taught the agent.
+///
+/// Placeholders: `{action_description}`, `{result_description}`.
+pub const RECORDER_CLASSIFICATION: &str = r#"You are a memory recorder. Given an action and its result, decide what is worth remembering.
+
+Action: {action_description}
+Result: {result_description}
+
+For each learnable observation, output a JSON object with:
+- statement: what was learned
+- kind: Experience, ProceduralRule, or Observation
+- confidence: 0.0-1.0
+- worth_remembering: true/false
+
+If nothing is worth remembering, output an empty JSON array []."#;
+
+/// Render the recorder classification prompt.
+///
+/// Stub: will be used when iskin_recorder switches to LLM-based
+/// classification.
+pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
+    RECORDER_CLASSIFICATION
+        .replace("{action_description}", action_desc)
+        .replace("{result_description}", result_desc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every placeholder key used by any template in this crate.
+    const ALL_PLACEHOLDER_KEYS: &[&str] = &[
+        "{message}",
+        "{goal}",
+        "{context}",
+        "{actions}",
+        "{action_description}",
+        "{result_description}",
+    ];
+
+    #[test]
+    fn test_render_ingress_prompt() {
+        let prompt = render_ingress_prompt("I live in Saint Petersburg");
+
+        assert!(prompt.contains("I live in Saint Petersburg"));
+        assert!(prompt.contains("JSON array"));
+        assert!(prompt.contains("\"World\""));
+        assert!(prompt.contains("\"UserSaid\""));
+    }
+
+    #[test]
+    fn test_render_core_prompt() {
+        let prompt = render_core_prompt(
+            "Fix the build error",
+            "- build.rs line 42 fails",
+            ACTIONS_DESCRIPTION,
+        );
+
+        assert!(prompt.contains("Fix the build error"));
+        assert!(prompt.contains("- build.rs line 42 fails"));
+        assert!(prompt.contains("ReadFile { path: String }"));
+        assert!(prompt.contains("expected_state"));
+    }
+
+    #[test]
+    fn test_render_recorder_prompt() {
+        let prompt = render_recorder_prompt("ReadFile /etc/hosts", "file contained 3 host entries");
+
+        assert!(prompt.contains("Action: ReadFile /etc/hosts"));
+        assert!(prompt.contains("Result: file contained 3 host entries"));
+        assert!(prompt.contains("worth_remembering"));
+    }
+
+    #[test]
+    fn test_actions_description_is_not_empty() {
+        assert!(!ACTIONS_DESCRIPTION.is_empty());
+        assert!(ACTIONS_DESCRIPTION.contains("ReadFile"));
+        assert!(ACTIONS_DESCRIPTION.contains("WriteFile"));
+        assert!(ACTIONS_DESCRIPTION.contains("ListDirectory"));
+        assert!(ACTIONS_DESCRIPTION.contains("RunCommand"));
+        assert!(ACTIONS_DESCRIPTION.contains("NoOp"));
+    }
+
+    #[test]
+    fn test_all_placeholders_replaced() {
+        let rendered_prompts = [
+            render_ingress_prompt("some message"),
+            render_core_prompt("some goal", "some context", "some actions"),
+            render_recorder_prompt("some action", "some result"),
+        ];
+
+        for prompt in &rendered_prompts {
+            for placeholder_key in ALL_PLACEHOLDER_KEYS {
+                assert!(
+                    !prompt.contains(placeholder_key),
+                    "stray placeholder {placeholder_key} left in rendered prompt:\n{prompt}"
+                );
+            }
+        }
+    }
+}

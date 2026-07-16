@@ -1,0 +1,7 @@
+[package]
+name = "iskin_prompts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# No dependencies — pure string templates and substitution (W4).

@@ -8,44 +8,11 @@ mod parse;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use iskin_prompts::render_ingress_prompt;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest};
 use iskin_types::{EntityId, Fact, FactId, Timestamp};
 
 use crate::parse::{parse_fact_extraction_response, ParsedFact};
-
-/// Instructions for the LLM on how to extract facts. The input message is
-/// appended after this header by [`build_extraction_prompt`].
-const FACT_EXTRACTION_PROMPT_HEADER: &str = r#"You are a fact extraction engine. Extract every discrete fact from the input message below.
-
-Respond with ONLY a JSON array — no markdown fences, no commentary, no text outside the array. Each element must be an object with exactly these fields:
-
-{
-  "statement": "the fact in natural language, third person, self-contained",
-  "kind": "World",
-  "source": "UserSaid",
-  "confidence": 1.0
-}
-
-Field rules:
-- "statement": one fact per statement, understandable without the original message.
-- "kind" must be exactly one of:
-  - "World" — stable fact about the world ("Nikita lives in Saint Petersburg")
-  - "Experience" — a specific episode or outcome ("the last build failed on a missing import")
-  - "ProceduralRule" — a how-to rule ("verify a path exists before reading it")
-  - "Belief" — an opinion or judgement that may change with evidence
-  - "Observation" — a raw observation not yet consolidated into knowledge
-  - "Instruction" — a direct instruction from the user
-- "source" must be exactly one of:
-  - "UserSaid" — the user stated it directly
-  - "LlmInferred" — you inferred it rather than read it
-  - "ToolReturned" — it came from a tool result
-  - "EnvObserved" — it was observed from the environment
-- "confidence": a number between 0.0 and 1.0. Use 1.0 for direct statements, lower values for inferences.
-
-If the message contains no extractable facts, respond with [].
-
-Input message:
-"#;
 
 /// Layer 1 of the cognitive architecture: turns raw input messages into
 /// structured [`Fact`] values via LLM extraction.
@@ -95,7 +62,7 @@ impl IngressEngine {
         }
 
         let request = LlmRequest {
-            prompt: build_extraction_prompt(trimmed_message),
+            prompt: render_ingress_prompt(trimmed_message),
         };
         let response = self.llm_caller.call(request)?;
 
@@ -132,11 +99,6 @@ impl IngressEngine {
             recorded_at,
         }
     }
-}
-
-/// Assemble the full extraction prompt: instructions header + input message.
-fn build_extraction_prompt(message: &str) -> String {
-    format!("{FACT_EXTRACTION_PROMPT_HEADER}{message}")
 }
 
 /// Current wall-clock time as a Unix timestamp in seconds.

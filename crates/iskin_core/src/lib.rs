@@ -9,6 +9,7 @@
 //! Pipeline: ingress → facts → store → push context → typed transition
 //! → action → record.
 
+use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
 use iskin_types::traits::{EntityGraph, FactStore, LlmCaller, LlmRequest, Selector, ToolExecutor};
 use iskin_types::{Action, ActionResult, Fact, FactId, Goal, IskinError, Transition};
 
@@ -21,13 +22,6 @@ pub struct RunResult {
     /// Result of executing the action (ok + output, or failure).
     pub action_result: ActionResult,
 }
-
-/// Description of available actions for the LLM prompt.
-const AVAILABLE_ACTIONS_DESCRIPTION: &str = "\
-ReadFile { path: String } — read a file at the given path.
-WriteFile { path: String, content: String } — write content to a file.
-ListDirectory { path: String } — list files and directories at the given path.
-RunCommand { command: String } — execute a shell command.";
 
 /// The main loop assembler. Connects all layers through `iskin_types` traits.
 ///
@@ -105,42 +99,25 @@ impl AgentCore {
     }
 }
 
-/// Assemble a structured prompt for the LLM.
+/// Assemble the action selection prompt for the LLM.
 ///
-/// The prompt includes the current goal, relevant context facts, available
-/// actions, and the expected JSON response format. The LLM responds with a
-/// `Transition` — an action to take and the expected world state afterwards.
+/// Formats the context facts into a text list (the prompt template in
+/// `iskin_prompts` is pure text and knows nothing about `Fact`), then
+/// renders the template with the goal, context, and available actions.
+/// The LLM responds with a `Transition` — an action to take and the
+/// expected world state afterwards.
 fn build_prompt(goal: &Goal, context_facts: &[Fact]) -> String {
-    let mut prompt = String::new();
-    prompt.push_str("You are an AI agent. Your current goal:\n\n");
-    prompt.push_str(&goal.statement);
-    prompt.push_str("\n\nRelevant context facts:\n");
-
-    if context_facts.is_empty() {
-        prompt.push_str("(none)\n");
+    let context_text = if context_facts.is_empty() {
+        "(none)".to_string()
     } else {
-        for fact in context_facts {
-            prompt.push_str("- ");
-            prompt.push_str(&fact.statement);
-            prompt.push('\n');
-        }
-    }
+        context_facts
+            .iter()
+            .map(|fact| format!("- {}", fact.statement))
+            .collect::<Vec<String>>()
+            .join("\n")
+    };
 
-    prompt.push_str("\nAvailable actions:\n");
-    prompt.push_str(AVAILABLE_ACTIONS_DESCRIPTION);
-    prompt.push_str(
-        "\n\nRespond with exactly one JSON object with these fields:\n\
-         - \"action\": a variant of Action (ReadFile, WriteFile, or RunCommand) \
-         with its parameters.\n\
-         - \"expected_state\": a description of what the world should look like \
-         after the action succeeds.\n\
-         \nExample response:\n",
-    );
-    prompt.push_str(
-        r#"{"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}"#,
-    );
-
-    prompt
+    render_core_prompt(&goal.statement, &context_text, ACTIONS_DESCRIPTION)
 }
 
 /// Parse the LLM's raw text response into a typed `Transition`.

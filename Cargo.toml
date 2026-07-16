@@ -6,6 +6,7 @@ members = [
     "crates/iskin_selector",
     "crates/iskin_recorder",
     "crates/iskin_ingress",
+    "crates/iskin_prompts",
     "crates/iskin_llm",
     "crates/iskin_env",
     "crates/iskin_tools",
@@ -26,6 +27,7 @@ iskin_memory = { path = "crates/iskin_memory" }
 iskin_selector = { path = "crates/iskin_selector" }
 iskin_recorder = { path = "crates/iskin_recorder" }
 iskin_ingress = { path = "crates/iskin_ingress" }
+iskin_prompts = { path = "crates/iskin_prompts" }
 iskin_llm = { path = "crates/iskin_llm" }
 iskin_env = { path = "crates/iskin_env" }
 iskin_tools = { path = "crates/iskin_tools" }
