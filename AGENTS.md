@@ -7,6 +7,8 @@ Not "chat history + tools" — a cognitive system with factual memory, parallel 
 
 ## 🧱 Fundamental Design Principles
 
+**⛔ P1-P25 are immutable by LLMs.** Only Nikita modifies these. Neither the parent agent nor sub-agents may add, remove, or renumber principles in this series.
+
 ### P1 — KISS (Keep It Simple, Stupid)
 Every component starts as the simplest thing that works. Before making it smarter: show me the bug, the benchmark, or the crash. No evidence → no change. You aren't gonna need it later.
 
@@ -73,52 +75,6 @@ Readability beats performance until profiling proves otherwise. No optimization 
 ### P20 — Write Automated Tests
 LLMs change code aggressively. Tests are the only safety net. Every public function has a test. Every bug fix adds a regression test first. If an LLM can break it, a test must catch it.
 
-### P26 — Three Test Types, Two Automatic + One Manual
-
-Tests are divided into three types.
-
-| Type | Name | What it checks | Rot resistance | Run by |
-|---|---|---|---|---|
-| 1 | Unit | Individual function logic | ✅ Immune — tests code, not LLM | Everyone |
-| 2 | Integration (reach LLM) | Binary starts, loads config, assembles context, reaches LlmCaller with non-empty prompt | ✅ Immune — checks pipeline liveness, not LLM output quality | Everyone |
-| 3 | Integration (LLM) | Full pipeline, real LLM response, filesystem result afterward | ⚠️ Prompt changes → expected behaviour shifts | **ONLY Nikita** |
-
-**Type 2 mechanism:** binary `iskin` accepts `--dry-run`. In this mode, the pipeline runs normally up to the LLM call boundary — then instead of calling DeepSeek, it validates that the assembled prompt is non-empty and reports success. No tokens consumed, no scripted responses to maintain.
-
-```rust
-// crates/iskin/tests/reaches_llm.rs
-#[test]
-fn hello_world_reaches_llm() {
-    let sandbox = TempDir::new().unwrap();
-    // set up project/config/memory dirs
-    let output = Command::new(env!("CARGO_BIN_EXE_iskin"))
-        .arg("--workspace").arg(&project)
-        .arg("--config").arg(&config)
-        .arg("--memory").arg(&memory)
-        .arg("--goal").arg("Create Rust hello world")
-        .arg("--dry-run")
-        .output().unwrap();
-    assert!(output.status.success());
-    // Binary printed: dry-run: prompt assembled — N chars
-}
-```
-
-**Type 3 mechanism:** tests compile always, use `#[ignore]`, call real LLM:
-
-```rust
-// crates/iskin/tests/hello_world_real.rs
-#[test]
-#[ignore = "LLM tokens — run: cargo test --test hello_world_real -- --ignored"]
-fn hello_world_creates_project() {
-    // Same setup, no --dry-run → real LLM, real filesystem result
-    assert!(project.join("src/main.rs").exists());
-}
-```
-
-**Command mapping:**
-- Sub-agents and CI: `cargo test --workspace` (types 1 + 2)
-- Nikita manually: `cargo test --workspace -- --ignored` (types 1 + 2 + 3)
-
 ### P21 — BSR (Boy Scout Rule)
 LLMs generate mess quickly — extra variables, dead paths, over-nested logic. Before committing any change: look at the touched file. Is there something worse than when you found it? Fix it. The LLM has the context right now — use it.
 
@@ -150,9 +106,6 @@ Strictly downward, no cycles: `iskin → iskin_core → {ingress, selector, reco
 ### W5 — Naming
 Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.
 
-### W5 — Naming
-Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.
-
 ## 🧠 Knowledge Representation
 
 ### P24 — Tags vs. Entities (Knowledge Principle)
@@ -160,3 +113,51 @@ Tags are flat orphan strings: anything on anything, no identity, no structure. E
 
 ### P25 — Facts Bind to Entities, Not to Text
 Every fact in the world model carries an `entities` field referencing the entity graph. A fact without entity bindings is invisible to the selector — it cannot be surfaced in context because the system cannot determine when it is relevant. Text search is not a substitute: "Cargo.toml" as a substring match on a statement reconnects manually what the entity graph maintains structurally.
+
+## 📋 Project-Specific Rules
+
+Rules in this section are IskIn-specific — not universal programming principles. They may be added or revised as the project evolves, but only by Nikita or with Nikita's explicit approval.
+
+### TR1 — Three Test Types
+
+Tests are divided into three types.
+
+| Type | Name | What it checks | Rot resistance | Run by |
+|---|---|---|---|---|
+| 1 | Unit | Individual function logic | ✅ Immune — tests code, not LLM | Everyone |
+| 2 | Integration (reach LLM) | Binary starts, loads config, assembles context, reaches LlmCaller with non-empty prompt | ✅ Immune — checks pipeline liveness, not LLM output quality | Everyone |
+| 3 | Integration (LLM) | Full pipeline, real LLM response, filesystem result afterward | ⚠️ Prompt changes → expected behaviour shifts | **ONLY Nikita** |
+
+**Type 2 mechanism:** binary `iskin` accepts `--dry-run`. In this mode, the pipeline runs normally up to the LLM call boundary — then instead of calling DeepSeek, it validates that the assembled prompt is non-empty and reports success. No tokens consumed, no scripted responses to maintain.
+
+```rust
+// crates/iskin/tests/reaches_llm.rs
+#[test]
+fn hello_world_reaches_llm() {
+    let sandbox = TempDir::new().unwrap();
+    // set up project/config/memory dirs
+    let output = Command::new(env!("CARGO_BIN_EXE_iskin"))
+        .arg("--workspace").arg(&project)
+        .arg("--config").arg(&config)
+        .arg("--memory").arg(&memory)
+        .arg("--goal").arg("Create Rust hello world")
+        .arg("--dry-run")
+        .output().unwrap();
+    assert!(output.status.success());
+}
+```
+
+**Type 3 mechanism:** tests compile always, use `#[ignore]`, call real LLM:
+
+```rust
+#[test]
+#[ignore = "LLM tokens — run: cargo test --test hello_world_real -- --ignored"]
+fn hello_world_creates_project() {
+    // Same setup, no --dry-run → real LLM, real filesystem result
+    assert!(project.join("src/main.rs").exists());
+}
+```
+
+**Command mapping:**
+- Sub-agents and CI: `cargo test --workspace` (types 1 + 2)
+- Nikita manually: `cargo test --workspace -- --ignored` (types 1 + 2 + 3)
