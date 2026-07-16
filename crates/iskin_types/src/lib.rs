@@ -5,6 +5,7 @@
 //! path per type (`iskin_types::Fact`, never `iskin_memory::Fact`).
 
 pub mod action;
+pub mod env;
 pub mod fact;
 pub mod goal;
 pub mod relation;
@@ -12,6 +13,7 @@ pub mod stream;
 pub mod traits;
 
 pub use action::{Action, ActionResult, Transition};
+pub use env::{FileEntry, FileMetadata};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
 pub use relation::Relation;

@@ -1,6 +1,7 @@
 //! Traits — the seams between crates. `iskin_core` wires implementations together.
 
 use crate::action::{Action, ActionResult};
+use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact, FactId};
 use crate::goal::Goal;
 
@@ -52,6 +53,19 @@ pub trait LlmCaller {
 pub trait Environment {
     /// Snapshot the environment as facts (files, system, installed programs).
     fn observe(&self) -> Result<Vec<Fact>, IskinError>;
+
+    /// Read a file within the workspace, truncated to `max_bytes` at a character boundary.
+    fn read_file(&self, path: &str, max_bytes: usize) -> Result<String, IskinError>;
+
+    /// List entries in a directory within the workspace.
+    fn list_directory(&self, path: &str) -> Result<Vec<FileEntry>, IskinError>;
+
+    /// Check whether a path exists within the workspace.
+    /// Returns `false` for paths that escape the workspace root or cannot be resolved.
+    fn file_exists(&self, path: &str) -> bool;
+
+    /// Get metadata for a file or directory within the workspace.
+    fn file_metadata(&self, path: &str) -> Result<FileMetadata, IskinError>;
 }
 
 /// Action executor. Implemented by `iskin_tools`. All mutations go through here.
