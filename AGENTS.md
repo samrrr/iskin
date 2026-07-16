@@ -73,6 +73,32 @@ Readability beats performance until profiling proves otherwise. No optimization 
 ### P20 — Write Automated Tests
 LLMs change code aggressively. Tests are the only safety net. Every public function has a test. Every bug fix adds a regression test first. If an LLM can break it, a test must catch it.
 
+### P26 — Three Test Types, Two Run Targets
+
+Tests are divided into three types. The boundary is who pays for the run.
+
+| Type | Name | Description | Run by |
+|---|---|---|---|
+| 1 | Unit tests | No external deps, fast, in-memory | Everyone |
+| 2 | Integration tests (no LLM) | Cross-crate, mocks for LLM/FS/network | Everyone |
+| 3 | Integration tests WITH LLM | Real LLM API calls, consume paid tokens | **ONLY Nikita**, manually |
+
+**Mechanism:** type 3 tests use the `#[ignore]` attribute. They ALWAYS compile (no bitrot), but never run automatically:
+
+```rust
+#[test]
+#[ignore = "paid LLM tokens — run manually: cargo test --workspace -- --ignored"]
+fn test_full_pipeline_with_real_llm() { ... }
+```
+
+**Command mapping:**
+- Sub-agents and CI: `cargo test --workspace` (compiles all, runs types 1+2)
+- Nikita manually: `cargo test --workspace -- --ignored` (runs types 1+2+3)
+
+**Rationale:** type 3 tests consume paid API tokens (DeepSeek). Compilation ensures they don't bitrot silently. `#[ignore]` ensures they never burn tokens without explicit human intent.
+
+**When to write a type 3 test:** only for end-to-end validation that cannot be mocked: prompt quality regressions, response format drift, latency SLOs. Most integration tests stay type 2 with mock LLM responses.
+
 ### P21 — BSR (Boy Scout Rule)
 LLMs generate mess quickly — extra variables, dead paths, over-nested logic. Before committing any change: look at the touched file. Is there something worse than when you found it? Fix it. The LLM has the context right now — use it.
 
