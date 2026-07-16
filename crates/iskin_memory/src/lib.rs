@@ -401,6 +401,13 @@ impl FactStore for WorldModel {
     fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError> {
         Ok(self.facts.get(&id).cloned())
     }
+
+    fn all(&self) -> Result<Vec<Fact>, IskinError> {
+        let mut all_facts: Vec<Fact> = self.facts.values().cloned().collect();
+        // Deterministic order: HashMap iteration order is random.
+        all_facts.sort_by_key(|fact| fact.id.0);
+        Ok(all_facts)
+    }
 }
 
 impl EntityGraph for WorldModel {
@@ -411,6 +418,25 @@ impl EntityGraph for WorldModel {
             .filter(|relation_entry| relation_entry.from == id && relation_entry.kind == relation)
             .map(|relation_entry| relation_entry.to)
             .collect())
+    }
+
+    fn neighbors(&self, id: EntityId) -> Result<Vec<EntityId>, IskinError> {
+        let mut neighbor_ids: Vec<EntityId> = self
+            .relations
+            .iter()
+            .filter_map(|relation_entry| {
+                if relation_entry.from == id {
+                    Some(relation_entry.to)
+                } else if relation_entry.to == id {
+                    Some(relation_entry.from)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        neighbor_ids.sort_by_key(|entity_id| entity_id.0);
+        neighbor_ids.dedup();
+        Ok(neighbor_ids)
     }
 }
 

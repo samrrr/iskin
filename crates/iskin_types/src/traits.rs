@@ -22,6 +22,8 @@ pub enum IskinError {
 pub trait FactStore {
     fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError>;
     fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError>;
+    /// All stored facts. The selector scans these to score relevance.
+    fn all(&self) -> Result<Vec<Fact>, IskinError>;
     // TODO: query by entity / kind / time window, decay refresh,
     // contradiction flagging, "as of" versioned queries.
 }
@@ -59,12 +61,21 @@ pub trait ToolExecutor {
 
 /// Push-based context selection. Implemented by `iskin_selector`.
 pub trait Selector {
-    /// Pick the facts relevant to `goal`, at most `limit` items.
-    fn select(&self, goal: &Goal, limit: usize) -> Result<Vec<Fact>, IskinError>;
+    /// Pick the facts relevant to `goal` from `fact_store`, expanding over
+    /// `entity_graph` to reach facts bound to related entities.
+    fn select(
+        &self,
+        goal: &Goal,
+        fact_store: &dyn FactStore,
+        entity_graph: &dyn EntityGraph,
+    ) -> Result<Vec<Fact>, IskinError>;
 }
 
 /// Entity-graph traversal. Implemented by `iskin_memory`.
 pub trait EntityGraph {
     /// Entities directly related to `id` by the given relation kind.
     fn related(&self, id: EntityId, relation: &str) -> Result<Vec<EntityId>, IskinError>;
+    /// Entities directly connected to `id` by any relation, in either
+    /// direction. Used by the selector to expand context over the graph.
+    fn neighbors(&self, id: EntityId) -> Result<Vec<EntityId>, IskinError>;
 }
