@@ -409,6 +409,9 @@ name = "iskin_ingress"
 version = "0.1.0"
 dependencies = [
  "iskin_types",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
