@@ -1,6 +1,250 @@
-//! Thin entry point: config, CLI, starts `iskin_core`.
+//! iskin — binary entry point.
+//!
+//! Milestone 1 demo: a hardcoded end-to-end pipeline run. No CLI, no config
+//! file, no chat. Wires every crate together and pursues one fixed goal:
+//! create a Rust hello-world project in a scratch workspace.
+//!
+//! Pipeline per step: ingress facts → store → push-select context → LLM
+//! transition → execute action → feed the result back as a fact.
+//!
+//! Requires the `DEEPSEEK_API_KEY` environment variable.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use iskin_core::AgentCore;
+use iskin_env::Env;
+use iskin_ingress::IngressEngine;
+use iskin_llm::DeepSeekClient;
+use iskin_memory::WorldModel;
+use iskin_selector::PushSelector;
+use iskin_tools::ToolExecutorImpl;
+use iskin_types::config::{LayerSettings, Limits};
+use iskin_types::traits::{EntityGraph, IskinError};
+use iskin_types::{
+    Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
+};
+
+/// Scratch workspace for the demo run. Hardcoded — demo only (see D5 for
+/// where real configuration will come from).
+const DEMO_WORKSPACE: &str = "/tmp/iskin_demo";
+
+/// Maximum pipeline iterations before giving up on the goal.
+const MAX_STEPS: usize = 8;
+
+/// How many facts the push selector may pack into one context block.
+const SELECTOR_MAX_FACTS: usize = 20;
+
+/// Maximum characters of an action result quoted back into a feedback fact.
+const RESULT_SUMMARY_MAX_CHARS: usize = 400;
+
+/// Hardcoded demo goal.
+const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current directory. \
+     Write Cargo.toml and src/main.rs (paths relative to the workspace root, \
+     one WriteFile action per file). Then run `cargo build` with RunCommand \
+     to verify it compiles. Once the build has succeeded, respond with NoOp.";
+
+/// Entity graph with no edges. The demo binds every fact to a single session
+/// entity and records no relations, so graph expansion has nothing to add.
+struct EmptyEntityGraph;
+
+impl EntityGraph for EmptyEntityGraph {
+    fn related(&self, _id: EntityId, _relation: &str) -> Result<Vec<EntityId>, IskinError> {
+        Ok(Vec::new())
+    }
+
+    fn neighbors(&self, _id: EntityId) -> Result<Vec<EntityId>, IskinError> {
+        Ok(Vec::new())
+    }
+}
 
 fn main() {
-    // TODO: load config, parse CLI args, start iskin_core main loop.
-    println!("iskin: skeleton");
+    let api_key = match std::env::var("DEEPSEEK_API_KEY") {
+        Ok(key) if !key.trim().is_empty() => key,
+        _ => {
+            eprintln!("iskin demo: DEEPSEEK_API_KEY environment variable is not set");
+            eprintln!("usage: DEEPSEEK_API_KEY=sk-... cargo run --bin iskin");
+            std::process::exit(2);
+        }
+    };
+
+    if let Err(error) = run_demo(&api_key) {
+        eprintln!("iskin demo failed: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Wire all crates together and loop the pipeline until the LLM reports the
+/// goal complete (NoOp) or `MAX_STEPS` is exhausted.
+fn run_demo(api_key: &str) -> Result<(), IskinError> {
+    let workspace = PathBuf::from(DEMO_WORKSPACE);
+    std::fs::create_dir_all(&workspace).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create workspace '{}': {error}",
+            workspace.display()
+        ))
+    })?;
+
+    // RunCommand executes in the process working directory; move it into the
+    // workspace so commands like `cargo build` act on the demo project.
+    std::env::set_current_dir(&workspace).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot enter workspace '{}': {error}",
+            workspace.display()
+        ))
+    })?;
+
+    // ── wiring ─────────────────────────────────────────────────────────
+    let settings = Arc::new(LayerSettings::test_default());
+
+    // World model doubles as the fact store. Facts must be bound to an
+    // existing entity (P25), so a session entity is registered up front.
+    let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
+    let session_entity = world_model.add_entity("session:demo", "session")?;
+
+    let ingress_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
+    let ingress = IngressEngine::new(Box::new(ingress_llm), vec![session_entity]);
+
+    let core_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
+    let selector = PushSelector {
+        max_facts: SELECTOR_MAX_FACTS,
+    };
+    let mut core = AgentCore::new(
+        Box::new(world_model),
+        Box::new(core_llm),
+        Box::new(selector),
+        Box::new(EmptyEntityGraph),
+        Arc::new(Limits::test_default()),
+    );
+
+    let env = Env::new(workspace.clone());
+    let mut tools = ToolExecutorImpl::new(Box::new(env), workspace.clone());
+
+    let goal = Goal {
+        id: GoalId(1),
+        statement: GOAL_STATEMENT.to_string(),
+        parent: None,
+    };
+
+    println!("iskin demo: workspace {}", workspace.display());
+    println!("goal: {}", goal.statement);
+
+    // ── ingress: goal statement → structured facts ─────────────────────
+    println!("\n[ingress] extracting facts from the goal statement...");
+    let mut pending_facts = ingress.ingest(&goal.statement)?;
+    for fact in &pending_facts {
+        println!(
+            "  fact ({:?}, {:.2}): {}",
+            fact.kind, fact.confidence, fact.statement
+        );
+    }
+
+    // ── main loop ──────────────────────────────────────────────────────
+    for step in 1..=MAX_STEPS {
+        println!("\n[step {step}] running pipeline...");
+        let result = match core.run_once(std::mem::take(&mut pending_facts), &goal, &mut tools) {
+            Ok(result) => result,
+            // Storage failures mean the world model is broken — stop.
+            Err(error @ IskinError::Storage(_)) => return Err(error),
+            // LLM hiccups and rejected actions are survivable: tell the
+            // model what happened and try the next step.
+            Err(error) => {
+                eprintln!("  step failed: {error}");
+                pending_facts.push(observation_fact(
+                    format!("Step {step} failed with error: {error}"),
+                    FactKind::Experience,
+                    session_entity,
+                ));
+                continue;
+            }
+        };
+
+        println!("  action:   {:?}", result.action);
+        println!("  expected: {}", result.transition.expected_state);
+        println!(
+            "  result:   {}",
+            truncate_chars(&result.action_result.summary(), RESULT_SUMMARY_MAX_CHARS)
+        );
+
+        if result.action == Action::NoOp {
+            println!("\niskin demo: goal reported complete (NoOp) after {step} step(s)");
+            println!("check {} for the generated project", workspace.display());
+            return Ok(());
+        }
+
+        pending_facts.push(feedback_fact(
+            step,
+            &result.action,
+            &result.action_result,
+            session_entity,
+        ));
+    }
+
+    println!("\niskin demo: stopped after {MAX_STEPS} steps without the goal being reported done");
+    println!("check {} for partial results", workspace.display());
+    Ok(())
+}
+
+/// Build a feedback fact describing an executed action and its outcome, so
+/// the next pipeline step can see what already happened.
+fn feedback_fact(step: usize, action: &Action, result: &ActionResult, entity: EntityId) -> Fact {
+    let status = if result.is_success() {
+        "succeeded"
+    } else {
+        "failed"
+    };
+    let statement = format!(
+        "Step {step}: action {} {status} with output: {}",
+        action_summary(action),
+        truncate_chars(&result.summary(), RESULT_SUMMARY_MAX_CHARS),
+    );
+    observation_fact(statement, FactKind::Observation, entity)
+}
+
+/// Build a fact bound to the demo session entity. The store assigns the
+/// real id on insert.
+fn observation_fact(statement: String, kind: FactKind, entity: EntityId) -> Fact {
+    Fact {
+        id: FactId(0),
+        kind,
+        source: FactSource::ToolReturned,
+        entities: vec![entity],
+        statement,
+        confidence: 1.0,
+        valid_from: None,
+        valid_until: None,
+        recorded_at: current_unix_timestamp(),
+    }
+}
+
+/// Human-readable one-line summary of an action.
+fn action_summary(action: &Action) -> String {
+    match action {
+        Action::ReadFile { path } => format!("ReadFile {path}"),
+        Action::WriteFile { path, .. } => format!("WriteFile {path}"),
+        Action::ListDirectory { path } => format!("ListDirectory {path}"),
+        Action::RunCommand { command } => format!("RunCommand `{command}`"),
+        Action::NoOp => "NoOp".to_string(),
+    }
+}
+
+/// Truncate text to at most `max_chars` characters (not bytes, so multi-byte
+/// code points are never split), appending a marker when truncated.
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut truncated: String = trimmed.chars().take(max_chars).collect();
+    truncated.push_str(" [...truncated]");
+    truncated
+}
+
+/// Current wall-clock time as a Unix timestamp in seconds.
+fn current_unix_timestamp() -> Timestamp {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is set before the Unix epoch")
+        .as_secs() as Timestamp
 }

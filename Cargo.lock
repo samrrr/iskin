@@ -404,6 +404,20 @@ name = "iskin"
 version = "0.1.0"
 dependencies = [
  "iskin_core",
+ "iskin_env",
+ "iskin_ingress",
+ "iskin_llm",
+ "iskin_memory",
+ "iskin_selector",
+ "iskin_tools",
+ "iskin_types",
+]
+
+[[package]]
+name = "iskin_config"
+version = "0.1.0"
+dependencies = [
+ "iskin_types",
 ]
 
 [[package]]
@@ -484,6 +498,7 @@ name = "iskin_types"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
