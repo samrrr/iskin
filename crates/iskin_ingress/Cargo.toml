@@ -1,0 +1,7 @@
+[package]
+name = "iskin_ingress"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iskin_types.workspace = true

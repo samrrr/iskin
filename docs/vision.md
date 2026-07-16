@@ -62,9 +62,16 @@ After every action, a separate LLM call evaluates: "Is there anything in this ac
 - **Verify, don't trust.** Every action has an expected outcome. If state doesn't match expectation — flag, don't continue.
 - **Learn once, remember forever.** A mistake made is a fact stored. A solution found is a procedure saved.
 
+## Implementation
+
+**The project is written in pure Rust.** Decided 2026-07-16 (see `docs/decisions.md`). No Python sidecars, no external orchestration frameworks. Reference projects (Engram, MemoryOS, NEXUS, SUBIT-64, Agento, Hindsight) are idea and schema sources only — their code is not used.
+
+Component map and workspace layout: `docs/architecture.md`.
+
 ## References
 
 See research session 2026-07-15 in `memory/2026-07-15.md` for:
 - Existing component projects (Engram, MemoryOS, NEXUS, SUBIT-64, Agento, Hindsight)
-- Assembly strategy (LangGraph + MemoryOS + SUBIT-64 + NEXUS + Agento + Hindsight)
 - DeepSeek shared chat analysis of agent architectures
+
+Note: the original "assembly strategy" (LangGraph + existing Python components) from that session is superseded by the Rust decision.

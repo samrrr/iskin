@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/iskin_types",
+    "crates/iskin_memory",
+    "crates/iskin_selector",
+    "crates/iskin_recorder",
+    "crates/iskin_ingress",
+    "crates/iskin_llm",
+    "crates/iskin_env",
+    "crates/iskin_tools",
+    "crates/iskin_core",
+    "crates/iskin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+iskin_types = { path = "crates/iskin_types" }
+iskin_memory = { path = "crates/iskin_memory" }
+iskin_selector = { path = "crates/iskin_selector" }
+iskin_recorder = { path = "crates/iskin_recorder" }
+iskin_ingress = { path = "crates/iskin_ingress" }
+iskin_llm = { path = "crates/iskin_llm" }
+iskin_env = { path = "crates/iskin_env" }
+iskin_tools = { path = "crates/iskin_tools" }
+iskin_core = { path = "crates/iskin_core" }

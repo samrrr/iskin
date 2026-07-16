@@ -1,0 +1,7 @@
+[package]
+name = "iskin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iskin_core.workspace = true

@@ -1,5 +1,7 @@
 # IskIn Architecture — Component Map
 
+**Language: Rust.** The project is implemented in pure Rust — no Python sidecars, no external orchestration frameworks. Existing projects listed below (Engram, MemoryOS, NEXUS, Hindsight, etc.) are **idea and schema references only**; their code is not used.
+
 ## The 7-Layer Cognitive Architecture
 
 Each layer is a designed system component. The LLM is not the architecture — it executes within it.
@@ -24,7 +26,7 @@ Each layer is a designed system component. The LLM is not the architecture — i
 | **Hindsight** | 91.4% LongMemEval | Fact-belief separation, confidence scoring, temporal entity graphs |
 | **OpenClaw Supermemory** | — | Atomic facts, relational versioning, machine-time queries |
 
-**Design decision:** Engram for extraction speed and accuracy. Hindsight for belief modeling (what the agent thinks vs. what it knows).
+**Design decision:** own Rust implementation. Borrow Engram's 5-dimension extraction schema and Hindsight's fact-belief separation (what the agent thinks vs. what it knows).
 
 ---
 
@@ -47,7 +49,7 @@ Each layer is a designed system component. The LLM is not the architecture — i
 | **Vektori** | 3-layer: Facts (L0) → Episodes (L1) → Sentences (L2), SQLite→Postgres/Neo4j/Qdrant | — |
 | **nram** | 4 memory types (conversation, corpus, procedural rules, persona), dream-cycle consolidation | — |
 
-**Design decision:** MemoryOS for speed (78ms queries). Vektori's 3-layer model for long-term structure (facts → patterns → raw).
+**Design decision:** own Rust store (SQLite via `rusqlite`, behind a `FactStore` trait). Borrow MemoryOS's Ebbinghaus decay + temporal graph and Vektori's 3-layer model (facts → patterns → raw).
 
 ---
 
@@ -115,7 +117,7 @@ Expected new state: build.rs shows the mismatch between old type name and new de
 | **NEXUS** | Chief of Staff pattern, 40-60% timeline compression via parallelism |
 | **OpenSwarm** | Local orchestrator for agent swarms, monitoring + coordination |
 
-**Design decision:** NEXUS for goal decomposition and stream dispatch.
+**Design decision:** own tokio-based orchestrator (tasks + channels). Borrow NEXUS's Chief-of-Staff pattern for goal decomposition and stream dispatch.
 
 ---
 
@@ -172,50 +174,83 @@ Reason: Consistent progress pattern. All actions are read-only, relevant to goal
 | **nram** | Dream-cycle consolidation while idle |
 | **Evolving Memory (CTE)** | SWS/REM/Consolidation cycles, procedural memory formation |
 
-**Design decision:** Hindsight for classification (facts vs. beliefs), CTE dream cycles for consolidation.
+**Design decision:** own Rust implementation. Borrow Hindsight's classification scheme (facts vs. beliefs) and CTE's dream-cycle consolidation model.
 
 ---
 
 ## Supporting Layers
 
-### Semantic Layer — SUBIT-64
-64 archetypal states for structuring LLM reasoning before it reaches the LLM. MIST engine for structured thinking. Reduces LLM ambiguity by pre-classifying the cognitive context.
+### Semantic Layer
+64 archetypal states for structuring LLM reasoning before it reaches the LLM (idea from SUBIT-64/MIST). Reduces LLM ambiguity by pre-classifying the cognitive context.
 
-### State Machine — Agento
-Intent-based routing: each state = specific intent with its own prompt, context, tools, and LLM settings. The agent doesn't "figure out" what state it's in — the state machine determines it.
+### State Machine
+Intent-based routing (idea from Agento): each state = specific intent with its own prompt, context, tools, and LLM settings. The agent doesn't "figure out" what state it's in — the state machine determines it. Implemented as Rust enums + match dispatch.
 
-### Runtime — LangGraph
-Stateful multi-actor graph framework. Checkpointing, human-in-the-loop, parallel execution. The orchestration backbone.
+### Runtime
+Custom Rust runtime on **tokio**: async tasks for reasoning streams, channels for stream↔monitor communication, checkpointing via the world-model store.
 
 ---
 
-## Assembly Strategy
+## Rust Stack
 
-```
-Runtime & Orchestration:  LangGraph
-                          ├── State Machine: Agento
-                          ├── Goal Decomposer: NEXUS
-                          └── Stream Spawner: NEXUS
+| Concern | Crate |
+|---|---|
+| Async runtime, parallel streams | `tokio` |
+| Typed transitions, serialization | `serde` + `serde_json` |
+| Fact store | `rusqlite` (behind `FactStore` trait; Postgres/Qdrant later if needed) |
+| LLM API (DeepSeek) | `reqwest` |
+| Full-text / BM25 | `tantivy` |
+| Entity graph | `petgraph` |
+| Local embeddings (BGE-M3 GGUF) | llama-cpp bindings |
 
-Cognitive Pipeline:       Input → Engram/Hindsight → MemoryOS/Khora → SUBIT-64 → LLM
-                          Output → LLM → Hindsight (classify) → MemoryOS (store)
+## Workspace Layout (cargo workspace, 10 crates)
 
-Monitoring:               Per-stream LLM monitor (merge/continue/kill)
+Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no dash/underscore conversion.
 
-Consolidation:            CTE dream cycles (SWS/REM/Consolidation)
-```
+| Crate | Role | Layers |
+|---|---|---|
+| `iskin_types` | Shared vocabulary: `Fact`, `Entity`, `Goal`, `Action`, `Transition`, `StreamState`; traits: `FactStore`, `LlmCaller`, `Environment`, `ToolExecutor`, `Selector`. Zero IO, zero logic. | all |
+| `iskin_memory` | Fact database: world model, SQLite storage, temporal decay, contradiction resolution, versioning, entity graph, consolidation (dream cycles) | L2 |
+| `iskin_selector` | Memory read path: push-based context assembly per goal (semantic + graph + BM25) | L3 |
+| `iskin_recorder` | Memory write path: after each action+result decides what to remember, classifies (fact/experience/rule/belief), writes to `iskin_memory` | L7 |
+| `iskin_ingress` | Input → facts: messages, tool results, LLM output parsed into structured facts | L1 |
+| `iskin_llm` | LLM caller: DeepSeek client, prompt templates, typed-response parsing, retry/timeout. Pure transport — doesn't know why it's called. | L4 interface |
+| `iskin_env` | Environment representative (observation only): files, system, installed programs, running processes. Read-only, produces facts about the environment. | env facts |
+| `iskin_tools` | Action executor (mutations): read/write files, run commands, network. Receives `Action`, returns result. All world-mutating code and its safety policy live here. | actions |
+| `iskin_core` | Assembler: main loop, state machine, goal decomposition, parallel stream spawning, monitors, expected-vs-actual state verification. Wires everything through `iskin_types` traits. | L5 + L6 + frame |
+| `iskin` (bin) | Thin entry: config, CLI, starts `iskin_core` | — |
+
+**Boundary rule:** `iskin_env` observes, `iskin_tools` acts. `iskin_llm` doesn't know about facts (transport only), `iskin_memory` doesn't know about the LLM (storage only). All knowledge of the whole lives in `iskin_core`.
+
+**Dependencies (strictly downward, no cycles):**
+- `iskin` → `iskin_core`
+- `iskin_core` → `iskin_ingress`, `iskin_selector`, `iskin_recorder`, `iskin_env`, `iskin_tools`, `iskin_llm`, `iskin_memory`
+- `iskin_ingress`, `iskin_recorder` → `iskin_llm`, `iskin_memory`
+- `iskin_selector` → `iskin_memory`
+- `iskin_env`, `iskin_tools` → `iskin_types` only
+- everything → `iskin_types`
+
+**Type placement rule:** a type or trait used by more than one crate lives in `iskin_types`; a type used by one crate stays private to that crate. No re-exports (`pub use iskin_types::...` from other crates is forbidden) — every shared type has exactly one canonical import path.
+
+**Split rule:** a module graduates to its own crate only when it has a stable trait boundary and more than one consumer.
+
+## Build Order — Vertical Slice
+
+Milestone 1: **single stream, no parallelism, no monitors** — message → facts (L1) → store (L2) → push context (L3) → typed transition (L4) → action → memory recording (L7). This validates the core hypothesis (agent without chat history) with minimal code. L5–L6 are added once the single stream works.
 
 ## Component Map
 
-| Layer | Primary | Backup/Alternative |
+| Layer | Implementation | Idea source |
 |---|---|---|
-| Fact Extraction | Engram (speed, accuracy) | Hindsight (belief modeling) |
-| World Model | MemoryOS (78ms, Ebbinghaus) | Vektori (3-layer, SQLite→scale) |
-| Memory Retrieval | Push-based (graph + semantic) | — |
-| LLM Interface | Typed state transition | — |
-| Parallel Streams | NEXUS (Chief of Staff) | OpenSwarm |
-| Stream Monitor | Custom LLM call (lightweight) | — |
-| Memory Recording | Hindsight (classify) + CTE (consolidate) | nram |
-| Semantic Layer | SUBIT-64 (MIST engine) | — |
-| State Machine | Agento (intent routing) | Custom FSM |
-| Runtime | LangGraph | Custom graph executor |
+| Fact Extraction | `iskin_ingress` (LLM-based extraction via `iskin_llm`) | Engram (5-dimension schema), Hindsight |
+| World Model | `iskin_memory`, rusqlite + petgraph | MemoryOS (Ebbinghaus), Vektori (3-layer) |
+| Memory Retrieval | `iskin_selector`, push-based (graph + semantic) | — |
+| LLM Interface | `iskin_llm`, typed state transition (serde) | — |
+| Environment Observation | `iskin_env`, read-only facts | — |
+| Action Execution | `iskin_tools`, mutations + safety policy | — |
+| Parallel Streams | `iskin_core`, tokio tasks | NEXUS (Chief of Staff) |
+| Stream Monitor | `iskin_core`, lightweight LLM call | — |
+| Memory Recording | `iskin_recorder` | Hindsight (classify), CTE (consolidate) |
+| Semantic Layer | pre-classification before LLM input | SUBIT-64 (MIST) |
+| State Machine | `iskin_core`, Rust enums + match dispatch | Agento (intent routing) |
+| Runtime | custom, tokio | — |

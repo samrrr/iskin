@@ -81,3 +81,25 @@ An LLM can hold one module in its context window. If explaining one module requi
 
 ### P23 — Dead Code Doesn't Work — Delete It
 LLMs read dead code as if it's live and build incorrect mental models from it. Dead code is worse than no code — it's misleading code. If it's not called, not tested, not in a code path — delete it. Git remembers, the LLM shouldn't have to.
+
+## 📦 Workspace Rules (cargo)
+
+The project is a cargo workspace of 10 crates. Full map: `docs/architecture.md`, decision log: `docs/decisions.md`.
+
+### W1 — Type Placement
+A type or trait used by more than one crate lives in `iskin_types`. A type used by one crate stays private to that crate. When a private type gains a second consumer — move it to `iskin_types`, don't duplicate it.
+
+### W2 — No Re-exports
+Never `pub use` items from `iskin_types` (or any other crate) in another crate's public API. Every shared type has exactly one canonical import path: `iskin_types::fact::Fact`, never `iskin_memory::Fact`.
+
+### W3 — Dependency Direction
+Strictly downward, no cycles: `iskin → iskin_core → {ingress, selector, recorder, env, tools, llm, memory} → iskin_types`. If a change seems to require an upward or sideways dependency, the design is wrong — stop and rethink; usually the shared piece belongs in `iskin_types`.
+
+### W4 — Crate Boundaries
+- `iskin_env` observes, `iskin_tools` acts. No mutations in `iskin_env`, ever.
+- `iskin_llm` is pure transport: it must not know about facts, goals, or why it is called.
+- `iskin_memory` is passive storage: it must not know about the LLM.
+- All knowledge of the whole system lives only in `iskin_core`.
+
+### W5 — Naming
+Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.

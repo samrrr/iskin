@@ -1,0 +1,64 @@
+//! Traits — the seams between crates. `iskin_core` wires implementations together.
+
+use crate::action::{Action, ActionResult};
+use crate::fact::{Fact, FactId};
+use crate::goal::Goal;
+
+/// Errors shared by the trait boundaries.
+/// TODO: split into per-boundary error types once the shapes are clear.
+#[derive(Debug, thiserror::Error)]
+pub enum IskinError {
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("llm error: {0}")]
+    Llm(String),
+    #[error("environment error: {0}")]
+    Env(String),
+    #[error("tool error: {0}")]
+    Tool(String),
+}
+
+/// World-model storage. Implemented by `iskin_memory` (SQLite first).
+pub trait FactStore {
+    fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError>;
+    fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError>;
+    // TODO: query by entity / kind / time window, decay refresh,
+    // contradiction flagging, "as of" versioned queries.
+}
+
+/// A request to the LLM. Transport-level: `iskin_llm` does not interpret it.
+#[derive(Debug, Clone)]
+pub struct LlmRequest {
+    /// Fully assembled prompt (facts + goal + available actions).
+    pub prompt: String,
+    // TODO: model selection, temperature, token budget.
+}
+
+/// Raw LLM response. Typed parsing (into `Transition` etc.) happens upstream.
+#[derive(Debug, Clone)]
+pub struct LlmResponse {
+    pub text: String,
+}
+
+/// LLM transport. Implemented by `iskin_llm`.
+pub trait LlmCaller {
+    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError>;
+    // TODO: async (tokio) once the vertical slice works end to end.
+}
+
+/// Environment observer. Implemented by `iskin_env`. Read-only.
+pub trait Environment {
+    /// Snapshot the environment as facts (files, system, installed programs).
+    fn observe(&self) -> Result<Vec<Fact>, IskinError>;
+}
+
+/// Action executor. Implemented by `iskin_tools`. All mutations go through here.
+pub trait ToolExecutor {
+    fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError>;
+}
+
+/// Push-based context selection. Implemented by `iskin_selector`.
+pub trait Selector {
+    /// Pick the facts relevant to `goal`, at most `limit` items.
+    fn select(&self, goal: &Goal, limit: usize) -> Result<Vec<Fact>, IskinError>;
+}
