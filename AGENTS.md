@@ -73,45 +73,51 @@ Readability beats performance until profiling proves otherwise. No optimization 
 ### P20 — Write Automated Tests
 LLMs change code aggressively. Tests are the only safety net. Every public function has a test. Every bug fix adds a regression test first. If an LLM can break it, a test must catch it.
 
-### P26 — Two Test Types, One Manual Trigger
+### P26 — Three Test Types, Two Automatic + One Manual
 
-Tests are divided into two types. The boundary is whether a real LLM is called.
+Tests are divided into three types.
 
-| Type | Name | Description | Run by |
-|---|---|---|---|
-| 1 | Unit tests | In-memory, test implementations of traits. Test logic, not LLM behaviour. | Everyone: sub-agents, CI, Nikita |
-| 2 | Integration tests | Run compiled binary as black-box process. Real LLM, real token cost. Check filesystem result afterward. | **ONLY Nikita**, manually |
+| Type | Name | What it checks | Rot resistance | Run by |
+|---|---|---|---|---|
+| 1 | Unit | Individual function logic | ✅ Immune — tests code, not LLM | Everyone |
+| 2 | Integration (reach LLM) | Binary starts, loads config, assembles context, reaches LlmCaller with non-empty prompt | ✅ Immune — checks pipeline liveness, not LLM output quality | Everyone |
+| 3 | Integration (LLM) | Full pipeline, real LLM response, filesystem result afterward | ⚠️ Prompt changes → expected behaviour shifts | **ONLY Nikita** |
 
-**Why there is no intermediate type:** mocked LLM responses for integration tests rot instantly. A prompt change in `iskin_prompts` shifts the LLM output format — all scripts break. Maintaining them is writing a second LLM by hand. Anything that doesn't call a real LLM is a unit test with trait implementations.
-
-**Mechanism for type 2 (integration):** tests live in `crates/iskin/tests/`, use `#[ignore]`, compile always, never run automatically:
+**Type 2 mechanism:** binary `iskin` accepts `--dry-run`. In this mode, the pipeline runs normally up to the LLM call boundary — then instead of calling DeepSeek, it validates that the assembled prompt is non-empty and reports success. No tokens consumed, no scripted responses to maintain.
 
 ```rust
-// crates/iskin/tests/hello_world.rs
+// crates/iskin/tests/reaches_llm.rs
 #[test]
-#[ignore = "LLM tokens — run: cargo test --test hello_world -- --ignored"]
-fn hello_world_from_scratch() {
+fn hello_world_reaches_llm() {
     let sandbox = TempDir::new().unwrap();
-    // Create project/config/memory dirs
-    // Run binary: Command::new(env!("CARGO_BIN_EXE_iskin"))
-    //   .arg("--workspace").arg(&project)
-    //   .arg("--config").arg(&config)
-    //   .arg("--memory").arg(&memory)
-    //   .arg("--goal").arg("Create Rust hello world")
-    // Assert: project/src/main.rs exists, builds
+    // set up project/config/memory dirs
+    let output = Command::new(env!("CARGO_BIN_EXE_iskin"))
+        .arg("--workspace").arg(&project)
+        .arg("--config").arg(&config)
+        .arg("--memory").arg(&memory)
+        .arg("--goal").arg("Create Rust hello world")
+        .arg("--dry-run")
+        .output().unwrap();
+    assert!(output.status.success());
+    // Binary printed: dry-run: prompt assembled — N chars
 }
 ```
 
-**Binary CLI contract (for integration tests):**
-```
-iskin --workspace <dir> --config <dir> --memory <dir> --goal <text>
+**Type 3 mechanism:** tests compile always, use `#[ignore]`, call real LLM:
+
+```rust
+// crates/iskin/tests/hello_world_real.rs
+#[test]
+#[ignore = "LLM tokens — run: cargo test --test hello_world_real -- --ignored"]
+fn hello_world_creates_project() {
+    // Same setup, no --dry-run → real LLM, real filesystem result
+    assert!(project.join("src/main.rs").exists());
+}
 ```
 
 **Command mapping:**
-- Sub-agents and CI: `cargo test --workspace` (type 1 — unit tests)
-- Nikita manually: `cargo test --workspace -- --ignored` (type 1 + type 2)
-
-**When to write a type 2 test:** hello-world on empty directory, fix-build-error on broken project, implement-feature on existing project, fix-bug regression scenario. Each scenario has a directory fixture under `crates/iskin/tests/fixtures/`.
+- Sub-agents and CI: `cargo test --workspace` (types 1 + 2)
+- Nikita manually: `cargo test --workspace -- --ignored` (types 1 + 2 + 3)
 
 ### P21 — BSR (Boy Scout Rule)
 LLMs generate mess quickly — extra variables, dead paths, over-nested logic. Before committing any change: look at the touched file. Is there something worse than when you found it? Fix it. The LLM has the context right now — use it.
