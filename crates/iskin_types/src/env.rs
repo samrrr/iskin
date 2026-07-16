@@ -1,8 +1,10 @@
 //! Environment types — file entries, metadata, and related structures.
 //! Used by `iskin_env` to describe the filesystem and consumed by other crates.
 
+use serde::{Deserialize, Serialize};
+
 /// A single entry in a directory listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     /// File or directory name (last component of the path).
     pub name: String,
@@ -15,7 +17,7 @@ pub struct FileEntry {
 }
 
 /// Metadata for a single file or directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMetadata {
     /// Size in bytes.
     pub size_bytes: u64,

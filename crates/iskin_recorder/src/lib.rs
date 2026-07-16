@@ -57,12 +57,12 @@ impl MemoryRecorder {
         let mut recorded_ids: Vec<FactId> = Vec::new();
         let now = current_timestamp();
 
-        if !result.ok {
+        if !result.is_success() {
             // Condition 1: result is an error → Experience fact.
             let experience_statement = format!(
                 "Action `{}` failed: {}",
                 action_summary(action),
-                result.output
+                result.summary()
             );
             if DIRECT_OBSERVATION_CONFIDENCE >= self.min_confidence {
                 let experience_fact = self.build_fact(
@@ -98,12 +98,12 @@ impl MemoryRecorder {
                 let inserted_id = fact_store.insert(rule_fact)?;
                 recorded_ids.push(inserted_id);
             }
-        } else if result.output.len() > SIGNIFICANT_OUTPUT_THRESHOLD {
+        } else if result.summary().len() > SIGNIFICANT_OUTPUT_THRESHOLD {
             // Condition 2: result produced significant output → Observation.
             let statement = format!(
                 "{} produced {} chars of output",
                 action_summary(action),
-                result.output.len()
+                result.summary().len()
             );
             if DIRECT_OBSERVATION_CONFIDENCE >= self.min_confidence {
                 let observation_fact = self.build_fact(
@@ -152,7 +152,9 @@ fn action_summary(action: &Action) -> String {
     match action {
         Action::ReadFile { path } => format!("read_file {path}"),
         Action::WriteFile { path, .. } => format!("write_file {path}"),
+        Action::ListDirectory { path } => format!("list_directory {path}"),
         Action::RunCommand { command } => format!("run_command {command}"),
+        Action::NoOp => String::from("noop"),
     }
 }
 
@@ -207,16 +209,18 @@ mod tests {
     }
 
     fn success_result(output: &str) -> ActionResult {
-        ActionResult {
-            ok: true,
-            output: output.to_string(),
+        if output.is_empty() {
+            ActionResult::NoOp
+        } else {
+            ActionResult::ReadFile(output.to_string())
         }
     }
 
     fn error_result(output: &str) -> ActionResult {
-        ActionResult {
-            ok: false,
-            output: output.to_string(),
+        ActionResult::CommandRun {
+            stdout: String::new(),
+            stderr: output.to_string(),
+            exit_code: 1,
         }
     }
 
