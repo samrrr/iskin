@@ -73,31 +73,45 @@ Readability beats performance until profiling proves otherwise. No optimization 
 ### P20 — Write Automated Tests
 LLMs change code aggressively. Tests are the only safety net. Every public function has a test. Every bug fix adds a regression test first. If an LLM can break it, a test must catch it.
 
-### P26 — Three Test Types, Two Run Targets
+### P26 — Two Test Types, One Manual Trigger
 
-Tests are divided into three types. The boundary is who pays for the run.
+Tests are divided into two types. The boundary is whether a real LLM is called.
 
 | Type | Name | Description | Run by |
 |---|---|---|---|
-| 1 | Unit tests | No external deps, fast, in-memory | Everyone |
-| 2 | Integration tests (no LLM) | Cross-crate, mocks for LLM/FS/network | Everyone |
-| 3 | Integration tests WITH LLM | Real LLM API calls, consume paid tokens | **ONLY Nikita**, manually |
+| 1 | Unit tests | In-memory, test implementations of traits. Test logic, not LLM behaviour. | Everyone: sub-agents, CI, Nikita |
+| 2 | Integration tests | Run compiled binary as black-box process. Real LLM, real token cost. Check filesystem result afterward. | **ONLY Nikita**, manually |
 
-**Mechanism:** type 3 tests use the `#[ignore]` attribute. They ALWAYS compile (no bitrot), but never run automatically:
+**Why there is no intermediate type:** mocked LLM responses for integration tests rot instantly. A prompt change in `iskin_prompts` shifts the LLM output format — all scripts break. Maintaining them is writing a second LLM by hand. Anything that doesn't call a real LLM is a unit test with trait implementations.
+
+**Mechanism for type 2 (integration):** tests live in `crates/iskin/tests/`, use `#[ignore]`, compile always, never run automatically:
 
 ```rust
+// crates/iskin/tests/hello_world.rs
 #[test]
-#[ignore = "paid LLM tokens — run manually: cargo test --workspace -- --ignored"]
-fn test_full_pipeline_with_real_llm() { ... }
+#[ignore = "LLM tokens — run: cargo test --test hello_world -- --ignored"]
+fn hello_world_from_scratch() {
+    let sandbox = TempDir::new().unwrap();
+    // Create project/config/memory dirs
+    // Run binary: Command::new(env!("CARGO_BIN_EXE_iskin"))
+    //   .arg("--workspace").arg(&project)
+    //   .arg("--config").arg(&config)
+    //   .arg("--memory").arg(&memory)
+    //   .arg("--goal").arg("Create Rust hello world")
+    // Assert: project/src/main.rs exists, builds
+}
+```
+
+**Binary CLI contract (for integration tests):**
+```
+iskin --workspace <dir> --config <dir> --memory <dir> --goal <text>
 ```
 
 **Command mapping:**
-- Sub-agents and CI: `cargo test --workspace` (compiles all, runs types 1+2)
-- Nikita manually: `cargo test --workspace -- --ignored` (runs types 1+2+3)
+- Sub-agents and CI: `cargo test --workspace` (type 1 — unit tests)
+- Nikita manually: `cargo test --workspace -- --ignored` (type 1 + type 2)
 
-**Rationale:** type 3 tests consume paid API tokens (DeepSeek). Compilation ensures they don't bitrot silently. `#[ignore]` ensures they never burn tokens without explicit human intent.
-
-**When to write a type 3 test:** only for end-to-end validation that cannot be mocked: prompt quality regressions, response format drift, latency SLOs. Most integration tests stay type 2 with mock LLM responses.
+**When to write a type 2 test:** hello-world on empty directory, fix-build-error on broken project, implement-feature on existing project, fix-bug regression scenario. Each scenario has a directory fixture under `crates/iskin/tests/fixtures/`.
 
 ### P21 — BSR (Boy Scout Rule)
 LLMs generate mess quickly — extra variables, dead paths, over-nested logic. Before committing any change: look at the touched file. Is there something worse than when you found it? Fix it. The LLM has the context right now — use it.
