@@ -10,7 +10,6 @@
 //! Requires a `config.user` file in the project root with the DeepSeek API
 //! key (see `config.user.example`).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,10 +25,6 @@ use iskin_types::traits::{EntityGraph, IskinError};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
 };
-
-/// Scratch workspace for the demo run. Hardcoded — demo only (see D5 for
-/// where real configuration will come from).
-const DEMO_WORKSPACE: &str = "/tmp/iskin_demo";
 
 /// Maximum pipeline iterations before giving up on the goal.
 const MAX_STEPS: usize = 8;
@@ -113,7 +108,11 @@ fn load_api_key() -> Result<String, String> {
 /// Wire all crates together and loop the pipeline until the LLM reports the
 /// goal complete (NoOp) or `MAX_STEPS` is exhausted.
 fn run_demo(api_key: &str) -> Result<(), IskinError> {
-    let workspace = PathBuf::from(DEMO_WORKSPACE);
+    // Scratch workspace for the demo run inside the OS temp directory —
+    // works on Linux (`/tmp/iskin_demo`) and Windows
+    // (`C:\Users\...\AppData\Local\Temp\iskin_demo`). Demo only (see D5
+    // for where real configuration will come from).
+    let workspace = std::env::temp_dir().join("iskin_demo");
     std::fs::create_dir_all(&workspace).map_err(|error| {
         IskinError::Env(format!(
             "cannot create workspace '{}': {error}",

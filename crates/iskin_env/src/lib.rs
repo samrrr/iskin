@@ -42,54 +42,75 @@ impl Env {
     // ── path resolution ──────────────────────────────────────────────────
 
     /// Resolve a relative path against the workspace root and validate that it
-    /// stays within the root. Uses canonicalization for existing paths and
-    /// manual component-normalization for non-existent paths.
+    /// stays within the root.
+    ///
+    /// Existing paths are canonicalized directly (resolves symlinks and
+    /// `..`). Non-existent paths — e.g. files about to be created — are
+    /// resolved by canonicalizing their deepest **existing** ancestor and
+    /// re-appending the non-existent remainder. `canonicalize()` fails on
+    /// paths that do not exist, so calling it on the full candidate would
+    /// wrongly reject every new file as an escape.
     fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
         let candidate = self.workspace_root.join(relative_path);
 
-        // Try canonicalization first: resolves symlinks and ".." correctly.
-        // If the path exists, this is the most reliable check.
-        if let Ok(canonical) = candidate.canonicalize() {
-            if canonical.starts_with(&self.resolved_root) {
-                return Ok(canonical);
-            }
-            return Err(IskinError::Env(format!(
-                "path escape rejected: '{}' resolves to '{}' outside workspace root",
-                relative_path,
-                canonical.display(),
-            )));
-        }
-
-        // The path does not exist (or is inaccessible). Manually normalize
-        // parent-dir components and check that the result stays within root.
-        let mut normalized = PathBuf::new();
-        for component in candidate.components() {
-            match component {
-                std::path::Component::ParentDir => {
-                    // Only pop if we are still strictly inside the root.
-                    // Popping the root itself means an escape.
-                    if normalized == self.resolved_root {
+        // Fast path: the full path exists — canonicalize it directly.
+        // This is the most reliable check (symlinks, `..`, drive prefixes).
+        let canonical_candidate = if let Ok(canonical) = candidate.canonicalize() {
+            canonical
+        } else {
+            // The path does not exist yet. Walk up to the deepest existing
+            // ancestor, canonicalize it, then re-append the remainder.
+            let mut existing = candidate.clone();
+            loop {
+                if existing.exists() {
+                    break;
+                }
+                existing = match existing.parent() {
+                    Some(parent) => parent.to_path_buf(),
+                    None => {
                         return Err(IskinError::Env(format!(
-                            "path escape rejected: '{}' resolves above workspace root",
+                            "path escape rejected: '{}' has no existing ancestor",
                             relative_path,
-                        )));
+                        )))
                     }
-                    normalized.pop();
-                }
-                _ => {
-                    normalized.push(component);
-                }
+                };
             }
-        }
 
-        if !normalized.starts_with(&self.resolved_root) {
+            let canonical_existing = existing.canonicalize().map_err(|error| {
+                IskinError::Env(format!("cannot resolve '{}': {}", relative_path, error))
+            })?;
+
+            let remainder = candidate.strip_prefix(&existing).map_err(|_| {
+                IskinError::Env(format!(
+                    "path escape rejected: '{}' resolves outside workspace root",
+                    relative_path,
+                ))
+            })?;
+
+            // The non-existent remainder cannot contain symlinks, but it
+            // could still contain `..` components — reject those outright.
+            if remainder
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+            {
+                return Err(IskinError::Env(format!(
+                    "path escape rejected: '{}' contains parent-dir components \
+                     in a non-existent path",
+                    relative_path,
+                )));
+            }
+
+            canonical_existing.join(remainder)
+        };
+
+        if !canonical_candidate.starts_with(&self.resolved_root) {
             return Err(IskinError::Env(format!(
                 "path escape rejected: '{}' resolves outside workspace root",
                 relative_path,
             )));
         }
 
-        Ok(normalized)
+        Ok(canonical_candidate)
     }
 }
 
@@ -385,6 +406,51 @@ mod tests {
         let env = Env::new(temp_dir.path().to_path_buf());
         let result = env.list_directory("no_such_dir");
         assert!(result.is_err());
+    }
+
+    // ── resolve_safe (non-existent paths) ───────────────────────────────
+
+    #[test]
+    fn resolve_safe_nonexistent_file() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // File does not exist — must still resolve inside the workspace.
+        let resolved = env
+            .resolve_safe("newfile.txt")
+            .expect("resolve_safe should succeed for a non-existent file");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert!(resolved.starts_with(&canonical_root));
+        assert_eq!(resolved.file_name().unwrap(), "newfile.txt");
+    }
+
+    #[test]
+    fn resolve_safe_nonexistent_nested_path() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // Neither the file nor its parent directories exist.
+        let resolved = env
+            .resolve_safe("a/b/c/newfile.txt")
+            .expect("resolve_safe should succeed for a non-existent nested path");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert_eq!(resolved, canonical_root.join("a/b/c/newfile.txt"));
+    }
+
+    #[test]
+    fn resolve_safe_nonexistent_escape_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // Non-existent path that escapes the root must still be rejected.
+        let result = env.resolve_safe("../no_such_file_iskin_env_test.txt");
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape") || error_message.contains("outside"),
+            "expected path escape error, got: {}",
+            error_message,
+        );
     }
 
     // ── file_exists ─────────────────────────────────────────────────────
