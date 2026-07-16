@@ -1,0 +1,203 @@
+//! Configuration vocabulary (D5: hybrid strategy).
+//!
+//! Structures deserialized from the JSON config file. Split into two
+//! access categories:
+//! - [`WorkspacePaths`] — process-wide infrastructure, exposed globally
+//!   through `iskin_config::paths()` after forced init in `main()`.
+//! - [`LayerSettings`] / [`AllLayerSettings`] / [`Limits`] — behavioral
+//!   settings, passed through constructors (`Arc<T>` dependency injection)
+//!   so different reasoning streams can use different models.
+
+use std::path::PathBuf;
+
+/// Directory name of the IskIn data root inside the user's home directory.
+const DEFAULT_ROOT_DIR_NAME: &str = ".iskin";
+/// Subdirectory of the data root holding the fact database snapshots.
+const MEMORY_DIR_NAME: &str = "memory";
+/// Subdirectory of the data root holding prompt templates.
+const PROMPTS_DIR_NAME: &str = "prompts";
+
+/// Workspace paths — process-wide infrastructure. Identical for every
+/// layer and every reasoning stream, immutable for the process lifetime.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct WorkspacePaths {
+    pub workspace_root: PathBuf,
+    pub memory_dir: PathBuf,
+    pub prompts_dir: PathBuf,
+}
+
+impl Default for WorkspacePaths {
+    /// Default layout: `~/.iskin/{memory,prompts}`.
+    fn default() -> Self {
+        // Falling back to the current directory keeps the default usable in
+        // environments without a home directory (e.g. bare containers); the
+        // fallback is visible in the resulting paths, not silently absorbed.
+        let home_directory = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let root = home_directory.join(DEFAULT_ROOT_DIR_NAME);
+        Self {
+            memory_dir: root.join(MEMORY_DIR_NAME),
+            prompts_dir: root.join(PROMPTS_DIR_NAME),
+            workspace_root: root,
+        }
+    }
+}
+
+/// Reasoning-effort level requested from the LLM provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Off,
+    Auto,
+    High,
+}
+
+/// LLM settings for one layer (role) or one reasoning stream.
+/// Varies between streams — always injected, never global (D5).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct LayerSettings {
+    pub model: String,
+    pub thinking: ThinkingLevel,
+    pub temperature: f64,
+}
+
+impl LayerSettings {
+    /// Deterministic settings for unit tests: cheapest model, no thinking,
+    /// temperature 0. Not a `Default` impl on purpose — production code must
+    /// take settings from the config file, not from a silent default (P17).
+    pub fn test_default() -> Self {
+        Self {
+            model: "deepseek-chat".to_string(),
+            thinking: ThinkingLevel::Off,
+            temperature: 0.0,
+        }
+    }
+}
+
+/// Per-layer LLM settings for every role in the system, as loaded from
+/// the `layers` section of the config file.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct AllLayerSettings {
+    pub ingress: LayerSettings,
+    pub selector: LayerSettings,
+    pub core: LayerSettings,
+    pub recorder: LayerSettings,
+    pub monitor: LayerSettings,
+}
+
+/// System-wide limits, as loaded from the `limits` section of the config
+/// file. Injected as `Arc<Limits>` (D5).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Limits {
+    pub max_context_facts: usize,
+    pub max_response_tokens: usize,
+}
+
+impl Limits {
+    /// Deterministic limits for unit tests. See
+    /// [`LayerSettings::test_default`] for why this is not a `Default` impl.
+    pub fn test_default() -> Self {
+        Self {
+            max_context_facts: 50,
+            max_response_tokens: 4096,
+        }
+    }
+}
+
+/// The whole config file as deserialized from JSON, before validation.
+/// Loading and validation live in the binary crate (`iskin_types` is
+/// zero-IO vocabulary).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct RawConfig {
+    pub workspace: WorkspacePaths,
+    pub layers: AllLayerSettings,
+    pub limits: Limits,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_CONFIG_JSON: &str = r#"{
+        "workspace": {
+            "workspace_root": "/home/user/.iskin",
+            "memory_dir": "/home/user/.iskin/memory",
+            "prompts_dir": "/home/user/.iskin/prompts"
+        },
+        "layers": {
+            "ingress":  { "model": "deepseek-chat", "thinking": "auto", "temperature": 0.3 },
+            "selector": { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.1 },
+            "core":     { "model": "deepseek-reasoner", "thinking": "high", "temperature": 0.4 },
+            "recorder": { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.2 },
+            "monitor":  { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.0 }
+        },
+        "limits": {
+            "max_context_facts": 50,
+            "max_response_tokens": 4096
+        }
+    }"#;
+
+    #[test]
+    fn test_raw_config_deserializes_from_json() {
+        let config: RawConfig =
+            serde_json::from_str(FULL_CONFIG_JSON).expect("full config JSON must deserialize");
+
+        assert_eq!(
+            config.workspace.workspace_root,
+            PathBuf::from("/home/user/.iskin")
+        );
+        assert_eq!(config.layers.ingress.thinking, ThinkingLevel::Auto);
+        assert_eq!(config.layers.core.model, "deepseek-reasoner");
+        assert_eq!(config.layers.core.thinking, ThinkingLevel::High);
+        assert_eq!(config.layers.monitor.temperature, 0.0);
+        assert_eq!(config.limits.max_context_facts, 50);
+        assert_eq!(config.limits.max_response_tokens, 4096);
+    }
+
+    #[test]
+    fn test_thinking_level_rejects_unknown_value() {
+        let parse_result: Result<ThinkingLevel, _> = serde_json::from_str(r#""maximum""#);
+        assert!(parse_result.is_err(), "unknown thinking level must fail");
+    }
+
+    #[test]
+    fn test_thinking_level_is_lowercase_in_json() {
+        let parsed: ThinkingLevel =
+            serde_json::from_str(r#""high""#).expect("lowercase value must parse");
+        assert_eq!(parsed, ThinkingLevel::High);
+    }
+
+    #[test]
+    fn test_raw_config_rejects_missing_layer() {
+        // "monitor" layer removed — deserialization must fail, not default.
+        let incomplete_json = r#"{
+            "workspace": {
+                "workspace_root": "/w", "memory_dir": "/w/m", "prompts_dir": "/w/p"
+            },
+            "layers": {
+                "ingress":  { "model": "m", "thinking": "off", "temperature": 0.0 },
+                "selector": { "model": "m", "thinking": "off", "temperature": 0.0 },
+                "core":     { "model": "m", "thinking": "off", "temperature": 0.0 },
+                "recorder": { "model": "m", "thinking": "off", "temperature": 0.0 }
+            },
+            "limits": { "max_context_facts": 1, "max_response_tokens": 1 }
+        }"#;
+        let parse_result: Result<RawConfig, _> = serde_json::from_str(incomplete_json);
+        assert!(parse_result.is_err(), "missing layer must fail (P16)");
+    }
+
+    #[test]
+    fn test_workspace_paths_default_layout() {
+        let paths = WorkspacePaths::default();
+        assert!(paths.workspace_root.ends_with(".iskin"));
+        assert_eq!(paths.memory_dir, paths.workspace_root.join("memory"));
+        assert_eq!(paths.prompts_dir, paths.workspace_root.join("prompts"));
+    }
+
+    #[test]
+    fn test_layer_settings_test_default_is_deterministic() {
+        let settings = LayerSettings::test_default();
+        assert_eq!(settings.model, "deepseek-chat");
+        assert_eq!(settings.thinking, ThinkingLevel::Off);
+        assert_eq!(settings.temperature, 0.0);
+    }
+}

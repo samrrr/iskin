@@ -3,15 +3,20 @@
 //! Pure transport: DeepSeek client over HTTP. Sends an assembled prompt,
 //! returns the raw completion text. Does not know why it is being called
 //! and knows nothing about facts or goals (W4).
+//!
+//! Receives [`LayerSettings`] via constructor (D5: dependency injection,
+//! not global singleton) so different reasoning streams can use different
+//! models and temperatures.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use iskin_types::config::LayerSettings;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
-const DEFAULT_MODEL: &str = "deepseek-chat";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
 const ROLE_USER: &str = "user";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,6 +34,8 @@ struct ChatCompletionRequestBody {
     model: String,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
+    /// Temperature [0.0, 2.0]. Provided by the caller's [`LayerSettings`].
+    temperature: f64,
 }
 
 /// Response body from the DeepSeek `/v1/chat/completions` endpoint.
@@ -47,6 +54,9 @@ struct ChatCompletionChoice {
 pub struct DeepSeekClient {
     api_key: String,
     base_url: String,
+    /// Injected layer settings (model, temperature, thinking level).
+    /// Arc so the caller holds a single copy across many streams.
+    settings: Arc<LayerSettings>,
     http_client: reqwest::blocking::Client,
 }
 
@@ -54,7 +64,9 @@ impl DeepSeekClient {
     /// Creates a client with the default DeepSeek base URL and a 60-second
     /// request timeout. Fails only if the underlying HTTP client (TLS
     /// backend) cannot be initialized.
-    pub fn new(api_key: String) -> Result<Self, IskinError> {
+    ///
+    /// `settings` come from the caller's config — injected, not global (D5).
+    pub fn new(api_key: String, settings: Arc<LayerSettings>) -> Result<Self, IskinError> {
         let http_client = reqwest::blocking::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
@@ -64,6 +76,7 @@ impl DeepSeekClient {
         Ok(Self {
             api_key,
             base_url: DEFAULT_BASE_URL.to_string(),
+            settings,
             http_client,
         })
     }
@@ -75,7 +88,7 @@ impl LlmCaller for DeepSeekClient {
             return Err(IskinError::Llm("prompt is empty".to_string()));
         }
 
-        let request_body = build_chat_completion_request_body(&request.prompt);
+        let request_body = build_chat_completion_request_body(&self.settings, &request.prompt);
         let endpoint_url = format!("{}{}", self.base_url, CHAT_COMPLETIONS_PATH);
 
         let http_response = self
@@ -96,14 +109,22 @@ impl LlmCaller for DeepSeekClient {
 }
 
 /// Builds the wire-format request body for a single-turn user prompt.
-fn build_chat_completion_request_body(prompt: &str) -> ChatCompletionRequestBody {
+/// Model and temperature come from the injected settings.
+///
+/// TODO: wire up `settings.thinking` once DeepSeek's `reasoning_effort`
+/// parameter is exposed in the API model independently of model selection.
+fn build_chat_completion_request_body(
+    settings: &LayerSettings,
+    prompt: &str,
+) -> ChatCompletionRequestBody {
     ChatCompletionRequestBody {
-        model: DEFAULT_MODEL.to_string(),
+        model: settings.model.clone(),
         messages: vec![ChatMessage {
             role: ROLE_USER.to_string(),
             content: prompt.to_string(),
         }],
         max_tokens: DEFAULT_MAX_TOKENS,
+        temperature: settings.temperature,
     }
 }
 
@@ -143,8 +164,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_build_request_body() {
-        let request_body = build_chat_completion_request_body("hello world");
+    fn test_build_request_body_with_default_settings() {
+        let settings = LayerSettings::test_default();
+        let request_body = build_chat_completion_request_body(&settings, "hello world");
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -152,7 +174,29 @@ mod tests {
             serde_json::json!({
                 "model": "deepseek-chat",
                 "messages": [{"role": "user", "content": "hello world"}],
-                "max_tokens": 4096
+                "max_tokens": 4096,
+                "temperature": 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn test_build_request_body_uses_injected_model_and_temperature() {
+        let settings = LayerSettings {
+            model: "deepseek-reasoner".to_string(),
+            thinking: iskin_types::config::ThinkingLevel::High,
+            temperature: 0.7,
+        };
+        let request_body = build_chat_completion_request_body(&settings, "test");
+        let request_body_json =
+            serde_json::to_value(&request_body).expect("request body must serialize");
+        assert_eq!(
+            request_body_json,
+            serde_json::json!({
+                "model": "deepseek-reasoner",
+                "messages": [{"role": "user", "content": "test"}],
+                "max_tokens": 4096,
+                "temperature": 0.7
             })
         );
     }
@@ -224,8 +268,9 @@ mod tests {
 
     #[test]
     fn test_call_rejects_empty_prompt() {
-        let client =
-            DeepSeekClient::new("test-key".to_string()).expect("client construction must succeed");
+        let settings = Arc::new(LayerSettings::test_default());
+        let client = DeepSeekClient::new("test-key".to_string(), settings)
+            .expect("client construction must succeed");
         let call_error = client
             .call(LlmRequest {
                 prompt: "   ".to_string(),

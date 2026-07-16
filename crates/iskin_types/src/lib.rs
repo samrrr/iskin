@@ -5,6 +5,7 @@
 //! path per type (`iskin_types::Fact`, never `iskin_memory::Fact`).
 
 pub mod action;
+pub mod config;
 pub mod env;
 pub mod fact;
 pub mod goal;

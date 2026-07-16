@@ -9,7 +9,10 @@
 //! Pipeline: ingress → facts → store → push context → typed transition
 //! → action → record.
 
+use std::sync::Arc;
+
 use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
+use iskin_types::config::Limits;
 use iskin_types::traits::{EntityGraph, FactStore, LlmCaller, LlmRequest, Selector, ToolExecutor};
 use iskin_types::{Action, ActionResult, Fact, FactId, Goal, IskinError, Transition};
 
@@ -28,25 +31,37 @@ pub struct RunResult {
 /// For milestone 1: single stream, no parallelism, no monitors.
 /// Pipeline: input → facts → store → push context → typed transition
 /// → action → record.
+///
+/// Receives [`Limits`] from the config file (D5: dependency injection).
+/// `AllLayerSettings` are distributed to per-layer components by the binary
+/// crate; `AgentCore` itself receives pre-configured trait objects.
 pub struct AgentCore {
     fact_store: Box<dyn FactStore>,
     llm_caller: Box<dyn LlmCaller>,
     selector: Box<dyn Selector>,
     entity_graph: Box<dyn EntityGraph>,
+    limits: Arc<Limits>,
 }
 
 impl AgentCore {
+    /// Wire the pipeline from pre-built components.
+    ///
+    /// `limits` caps the number of context facts passed to the LLM via
+    /// `max_context_facts`. The remaining limit (`max_response_tokens`) is
+    /// consumed by the LLM caller itself; `AgentCore` does not reach inside.
     pub fn new(
         fact_store: Box<dyn FactStore>,
         llm_caller: Box<dyn LlmCaller>,
         selector: Box<dyn Selector>,
         entity_graph: Box<dyn EntityGraph>,
+        limits: Arc<Limits>,
     ) -> Self {
         Self {
             fact_store,
             llm_caller,
             selector,
             entity_graph,
+            limits,
         }
     }
 
@@ -68,28 +83,37 @@ impl AgentCore {
         }
 
         // 2. Select context — push-based, selector decides what is relevant
-        let context_facts =
+        let mut context_facts =
             self.selector
                 .select(goal, self.fact_store.as_ref(), self.entity_graph.as_ref())?;
 
-        // 3. Build prompt from goal + context facts + available actions
+        // 3. Enforce system-wide limit: the selector may have its own cap,
+        //    but AgentCore applies the configured hard limit regardless (D5).
+        //    This is a defense-in-depth measure — even if a selector
+        //    implementation is misconfigured, the prompt size is bounded.
+        let max_facts = self.limits.max_context_facts;
+        if context_facts.len() > max_facts {
+            context_facts.truncate(max_facts);
+        }
+
+        // 4. Build prompt from goal + context facts + available actions
         let prompt = build_prompt(goal, &context_facts);
 
-        // 4. Call LLM — typed state transition
+        // 5. Call LLM — typed state transition
         let request = LlmRequest { prompt };
         let response = self.llm_caller.call(request)?;
 
-        // 5. Parse LLM response into typed Transition
+        // 6. Parse LLM response into typed Transition
         let transition = parse_transition(&response.text)?;
 
-        // 6. Execute action via tool layer
+        // 7. Execute action via tool layer
         let action_result = tool_executor.execute(&transition.action)?;
 
-        // 7. Record result — TODO: call recorder when implemented.
+        // 8. Record result — TODO: call recorder when implemented.
         //    For milestone 1, the action result is logged by the tool layer;
         //    full memory recording (L7) comes with iskin_recorder.
 
-        // 8. Return pipeline result
+        // 9. Return pipeline result
         Ok(RunResult {
             action: transition.action.clone(),
             new_facts,
@@ -196,7 +220,9 @@ fn extract_json_block(text: &str) -> &str {
 mod tests {
     use super::*;
     use iskin_types::traits::LlmResponse;
+    use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     // ------------------------------------------------------------------
     // Mock implementations
@@ -235,7 +261,8 @@ mod tests {
         }
     }
 
-    /// Selector that returns a fixed set of facts, ignoring goal and entity graph.
+    /// Selector that returns a fixed set of facts, ignoring goal and entity
+    /// graph.
     struct MockSelector {
         facts: Vec<Fact>,
     }
@@ -274,6 +301,29 @@ mod tests {
         fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
             Ok(LlmResponse {
                 text: self.response.clone(),
+            })
+        }
+    }
+
+    /// LLM caller that captures the prompt sent to it so tests can inspect
+    /// what reached the LLM boundary.
+    struct CapturingMockLlmCaller {
+        captured_prompt: Rc<RefCell<String>>,
+    }
+
+    impl CapturingMockLlmCaller {
+        fn new(shared_prompt: Rc<RefCell<String>>) -> Self {
+            Self {
+                captured_prompt: shared_prompt,
+            }
+        }
+    }
+
+    impl LlmCaller for CapturingMockLlmCaller {
+        fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            self.captured_prompt.replace(request.prompt);
+            Ok(LlmResponse {
+                text: VALID_READ_FILE_JSON.to_string(),
             })
         }
     }
@@ -353,6 +403,10 @@ mod tests {
             valid_until: None,
             recorded_at: 1_000_000_000,
         }
+    }
+
+    fn test_limits() -> Arc<Limits> {
+        Arc::new(Limits::test_default())
     }
 
     const VALID_READ_FILE_JSON: &str = r#"{"action": {"ReadFile": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
@@ -560,7 +614,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(context_facts));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
@@ -604,7 +664,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(Vec::new()));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
@@ -634,7 +700,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(context_facts));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core.run_once(input_facts, &goal, &mut tool_executor);
@@ -654,7 +726,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(Vec::new()));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core.run_once(input_facts, &goal, &mut tool_executor);
@@ -672,7 +750,13 @@ mod tests {
         let entity_graph = Box::new(MockEntityGraph);
 
         // Build core and run the pipeline.
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
@@ -719,7 +803,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(vec![context_fact]));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
@@ -758,7 +848,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(Vec::new()));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = FailingToolExecutor;
 
         let result = core
@@ -792,7 +888,13 @@ mod tests {
         let selector = Box::new(MockSelector::new(Vec::new()));
         let entity_graph = Box::new(MockEntityGraph);
 
-        let mut core = AgentCore::new(fact_store, llm_caller, selector, entity_graph);
+        let mut core = AgentCore::new(
+            fact_store,
+            llm_caller,
+            selector,
+            entity_graph,
+            test_limits(),
+        );
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
@@ -810,5 +912,50 @@ mod tests {
             }
         );
         assert_eq!(tool_executor.invoked_actions().len(), 1);
+    }
+
+    #[test]
+    fn test_run_once_truncates_context_to_max_facts() {
+        // D5: when the selector returns more facts than limits.max_context_facts,
+        // run_once must truncate the context to the configured limit.
+        let goal = make_goal();
+
+        let many_facts: Vec<Fact> = (1..=10)
+            .map(|n| make_fact(n, &format!("fact number {n}")))
+            .collect();
+
+        let fact_store = Box::new(MockFactStore::new());
+        let captured_prompt = Rc::new(RefCell::new(String::new()));
+        let capturing_llm = Box::new(CapturingMockLlmCaller::new(captured_prompt.clone()));
+        let selector = Box::new(MockSelector::new(many_facts));
+        let entity_graph = Box::new(MockEntityGraph);
+
+        // Set max_context_facts to 3 — far below the 10 facts the selector returns.
+        let limits = Arc::new(Limits {
+            max_context_facts: 3,
+            max_response_tokens: 4096,
+        });
+
+        let mut core = AgentCore::new(fact_store, capturing_llm, selector, entity_graph, limits);
+        let mut tool_executor = MockToolExecutor::new();
+
+        let result = core
+            .run_once(Vec::new(), &goal, &mut tool_executor)
+            .expect("pipeline should succeed");
+
+        assert_eq!(
+            result.action,
+            Action::ReadFile {
+                path: "/tmp/test.txt".to_string()
+            }
+        );
+
+        // The LLM prompt must contain only the first 3 facts.
+        let prompt = captured_prompt.borrow().clone();
+        assert!(prompt.contains("fact number 1"));
+        assert!(prompt.contains("fact number 2"));
+        assert!(prompt.contains("fact number 3"));
+        assert!(!prompt.contains("fact number 4"));
+        assert!(!prompt.contains("fact number 10"));
     }
 }
