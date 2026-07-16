@@ -11,9 +11,11 @@ pub mod relation;
 pub mod stream;
 pub mod traits;
 
+pub use action::{Action, ActionResult, Transition};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
 pub use relation::Relation;
+pub use traits::IskinError;
 
 /// Unix timestamp, seconds. Kept as a plain integer to avoid a chrono
 /// dependency at the vocabulary level.
