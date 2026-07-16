@@ -1,7 +1,567 @@
 //! iskin_tools — action executor (mutations).
 //!
-//! Registry and execution of actions: read/write files, run commands,
-//! network. Receives an Action, returns a result. All world-mutating
-//! code and its safety policy (what needs confirmation) live here.
+//! Executes `Action` variants produced by the LLM transition. All
+//! world-mutating code and its safety policy live here.
+//!
+//! W4: tools executes, does NOT observe. Filesystem reads go through
+//! `iskin_env::Environment`, not through raw `std::fs`.
 
-// TODO: implement iskin_types::traits::ToolExecutor.
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iskin_types::action::Action;
+use iskin_types::traits::{Environment, IskinError, ToolExecutor};
+use iskin_types::ActionResult;
+
+/// Maximum file size in bytes for ReadFile.
+const READ_FILE_MAX_BYTES: usize = 1_000_000;
+
+/// Maximum wall-clock time for a RunCommand.
+const COMMAND_TIMEOUT_SECS: u64 = 30;
+
+/// Executes `Action` variants with sandboxed filesystem access.
+///
+/// Reads go through the injected `Environment` (observation). Writes
+/// go directly to the filesystem but are sandboxed to the workspace
+/// root using the same path-validation logic as `iskin_env`.
+pub struct ToolExecutorImpl {
+    env: Box<dyn Environment>,
+    workspace_root: PathBuf,
+    /// Canonical form of workspace_root for prefix-based escape checks.
+    resolved_root: PathBuf,
+}
+
+impl ToolExecutorImpl {
+    /// Create a new tool executor with the given environment observer
+    /// and workspace root.
+    ///
+    /// The root is canonicalized eagerly. If canonicalization fails
+    /// (e.g. the path does not exist yet), the raw path is kept as-is
+    /// and individual operations will produce clear errors.
+    pub fn new(env: Box<dyn Environment>, workspace_root: PathBuf) -> Self {
+        let resolved_root = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.clone());
+        ToolExecutorImpl {
+            env,
+            workspace_root,
+            resolved_root,
+        }
+    }
+
+    // ── path sandboxing ────────────────────────────────────────────────
+
+    /// Resolve a relative path against the workspace root and validate
+    /// that it stays within the root. Rejects directory-traversal
+    /// escapes (`../`, symlinks outside the root, etc.).
+    fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
+        let candidate = self.workspace_root.join(relative_path);
+
+        // Try canonicalization first: resolves symlinks and `..`
+        // correctly for existing paths.
+        if let Ok(canonical) = candidate.canonicalize() {
+            if canonical.starts_with(&self.resolved_root) {
+                return Ok(canonical);
+            }
+            return Err(IskinError::Tool(format!(
+                "path escape rejected: '{}' resolves to '{}' outside workspace root",
+                relative_path,
+                canonical.display(),
+            )));
+        }
+
+        // The path does not exist (or is inaccessible). Manually
+        // normalize parent-dir components and check containment.
+        let mut normalized = PathBuf::new();
+        for component in candidate.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    if normalized == self.resolved_root {
+                        return Err(IskinError::Tool(format!(
+                            "path escape rejected: '{}' resolves above workspace root",
+                            relative_path,
+                        )));
+                    }
+                    normalized.pop();
+                }
+                _ => {
+                    normalized.push(component);
+                }
+            }
+        }
+
+        if !normalized.starts_with(&self.resolved_root) {
+            return Err(IskinError::Tool(format!(
+                "path escape rejected: '{}' resolves outside workspace root",
+                relative_path,
+            )));
+        }
+
+        Ok(normalized)
+    }
+
+    // ── action handlers ────────────────────────────────────────────────
+
+    fn handle_read_file(&self, path: &str) -> Result<ActionResult, IskinError> {
+        let content = self.env.read_file(path, READ_FILE_MAX_BYTES)?;
+        Ok(ActionResult::ReadFile(content))
+    }
+
+    fn handle_write_file(&self, path: &str, content: &str) -> Result<ActionResult, IskinError> {
+        let resolved = self.resolve_safe(path)?;
+
+        // Create parent directories if they do not exist. The path
+        // has already passed sandbox validation, so this is safe.
+        if let Some(parent) = resolved.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                IskinError::Tool(format!(
+                    "cannot create parent directories for '{}': {}",
+                    path, error,
+                ))
+            })?;
+        }
+
+        let mut file = std::fs::File::create(&resolved).map_err(|error| {
+            IskinError::Tool(format!("cannot create file '{}': {}", path, error,))
+        })?;
+
+        let bytes_written = file.write(content.as_bytes()).map_err(|error| {
+            IskinError::Tool(format!("cannot write to file '{}': {}", path, error,))
+        })?;
+
+        // Flush ensures the content reaches the disk before we return.
+        file.flush().map_err(|error| {
+            IskinError::Tool(format!("cannot flush file '{}': {}", path, error,))
+        })?;
+
+        Ok(ActionResult::WriteFile(bytes_written))
+    }
+
+    fn handle_list_directory(&self, path: &str) -> Result<ActionResult, IskinError> {
+        let entries = self.env.list_directory(path)?;
+        Ok(ActionResult::ListDirectory(entries))
+    }
+
+    fn handle_run_command(&self, command: &str) -> Result<ActionResult, IskinError> {
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                IskinError::Tool(format!("cannot launch command '{}': {}", command, error,))
+            })?;
+
+        let timeout = Duration::from_secs(COMMAND_TIMEOUT_SECS);
+
+        // Owned child handle so the timeout path can kill it.
+        use std::sync::{Arc, Mutex};
+        let child_holder = Arc::new(Mutex::new(Some(child)));
+        let child_for_thread = Arc::clone(&child_holder);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let child = child_for_thread.lock().unwrap().take().unwrap();
+            let result = child.wait_with_output();
+            let _ = sender.send(result);
+        });
+
+        let send_result = receiver.recv_timeout(timeout).map_err(|_elapsed| {
+            // Kill the child process on timeout to avoid resource leak (P17).
+            if let Ok(mut guard) = child_holder.lock() {
+                if let Some(mut c) = guard.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            IskinError::Tool(format!(
+                "command '{}' timed out after {} seconds",
+                command, COMMAND_TIMEOUT_SECS,
+            ))
+        })?;
+
+        let output = send_result.map_err(|error| {
+            IskinError::Tool(format!("cannot wait for command '{}': {}", command, error,))
+        })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        // -1 sentinel: status.code() returns None when child killed by signal
+        let exit_code = output.status.code().unwrap_or(-1);
+
+        Ok(ActionResult::CommandRun {
+            stdout,
+            stderr,
+            exit_code,
+        })
+    }
+}
+
+impl ToolExecutor for ToolExecutorImpl {
+    fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
+        match action {
+            Action::ReadFile { path } => self.handle_read_file(path),
+            Action::WriteFile { path, content } => self.handle_write_file(path, content),
+            Action::ListDirectory { path } => self.handle_list_directory(path),
+            Action::RunCommand { command } => self.handle_run_command(command),
+            Action::NoOp => Ok(ActionResult::NoOp),
+        }
+    }
+}
+
+// ── tests ──────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use iskin_types::traits::Environment;
+    use iskin_types::FileEntry;
+
+    use super::*;
+
+    /// Minimal mock Environment for tests.
+    struct MockEnvironment {
+        files: std::collections::HashMap<String, String>,
+        directories: std::collections::HashMap<String, Vec<FileEntry>>,
+    }
+
+    impl MockEnvironment {
+        fn new() -> Self {
+            MockEnvironment {
+                files: std::collections::HashMap::new(),
+                directories: std::collections::HashMap::new(),
+            }
+        }
+
+        fn with_file(mut self, path: &str, content: &str) -> Self {
+            self.files.insert(path.to_string(), content.to_string());
+            self
+        }
+
+        fn with_directory(mut self, path: &str, entries: Vec<FileEntry>) -> Self {
+            self.directories.insert(path.to_string(), entries);
+            self
+        }
+    }
+
+    impl Environment for MockEnvironment {
+        fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
+            Ok(Vec::new())
+        }
+
+        fn read_file(&self, path: &str, _max_bytes: usize) -> Result<String, IskinError> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| IskinError::Env(format!("mock: no such file '{}'", path)))
+        }
+
+        fn list_directory(&self, path: &str) -> Result<Vec<FileEntry>, IskinError> {
+            self.directories
+                .get(path)
+                .cloned()
+                .ok_or_else(|| IskinError::Env(format!("mock: no such directory '{}'", path)))
+        }
+
+        fn file_exists(&self, path: &str) -> bool {
+            self.files.contains_key(path)
+        }
+
+        fn file_metadata(&self, _path: &str) -> Result<iskin_types::FileMetadata, IskinError> {
+            Err(IskinError::Env(
+                "mock: file_metadata not implemented".into(),
+            ))
+        }
+    }
+
+    /// Build a ToolExecutorImpl with a MockEnvironment that knows about
+    /// the given file.
+    fn executor_with_file(path: &str, content: &str) -> (ToolExecutorImpl, tempfile::TempDir) {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = MockEnvironment::new().with_file(path, content);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), root);
+
+        (executor, temp_dir)
+    }
+
+    /// Build a ToolExecutorImpl with a MockEnvironment that knows about
+    /// the given directory listing.
+    fn executor_with_dir(
+        path: &str,
+        entries: Vec<FileEntry>,
+    ) -> (ToolExecutorImpl, tempfile::TempDir) {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = MockEnvironment::new().with_directory(path, entries);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), root);
+
+        (executor, temp_dir)
+    }
+
+    #[test]
+    fn test_read_file() {
+        let (mut executor, _temp_dir) = executor_with_file("hello.txt", "Hello, IskIn!");
+
+        let result = executor
+            .execute(&Action::ReadFile {
+                path: "hello.txt".to_string(),
+            })
+            .expect("read_file should succeed");
+
+        assert_eq!(result, ActionResult::ReadFile("Hello, IskIn!".to_string()));
+    }
+
+    #[test]
+    fn test_read_file_non_existent() {
+        let (mut executor, _temp_dir) = executor_with_file("exists.txt", "ok");
+
+        let result = executor.execute(&Action::ReadFile {
+            path: "ghost.txt".to_string(),
+        });
+
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(error_message.contains("ghost.txt"));
+    }
+
+    // ── WriteFile ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_write_file() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+
+        let result = executor
+            .execute(&Action::WriteFile {
+                path: "output.txt".to_string(),
+                content: "hello world".to_string(),
+            })
+            .expect("write_file should succeed");
+
+        assert_eq!(result, ActionResult::WriteFile(11));
+
+        // Verify the file was actually written.
+        let file_path = root.join("output.txt");
+        let written_content = fs::read_to_string(&file_path).expect("file should exist");
+        assert_eq!(written_content, "hello world");
+    }
+
+    #[test]
+    fn test_write_file_nested_path() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+
+        let result = executor
+            .execute(&Action::WriteFile {
+                path: "subdir/nested/file.txt".to_string(),
+                content: "nested".to_string(),
+            })
+            .expect("write_file should succeed");
+
+        assert_eq!(result, ActionResult::WriteFile(6));
+
+        let file_path = root.join("subdir/nested/file.txt");
+        let written_content = fs::read_to_string(&file_path).expect("file should exist");
+        assert_eq!(written_content, "nested");
+    }
+
+    // ── ListDirectory ────────────────────────────────────────────────
+
+    #[test]
+    fn test_list_directory() {
+        let entries = vec![
+            FileEntry {
+                name: "alpha.txt".to_string(),
+                path: "alpha.txt".to_string(),
+                is_directory: false,
+                size_bytes: 10,
+            },
+            FileEntry {
+                name: "subdir".to_string(),
+                path: "subdir".to_string(),
+                is_directory: true,
+                size_bytes: 4096,
+            },
+        ];
+        let (mut executor, _temp_dir) = executor_with_dir(".", entries.clone());
+
+        let result = executor
+            .execute(&Action::ListDirectory {
+                path: ".".to_string(),
+            })
+            .expect("list_directory should succeed");
+
+        assert_eq!(result, ActionResult::ListDirectory(entries));
+    }
+
+    // ── RunCommand ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_run_command() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root);
+
+        let result = executor
+            .execute(&Action::RunCommand {
+                command: "echo hello".to_string(),
+            })
+            .expect("run_command should succeed");
+
+        match result {
+            ActionResult::CommandRun {
+                stdout,
+                stderr,
+                exit_code,
+            } => {
+                assert!(stdout.contains("hello"));
+                assert!(stderr.is_empty());
+                assert_eq!(exit_code, 0);
+            }
+            other => panic!("expected CommandRun variant, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_run_command_stderr() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root);
+
+        let result = executor
+            .execute(&Action::RunCommand {
+                command: "echo error >&2".to_string(),
+            })
+            .expect("run_command should succeed");
+
+        match result {
+            ActionResult::CommandRun {
+                stdout,
+                stderr,
+                exit_code,
+            } => {
+                assert!(stdout.is_empty());
+                assert!(stderr.contains("error"));
+                assert_eq!(exit_code, 0);
+            }
+            other => panic!("expected CommandRun variant, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_run_command_nonzero_exit() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root);
+
+        let result = executor
+            .execute(&Action::RunCommand {
+                command: "exit 42".to_string(),
+            })
+            .expect("run_command should succeed (action executed)");
+
+        match result {
+            ActionResult::CommandRun { exit_code, .. } => {
+                assert_eq!(exit_code, 42);
+                assert!(!result.is_success());
+            }
+            other => panic!("expected CommandRun variant, got {:?}", other),
+        }
+    }
+
+    // ── NoOp ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_noop() {
+        let (mut executor, _temp_dir) = executor_with_file("x.txt", "x");
+
+        let result = executor
+            .execute(&Action::NoOp)
+            .expect("noop should succeed");
+
+        assert_eq!(result, ActionResult::NoOp);
+        assert!(result.is_success());
+        assert!(result.summary().is_empty());
+    }
+
+    // ── path escape rejection ────────────────────────────────────────
+
+    #[test]
+    fn test_write_file_path_escape_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root);
+
+        let result = executor.execute(&Action::WriteFile {
+            path: "../../etc/hosts".to_string(),
+            content: "evil".to_string(),
+        });
+
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape"),
+            "expected 'escape' in error, got: {}",
+            error_message,
+        );
+    }
+
+    #[test]
+    fn test_write_file_path_escape_with_dot_dot_slash() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root);
+
+        let result = executor.execute(&Action::WriteFile {
+            path: "../../../etc/hosts".to_string(),
+            content: "evil".to_string(),
+        });
+
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape") || error_message.contains("outside"),
+            "expected path escape error, got: {}",
+            error_message,
+        );
+    }
+
+    // ── unknown action (not supported by M1) ─────────────────────────
+    // All Action variants are now handled exhaustively — the compiler
+    // enforces this. The "unsupported action" test verifies that
+    // adding a new variant without a handler is a compile error.
+    // Since Rust match exhaustiveness already provides this guarantee,
+    // this test is intentionally omitted (P23: no dead code).
+}

@@ -26,6 +26,7 @@ pub struct RunResult {
 const AVAILABLE_ACTIONS_DESCRIPTION: &str = "\
 ReadFile { path: String } — read a file at the given path.
 WriteFile { path: String, content: String } — write content to a file.
+ListDirectory { path: String } — list files and directories at the given path.
 RunCommand { command: String } — execute a shell command.";
 
 /// The main loop assembler. Connects all layers through `iskin_types` traits.
@@ -327,10 +328,7 @@ mod tests {
     impl ToolExecutor for MockToolExecutor {
         fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
             self.calls.push(action.clone());
-            Ok(ActionResult {
-                ok: true,
-                output: "mock output".to_string(),
-            })
+            Ok(ActionResult::NoOp)
         }
     }
 
@@ -556,10 +554,7 @@ mod tests {
             expected_state: "readable".to_string(),
         };
         let facts = vec![FactId(1), FactId(2)];
-        let action_result = ActionResult {
-            ok: true,
-            output: "file content".to_string(),
-        };
+        let action_result = ActionResult::ReadFile("file content".to_string());
 
         let result = RunResult {
             action,
@@ -769,13 +764,14 @@ mod tests {
         let action_result_json =
             r#"{"action": {"ReadFile": {"path": "/missing"}}, "expected_state": "file read"}"#;
 
-        // Use a tool executor that returns ok: false (action ran but failed).
+        // Use a tool executor that returns a failing command result.
         struct FailingToolExecutor;
         impl ToolExecutor for FailingToolExecutor {
             fn execute(&mut self, _action: &Action) -> Result<ActionResult, IskinError> {
-                Ok(ActionResult {
-                    ok: false,
-                    output: "No such file".to_string(),
+                Ok(ActionResult::CommandRun {
+                    stdout: String::new(),
+                    stderr: "No such file".to_string(),
+                    exit_code: 1,
                 })
             }
         }
@@ -792,8 +788,17 @@ mod tests {
             .run_once(Vec::new(), &goal, &mut tool_executor)
             .expect("pipeline should succeed (action executed, even though it failed)");
 
-        assert!(!result.action_result.ok);
-        assert_eq!(result.action_result.output, "No such file");
+        assert!(!result.action_result.is_success());
+        // FailingToolExecutor returns CommandRun with stderr = "No such file"
+        if let ActionResult::CommandRun {
+            stderr, exit_code, ..
+        } = &result.action_result
+        {
+            assert_eq!(stderr, "No such file");
+            assert_eq!(*exit_code, 1);
+        } else {
+            panic!("expected CommandRun variant");
+        }
     }
 
     #[test]
