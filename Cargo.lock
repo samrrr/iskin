@@ -411,6 +411,7 @@ dependencies = [
  "iskin_selector",
  "iskin_tools",
  "iskin_types",
+ "serde_json",
 ]
 
 [[package]]

@@ -7,7 +7,8 @@
 //! Pipeline per step: ingress facts → store → push-select context → LLM
 //! transition → execute action → feed the result back as a fact.
 //!
-//! Requires the `DEEPSEEK_API_KEY` environment variable.
+//! Requires a `config.user` file in the project root with the DeepSeek API
+//! key (see `config.user.example`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,11 +61,10 @@ impl EntityGraph for EmptyEntityGraph {
 }
 
 fn main() {
-    let api_key = match std::env::var("DEEPSEEK_API_KEY") {
-        Ok(key) if !key.trim().is_empty() => key,
-        _ => {
-            eprintln!("iskin demo: DEEPSEEK_API_KEY environment variable is not set");
-            eprintln!("usage: DEEPSEEK_API_KEY=sk-... cargo run --bin iskin");
+    let api_key = match load_api_key() {
+        Ok(key) => key,
+        Err(message) => {
+            eprintln!("iskin demo: {message}");
             std::process::exit(2);
         }
     };
@@ -73,6 +73,41 @@ fn main() {
         eprintln!("iskin demo failed: {error}");
         std::process::exit(1);
     }
+}
+
+/// Load the DeepSeek API key from a `config.user` JSON file.
+///
+/// Looks in the current directory first, then walks up two levels so the
+/// binary also works when launched from inside `crates/iskin/`. The file is
+/// expected to contain `{ "api_key": "sk-..." }` (see `config.user.example`).
+fn load_api_key() -> Result<String, String> {
+    const CANDIDATES: [&str; 3] = ["config.user", "../config.user", "../../config.user"];
+
+    for path in CANDIDATES {
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(_) => continue,
+        };
+        let config: serde_json::Value = serde_json::from_str(&content)
+            .map_err(|error| format!("{path}: invalid JSON: {error}"))?;
+        let key = config["api_key"]
+            .as_str()
+            .ok_or_else(|| format!("{path}: missing string field \"api_key\""))?
+            .trim();
+        if key.is_empty() || key.contains("your-") {
+            return Err(format!(
+                "{path}: api_key is empty or a placeholder. \
+                 Edit config.user with your real DeepSeek API key."
+            ));
+        }
+        return Ok(key.to_string());
+    }
+
+    Err(
+        "config.user not found. Copy config.user.example to config.user \
+         and add your API key."
+            .to_string(),
+    )
 }
 
 /// Wire all crates together and loop the pipeline until the LLM reports the
