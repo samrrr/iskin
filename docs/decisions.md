@@ -44,6 +44,23 @@ Dependency direction strictly downward: `iskin → iskin_core → {ingress, sele
 
 **Why `iskin_types` exists at all** (C++ has no such requirement): Rust has no headers/forward declarations — using a foreign type means depending on its entire crate; and the crate graph must be a DAG (cycles are compile errors). A bottom vocabulary crate is the Rust idiom for C++'s shared `common/` headers.
 
-## D3 — Storage: SQLite first (2026-07-16, proposed)
+## D3 — Storage: JSON on disk (2026-07-16, decided)
 
-**Decision (pending confirmation):** `rusqlite`, single file, behind a `FactStore` trait in `iskin_types`. Postgres/Qdrant become drop-in replacements later if scale demands.
+**Decision:** the fact database persists as JSON (`serde_json`). No SQL, no embedded DB. Nikita's call.
+
+**Implementation shape:** world model lives in RAM (indexed by `FactId`/`EntityId`); disk is a JSON snapshot, written atomically (temp file + rename). Queries run against the in-memory structures, not the file.
+
+**Escape hatch:** storage is hidden behind the `FactStore` trait in `iskin_types` — if the fact base outgrows RAM or snapshot writes get slow, the backend can be swapped without touching consumers.
+
+## D4 — Entity-graph relations (2026-07-16, decided)
+
+**Decision:** the world model is an entity graph, not a flat tag space. Entities (files, users, projects, hosts, programs) are typed nodes with identity; `Relation` edges connect them (`belongs_to`, `depends_on`, `contains`, `runs_on`, `owned_by`, `same_as`). Facts reference entities, not loose tags.
+
+**Why:**
+- Tags ("file", "important", "urgent") are orphan strings — no identity, no structure, duplicates guaranteed.
+- Entities are canonical nodes: every file in the system has exactly one `EntityId`. `iskin_env` re-observing the same file updates the existing entity.
+- Relationships form the graph that makes push-based context selection actionable: "facts about this project" → traverse `belongs_to` edges from project → facts bound to every file.
+
+**Rust representation:** `Relation` struct in `iskin_types::relation`; `EntityGraph` trait (`related(id, kind) → Vec<EntityId>`) in `iskin_types::traits`; implementation in `iskin_memory` with `petgraph`. Canonical relation kind constants in `relation::kind` module (free-form strings allowed for domain relations).
+
+**Principles:** P24 (Tags vs. Entities) and P25 (Facts Bind to Entities) in AGENTS.md.

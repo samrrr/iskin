@@ -103,3 +103,14 @@ Strictly downward, no cycles: `iskin → iskin_core → {ingress, selector, reco
 
 ### W5 — Naming
 Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.
+
+### W5 — Naming
+Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.
+
+## 🧠 Knowledge Representation
+
+### P24 — Tags vs. Entities (Knowledge Principle)
+Tags are flat orphan strings: anything on anything, no identity, no structure. Entities are nodes in a graph with identity, properties, and relationships. Never use tags where an entity reference belongs. If something is a concrete object in the world model (file, user, project, host, program) — it is an entity, not a tag. Relations between entities (`belongs_to`, `depends_on`, `contains`) form the structure that makes push-based context selection possible. A tag system collapses into grep; an entity graph enables traversal-based reasoning.
+
+### P25 — Facts Bind to Entities, Not to Text
+Every fact in the world model carries an `entities` field referencing the entity graph. A fact without entity bindings is invisible to the selector — it cannot be surfaced in context because the system cannot determine when it is relevant. Text search is not a substitute: "Cargo.toml" as a substring match on a statement reconnects manually what the entity graph maintains structurally.

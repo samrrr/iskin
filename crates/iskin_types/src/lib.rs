@@ -7,8 +7,13 @@
 pub mod action;
 pub mod fact;
 pub mod goal;
+pub mod relation;
 pub mod stream;
 pub mod traits;
+
+pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
+pub use goal::{Goal, GoalId};
+pub use relation::Relation;
 
 /// Unix timestamp, seconds. Kept as a plain integer to avoid a chrono
 /// dependency at the vocabulary level.

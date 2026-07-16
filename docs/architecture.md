@@ -49,7 +49,7 @@ Each layer is a designed system component. The LLM is not the architecture — i
 | **Vektori** | 3-layer: Facts (L0) → Episodes (L1) → Sentences (L2), SQLite→Postgres/Neo4j/Qdrant | — |
 | **nram** | 4 memory types (conversation, corpus, procedural rules, persona), dream-cycle consolidation | — |
 
-**Design decision:** own Rust store (SQLite via `rusqlite`, behind a `FactStore` trait). Borrow MemoryOS's Ebbinghaus decay + temporal graph and Vektori's 3-layer model (facts → patterns → raw).
+**Design decision:** own Rust store (JSON on disk, behind a `FactStore` trait). Borrow MemoryOS's Ebbinghaus decay + temporal graph and Vektori's 3-layer model (facts → patterns → raw).
 
 ---
 
@@ -197,7 +197,7 @@ Custom Rust runtime on **tokio**: async tasks for reasoning streams, channels fo
 |---|---|
 | Async runtime, parallel streams | `tokio` |
 | Typed transitions, serialization | `serde` + `serde_json` |
-| Fact store | `rusqlite` (behind `FactStore` trait; Postgres/Qdrant later if needed) |
+| Fact store | JSON via `serde_json` (behind `FactStore` trait; swappable later if scale demands) |
 | LLM API (DeepSeek) | `reqwest` |
 | Full-text / BM25 | `tantivy` |
 | Entity graph | `petgraph` |
@@ -210,7 +210,7 @@ Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no da
 | Crate | Role | Layers |
 |---|---|---|
 | `iskin_types` | Shared vocabulary: `Fact`, `Entity`, `Goal`, `Action`, `Transition`, `StreamState`; traits: `FactStore`, `LlmCaller`, `Environment`, `ToolExecutor`, `Selector`. Zero IO, zero logic. | all |
-| `iskin_memory` | Fact database: world model, SQLite storage, temporal decay, contradiction resolution, versioning, entity graph, consolidation (dream cycles) | L2 |
+| `iskin_memory` | Fact database: world model, JSON storage on disk, temporal decay, contradiction resolution, versioning, entity graph, consolidation (dream cycles) | L2 |
 | `iskin_selector` | Memory read path: push-based context assembly per goal (semantic + graph + BM25) | L3 |
 | `iskin_recorder` | Memory write path: after each action+result decides what to remember, classifies (fact/experience/rule/belief), writes to `iskin_memory` | L7 |
 | `iskin_ingress` | Input → facts: messages, tool results, LLM output parsed into structured facts | L1 |
@@ -243,7 +243,7 @@ Milestone 1: **single stream, no parallelism, no monitors** — message → fact
 | Layer | Implementation | Idea source |
 |---|---|---|
 | Fact Extraction | `iskin_ingress` (LLM-based extraction via `iskin_llm`) | Engram (5-dimension schema), Hindsight |
-| World Model | `iskin_memory`, rusqlite + petgraph | MemoryOS (Ebbinghaus), Vektori (3-layer) |
+| World Model | `iskin_memory`, JSON (serde_json) + petgraph | MemoryOS (Ebbinghaus), Vektori (3-layer) |
 | Memory Retrieval | `iskin_selector`, push-based (graph + semantic) | — |
 | LLM Interface | `iskin_llm`, typed state transition (serde) | — |
 | Environment Observation | `iskin_env`, read-only facts | — |

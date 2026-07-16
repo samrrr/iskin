@@ -1,7 +1,7 @@
 //! Traits — the seams between crates. `iskin_core` wires implementations together.
 
 use crate::action::{Action, ActionResult};
-use crate::fact::{Fact, FactId};
+use crate::fact::{EntityId, Fact, FactId};
 use crate::goal::Goal;
 
 /// Errors shared by the trait boundaries.
@@ -18,7 +18,7 @@ pub enum IskinError {
     Tool(String),
 }
 
-/// World-model storage. Implemented by `iskin_memory` (SQLite first).
+/// World-model storage. Implemented by `iskin_memory` (JSON on disk, D3).
 pub trait FactStore {
     fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError>;
     fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError>;
@@ -61,4 +61,10 @@ pub trait ToolExecutor {
 pub trait Selector {
     /// Pick the facts relevant to `goal`, at most `limit` items.
     fn select(&self, goal: &Goal, limit: usize) -> Result<Vec<Fact>, IskinError>;
+}
+
+/// Entity-graph traversal. Implemented by `iskin_memory`.
+pub trait EntityGraph {
+    /// Entities directly related to `id` by the given relation kind.
+    fn related(&self, id: EntityId, relation: &str) -> Result<Vec<EntityId>, IskinError>;
 }
