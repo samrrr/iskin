@@ -1,74 +1,67 @@
-// IskIn Web UI (M2.8) — WebSocket chat client.
-// Single persistent WS connection, JSON envelope protocol.
-// Replaces the old polling-based HTTP client entirely.
-// No frameworks, no bundlers. Plain TypeScript → tsc → dist/main.js.
+// IskIn chat UI — typed WebSocket client for the M2.2 WS protocol
+// (docs/design/interface.md). No frameworks, no bundlers, no polling.
 
-// ============================================================================
-// Protocol types — discriminated union on `type`, mirrors docs/design/interface.md
-// ============================================================================
+// --- Protocol types (mirror docs/design/interface.md) ---
 
-/** Single chat message (reused in live `message` events and `history` responses). */
-interface ChatMessage {
-  id: number;
+/** Chat participant. `"user"` is the human, `"iskin"` is the agent. */
+type Role = "user" | "iskin";
+
+/** A single chat message as carried by the protocol. */
+interface WsChatMessage {
+  id: string | number;
   text: string;
-  role: "user" | "iskin";
-  ts: number; // unix timestamp (seconds or milliseconds)
+  role: Role;
+  ts: number;
 }
 
-// --- Client → Server ---
-
-interface ClientSend {
+/** Client -> Server: submit a user message. */
+interface WsSendFrame {
   type: "send";
   text: string;
 }
 
-interface ClientHistory {
+/** Client -> Server: request the last `limit` messages. */
+interface WsHistoryRequestFrame {
   type: "history";
   limit: number;
 }
 
-// --- Server → Client ---
+type ClientFrame = WsSendFrame | WsHistoryRequestFrame;
 
-interface ServerMessage {
+/** Server -> Client: a single chat message (either direction). */
+interface WsMessageFrame extends WsChatMessage {
   type: "message";
-  id: number;
-  text: string;
-  role: "user" | "iskin";
-  ts: number;
 }
 
-interface ServerHistory {
+/** Server -> Client: response to a history request. */
+interface WsHistoryFrame {
   type: "history";
-  messages: ChatMessage[];
+  messages: WsChatMessage[];
 }
 
-interface ServerError {
+/** Server -> Client: error notification. */
+interface WsErrorFrame {
   type: "error";
   text: string;
 }
 
-interface ServerStatus {
+/** Server -> Client: transient processing status ("thinking..."). */
+interface WsStatusFrame {
   type: "status";
   text: string;
 }
 
-type ServerMessageUnion = ServerMessage | ServerHistory | ServerError | ServerStatus;
+type ServerFrame = WsMessageFrame | WsHistoryFrame | WsErrorFrame | WsStatusFrame;
 
-// ============================================================================
-// Constants
-// ============================================================================
+// --- Constants ---
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8080";
 const API_BASE_STORAGE_KEY = "iskin-api-base";
 const HISTORY_LIMIT = 50;
+const RECONNECT_BASE_DELAY_MS = 1000;
+const RECONNECT_MAX_DELAY_MS = 30000;
 
-// Reconnect backoff — ms
-const RECONNECT_BASE_MS = 1000;
-const RECONNECT_MAX_MS = 30000;
-
-// ============================================================================
-// DOM handles
-// ============================================================================
+// --- DOM handles ---
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -82,15 +75,11 @@ const messagesContainer = requireElement<HTMLDivElement>("messages");
 const messageInput = requireElement<HTMLInputElement>("message-input");
 const sendButton = requireElement<HTMLButtonElement>("send-button");
 const apiBaseInput = requireElement<HTMLInputElement>("api-base");
-const connectionDot = requireElement<HTMLSpanElement>("connection-dot");
-const thinkingIndicator = requireElement<HTMLDivElement>("thinking-indicator");
 const statusLine = requireElement<HTMLDivElement>("status-line");
 const statusText = requireElement<HTMLSpanElement>("status-text");
 const statusDismiss = requireElement<HTMLButtonElement>("status-dismiss");
 
-// ============================================================================
-// Status line (dismissible errors)
-// ============================================================================
+// --- Status line (errors + transient "thinking..." states, dismissible) ---
 
 function showStatus(message: string): void {
   statusText.textContent = message;
@@ -104,38 +93,7 @@ function hideStatus(): void {
 
 statusDismiss.addEventListener("click", hideStatus);
 
-// ============================================================================
-// Connection status dot
-// ============================================================================
-
-type ConnectionState = "connecting" | "connected" | "disconnected";
-
-function setConnectionState(state: ConnectionState): void {
-  connectionDot.classList.remove("connected", "disconnected");
-  connectionDot.title = state;
-  if (state === "connected") {
-    connectionDot.classList.add("connected");
-  } else if (state === "disconnected") {
-    connectionDot.classList.add("disconnected");
-  }
-  // "connecting" uses the default (yellow) — no extra class needed.
-}
-
-// ============================================================================
-// Thinking indicator
-// ============================================================================
-
-function showThinking(): void {
-  thinkingIndicator.classList.add("visible");
-}
-
-function hideThinking(): void {
-  thinkingIndicator.classList.remove("visible");
-}
-
-// ============================================================================
-// API base persistence + URL conversion
-// ============================================================================
+// --- API base persistence ---
 
 function loadApiBase(): string {
   const stored = localStorage.getItem(API_BASE_STORAGE_KEY);
@@ -143,278 +101,260 @@ function loadApiBase(): string {
 }
 
 apiBaseInput.value = loadApiBase();
-
-/** Convert stored http:// URL to ws:// for the WebSocket connection. */
-function wsUrl(): string {
-  const base = apiBaseInput.value.trim() || DEFAULT_API_BASE;
-  // Replace leading http(s):// with ws(s)://, keep the rest intact.
-  return base.replace(/^http(s?):\/\//, "ws$1://").replace(/\/+$/, "") + "/ws";
-}
-
 apiBaseInput.addEventListener("change", () => {
   const trimmed = apiBaseInput.value.trim();
   apiBaseInput.value = trimmed === "" ? DEFAULT_API_BASE : trimmed;
   localStorage.setItem(API_BASE_STORAGE_KEY, apiBaseInput.value);
-  // Reconnect to the new base.
-  intentionalClose = true;
-  closeWebSocket();
-  intentionalClose = false;
-  connectWebSocket();
+  // The endpoint changed: drop the old connection and dial the new one.
+  reconnectNow();
 });
 
-// ============================================================================
-// Message rendering
-// ============================================================================
+/** Derive the WS endpoint from the (HTTP-style) API base input. */
+function wsUrl(): string {
+  const base = apiBaseInput.value.replace(/\/+$/, "");
+  const wsBase = base.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+  return `${wsBase}/ws`;
+}
 
+// --- Rendering ---
+
+// Guards against double-render: a message can arrive both in the initial
+// history snapshot and as a live `message` frame queued around the same time.
 const renderedMessageIds = new Set<string>();
 
-/** Convert a unix timestamp (seconds or ms) to a locale time string. */
-function formatTime(ts: number): string {
-  // If the timestamp is in seconds (≤ 10 digits ≈ year 2286), convert to ms.
-  const ms = ts <= 1e10 ? ts * 1000 : ts;
-  const date = new Date(ms);
-  return Number.isNaN(date.getTime()) ? String(ts) : date.toLocaleTimeString();
+function formatTimestamp(ts: number): string {
+  // The protocol does not pin the epoch unit; values >= 1e12 are clearly
+  // milliseconds, anything smaller is treated as seconds.
+  const millis = ts >= 1e12 ? ts : ts * 1000;
+  const parsed = new Date(millis);
+  return Number.isNaN(parsed.getTime()) ? String(ts) : parsed.toLocaleTimeString();
 }
 
-function renderChatMessage(msg: ChatMessage): void {
-  const idStr = String(msg.id);
-  if (renderedMessageIds.has(idStr)) {
+function renderMessage(message: WsChatMessage): void {
+  const key = String(message.id);
+  if (renderedMessageIds.has(key)) {
     return;
   }
-  renderedMessageIds.add(idStr);
+  renderedMessageIds.add(key);
 
-  // Map protocol role to CSS class: "iskin" → "agent", "user" stays "user".
-  const cssClass = msg.role === "user" ? "user" : "agent";
-
+  // CSS classes predate the WS protocol: "user" | "agent".
+  const cssRole = message.role === "user" ? "user" : "agent";
   const bubble = document.createElement("div");
-  bubble.className = `message ${cssClass}`;
-  bubble.textContent = msg.text;
+  bubble.className = `message ${cssRole}`;
+  bubble.textContent = message.text;
 
   const time = document.createElement("time");
-  time.dateTime = new Date(msg.ts <= 1e10 ? msg.ts * 1000 : msg.ts).toISOString();
-  time.textContent = formatTime(msg.ts);
+  const date = new Date(message.ts >= 1e12 ? message.ts : message.ts * 1000);
+  if (!Number.isNaN(date.getTime())) {
+    time.dateTime = date.toISOString();
+  }
+  time.textContent = formatTimestamp(message.ts);
   bubble.appendChild(time);
 
   messagesContainer.appendChild(bubble);
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
-/** Optimistic render of a user message before the server confirms it. */
-function renderOptimisticUser(text: string): void {
-  const bubble = document.createElement("div");
-  bubble.className = "message user";
-  bubble.textContent = text;
-
-  const time = document.createElement("time");
-  const now = new Date();
-  time.dateTime = now.toISOString();
-  time.textContent = now.toLocaleTimeString();
-  bubble.appendChild(time);
-
-  messagesContainer.appendChild(bubble);
-  messagesContainer.scrollTop = messagesContainer.scrollHeight;
-}
-
-// ============================================================================
-// Error surfacing
-// ============================================================================
-
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// ============================================================================
-// WebSocket connection
-// ============================================================================
+// --- WebSocket connection with exponential-backoff reconnect ---
 
 let ws: WebSocket | null = null;
-let reconnectDelay = RECONNECT_BASE_MS;
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-let intentionalClose = false;
-let pausedForVisibility = false;
+let reconnectAttempts = 0;
+let reconnectTimer: number | undefined;
+// Sockets we closed deliberately (endpoint change) rather than losing to the
+// network. Tied to the instance so a stale close handler can't leak the flag
+// onto a newer socket's future close.
+const intentionallyClosed = new WeakSet<WebSocket>();
 
-function connectWebSocket(): void {
-  if (ws !== null) {
-    return; // Already connecting or connected.
+function isFrameObject(value: unknown): value is { type: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+function sendFrame(frame: ClientFrame): boolean {
+  if (ws !== null && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(frame));
+    return true;
   }
+  return false;
+}
 
-  setConnectionState("connecting");
+function handleServerFrame(frame: ServerFrame): void {
+  switch (frame.type) {
+    case "message":
+      // Any concrete message supersedes a transient "thinking..." status.
+      hideStatus();
+      renderMessage(frame);
+      break;
+    case "history":
+      if (Array.isArray(frame.messages)) {
+        for (const message of frame.messages) {
+          renderMessage(message);
+        }
+      } else {
+        showStatus("Received malformed history frame (messages not an array)");
+      }
+      break;
+    case "error":
+      showStatus(`Server error: ${frame.text}`);
+      break;
+    case "status":
+      showStatus(`IskIn: ${frame.text}`);
+      break;
+  }
+}
 
-  try {
-    ws = new WebSocket(wsUrl());
-  } catch (error) {
-    // Invalid URL or other constructor failure — schedule reconnect.
-    setConnectionState("disconnected");
-    showStatus(`WebSocket error: ${describeError(error)}`);
-    scheduleReconnect();
+function connect(): void {
+  if (reconnectTimer !== undefined) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  if (ws !== null && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
 
-  ws.addEventListener("open", () => {
-    reconnectDelay = RECONNECT_BASE_MS;
-    setConnectionState("connected");
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(wsUrl());
+  } catch (error) {
+    showStatus(`Invalid WebSocket URL (${wsUrl()}): ${describeError(error)}`);
+    scheduleReconnect();
+    return;
+  }
+  ws = socket;
+
+  socket.addEventListener("open", () => {
+    if (ws !== socket) {
+      return; // A newer connection has replaced this one.
+    }
+    reconnectAttempts = 0;
     hideStatus();
-    // Request history on every successful (re)connect.
-    requestHistory();
+    sendFrame({ type: "history", limit: HISTORY_LIMIT });
   });
 
-  ws.addEventListener("message", (event: MessageEvent<string>) => {
-    let parsed: ServerMessageUnion;
-    try {
-      parsed = JSON.parse(event.data) as ServerMessageUnion;
-    } catch {
-      // Malformed JSON — ignore gracefully.
+  socket.addEventListener("message", (event: MessageEvent) => {
+    if (ws !== socket) {
       return;
     }
-
-    if (parsed === null || typeof parsed !== "object" || typeof parsed.type !== "string") {
-      return; // Not a valid protocol message.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(typeof event.data === "string" ? event.data : "");
+    } catch {
+      showStatus("Received malformed frame from server (not JSON)");
+      return;
     }
-
-    switch (parsed.type) {
-      case "message": {
-        hideThinking();
-        const msg = parsed as ServerMessage;
-        renderChatMessage({
-          id: msg.id,
-          text: msg.text,
-          role: msg.role,
-          ts: msg.ts,
-        });
-        break;
-      }
-      case "history": {
-        const hist = parsed as ServerHistory;
-        if (Array.isArray(hist.messages)) {
-          for (const msg of hist.messages) {
-            renderChatMessage(msg);
-          }
-        }
-        break;
-      }
-      case "error": {
-        const err = parsed as ServerError;
-        showStatus(err.text || "Unknown server error");
-        break;
-      }
-      case "status": {
-        showThinking();
-        break;
-      }
-      default:
-        // Unknown type — ignore gracefully.
-        break;
+    if (!isFrameObject(parsed)) {
+      showStatus("Received malformed frame from server (missing type)");
+      return;
+    }
+    if (
+      parsed.type === "message" ||
+      parsed.type === "history" ||
+      parsed.type === "error" ||
+      parsed.type === "status"
+    ) {
+      handleServerFrame(parsed as ServerFrame);
+    } else {
+      showStatus(`Received unknown frame type: ${parsed.type}`);
     }
   });
 
-  ws.addEventListener("close", () => {
-    ws = null;
-    hideThinking();
-    setConnectionState("disconnected");
-
-    if (intentionalClose || pausedForVisibility) {
-      return; // Don't reconnect.
+  socket.addEventListener("close", () => {
+    const wasIntentional = intentionallyClosed.delete(socket);
+    if (ws !== socket) {
+      return;
     }
+    ws = null;
+    if (wasIntentional) {
+      connect();
+      return;
+    }
+    showStatus("Connection lost — reconnecting…");
     scheduleReconnect();
   });
 
-  ws.addEventListener("error", () => {
-    // The `close` event will fire next; we handle reconnection there.
-    // No explicit action needed here — avoids double-reconnect.
+  socket.addEventListener("error", () => {
+    // The close event follows and drives reconnection; nothing to do here.
   });
-}
-
-function closeWebSocket(): void {
-  if (reconnectTimer !== undefined) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = undefined;
-  }
-  if (ws !== null) {
-    ws.close();
-    ws = null;
-  }
-  hideThinking();
-  setConnectionState("disconnected");
 }
 
 function scheduleReconnect(): void {
   if (reconnectTimer !== undefined) {
-    return; // Already scheduled.
-  }
-  setConnectionState("connecting");
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = undefined;
-    connectWebSocket();
-  }, reconnectDelay);
-  // Exponential backoff, capped at max.
-  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
-}
-
-function requestHistory(): void {
-  if (ws === null || ws.readyState !== WebSocket.OPEN) {
     return;
   }
-  const msg: ClientHistory = { type: "history", limit: HISTORY_LIMIT };
-  ws.send(JSON.stringify(msg));
+  const delay = Math.min(
+    RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempts,
+    RECONNECT_MAX_DELAY_MS,
+  );
+  reconnectAttempts += 1;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = undefined;
+    connect();
+  }, delay);
 }
 
-// ============================================================================
-// Send
-// ============================================================================
+/** Tear down the current connection (if any) and dial immediately. */
+function reconnectNow(): void {
+  reconnectAttempts = 0;
+  if (reconnectTimer !== undefined) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  if (ws !== null && ws.readyState !== WebSocket.CLOSED) {
+    intentionallyClosed.add(ws);
+    ws.close();
+    // connect() runs from the close handler to avoid two live sockets.
+    return;
+  }
+  ws = null;
+  connect();
+}
+
+// --- Send ---
 
 function sendMessage(): void {
   const text = messageInput.value.trim();
   if (text === "") {
     return;
   }
-
-  // Optimistic render.
-  renderOptimisticUser(text);
-  messageInput.value = "";
-
-  if (ws === null || ws.readyState !== WebSocket.OPEN) {
-    showStatus("Not connected to the server. Message will not be delivered.");
+  if (!sendFrame({ type: "send", text })) {
+    showStatus("Not connected — message not sent. Reconnecting…");
+    connect();
     return;
   }
-
-  const msg: ClientSend = { type: "send", text };
-  try {
-    ws.send(JSON.stringify(msg));
-  } catch (error) {
-    showStatus(`Failed to send: ${describeError(error)}`);
-  }
+  // The server echoes the user message back as a `message` frame, which is
+  // what renders it — no optimistic append, no id bookkeeping needed.
+  messageInput.value = "";
 }
 
-sendButton.addEventListener("click", () => void sendMessage());
+sendButton.addEventListener("click", sendMessage);
 messageInput.addEventListener("keydown", (event: KeyboardEvent) => {
+  // isComposing guards against IME users mid-composition triggering a send.
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
-    void sendMessage();
+    sendMessage();
   }
 });
 
-// ============================================================================
-// Tab visibility — pause WS when hidden, reconnect on visible
-// ============================================================================
+// --- Visibility: WS stays connected while hidden; re-dial on return if dead ---
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    pausedForVisibility = true;
-    closeWebSocket();
-  } else {
-    if (pausedForVisibility) {
-      pausedForVisibility = false;
-      reconnectDelay = RECONNECT_BASE_MS; // Reset backoff on manual resume.
-      connectWebSocket();
-    }
+  if (!document.hidden && (ws === null || ws.readyState === WebSocket.CLOSED)) {
+    reconnectAttempts = 0;
+    connect();
   }
 });
 
-// ============================================================================
-// Boot
-// ============================================================================
+// --- Errors ---
 
-setConnectionState("connecting");
-connectWebSocket();
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// --- Boot ---
+
+connect();
 
 export {};
