@@ -89,7 +89,7 @@ with these types.
 
 ```text
 WebSocket layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ orchestrator
-WebSocket layer ◀─tokio::sync::broadcast::Receiver<OutboundAgentMessage>── orchestrator
+WebSocket layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── orchestrator
 ```
 
 - The binary creates both channel pairs and hands the orchestrator its ends.

@@ -2,9 +2,10 @@
 //!
 //! Two modes:
 //! - `--demo` — M1 hardcoded end-to-end pipeline run (hello-world project).
-//! - default  — HTTP API server (`POST /api/send`, `GET /api/poll`,
-//!   `GET /api/history`). M2.2 ships with a placeholder echo responder;
-//!   M2.3 replaces it with the `iskin_core` stream orchestrator.
+//! - default  — WebSocket API server (single `ws://…/ws` endpoint, JSON
+//!   envelope protocol; see `docs/design/interface.md`). M2.2 ships with a
+//!   placeholder echo responder; M2.3 replaces it with the `iskin_core`
+//!   stream orchestrator.
 
 mod api;
 
@@ -59,7 +60,7 @@ struct Cli {
     #[arg(long)]
     config: Option<String>,
 
-    /// HTTP server port (default 8080). Only used in server mode.
+    /// WebSocket server port (default 8080). Only used in server mode.
     #[arg(long, default_value = "8080")]
     port: u16,
 
@@ -121,7 +122,7 @@ async fn main() {
         let state = api::spawn_echo_placeholder();
         let router = api::build_router(state);
 
-        println!("iskin HTTP API listening on http://{bind_address}");
+        println!("iskin WebSocket API listening on ws://{bind_address}/ws");
 
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
             Ok(listener) => listener,
