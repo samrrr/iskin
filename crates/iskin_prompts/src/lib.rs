@@ -74,7 +74,11 @@ Respond with exactly one JSON object with these fields:
 - "expected_state": a description of what the world should look like after the action succeeds.
 
 Example response:
-{"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}"#;
+{"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}
+
+NoOp takes no parameters and must be a bare JSON string, not an object.
+When the goal is complete, respond exactly in this form:
+{"action": "NoOp", "expected_state": "task completed successfully: <short summary>"}"#;
 
 /// Render the action selection prompt.
 ///
@@ -162,6 +166,8 @@ mod tests {
         assert!(prompt.contains("- build.rs line 42 fails"));
         assert!(prompt.contains("ReadFile { path: String }"));
         assert!(prompt.contains("expected_state"));
+        assert!(prompt.contains(r#"{"action": "NoOp""#));
+        assert!(prompt.contains("bare JSON string"));
     }
 
     #[test]

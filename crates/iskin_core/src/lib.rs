@@ -102,6 +102,7 @@ impl AgentCore {
         // 5. Call LLM — typed state transition
         let request = LlmRequest { prompt };
         let response = self.llm_caller.call(request)?;
+        eprintln!("  [debug] LLM response: {}", response.text);
 
         // 6. Parse LLM response into typed Transition
         let transition = parse_transition(&response.text)?;
@@ -160,7 +161,9 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
         ))
     })?;
 
-    let action: Action = serde_json::from_value(action_value.clone()).map_err(|error| {
+    let action_value = normalize_action_value(action_value.clone());
+
+    let action: Action = serde_json::from_value(action_value).map_err(|error| {
         IskinError::Llm(format!(
             "invalid \"action\" in transition response: {error}"
         ))
@@ -180,6 +183,27 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
         action,
         expected_state,
     })
+}
+
+/// Normalize LLM quirks in the "action" value before deserialization.
+///
+/// Serde's externally-tagged representation expects the unit variant `NoOp`
+/// as the bare string `"NoOp"`, but LLMs often emit `{"NoOp": null}` or
+/// `{"NoOp": {}}` by analogy with the struct variants. Accept those
+/// spellings by rewriting them to the canonical bare string.
+fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
+    if let serde_json::Value::Object(ref map) = value {
+        if map.len() == 1 {
+            if let Some(content) = map.get("NoOp") {
+                let is_empty =
+                    content.is_null() || content.as_object().is_some_and(serde_json::Map::is_empty);
+                if is_empty {
+                    return serde_json::Value::String("NoOp".to_string());
+                }
+            }
+        }
+    }
+    value
 }
 
 /// Extract a JSON object from text that may be wrapped in markdown fences or
@@ -502,6 +526,39 @@ mod tests {
     fn test_parse_transition_invalid_json() {
         let result = parse_transition("not json at all");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_transition_noop_bare_string() {
+        let transition = parse_transition(r#"{"action": "NoOp", "expected_state": "done"}"#)
+            .expect("bare-string NoOp should parse");
+        assert_eq!(transition.action, Action::NoOp);
+        assert_eq!(transition.expected_state, "done");
+    }
+
+    #[test]
+    fn test_parse_transition_noop_empty_object_normalized() {
+        // LLMs often emit {"NoOp": {}} by analogy with struct variants.
+        let transition = parse_transition(r#"{"action": {"NoOp": {}}, "expected_state": "done"}"#)
+            .expect("object-wrapped NoOp should be normalized");
+        assert_eq!(transition.action, Action::NoOp);
+    }
+
+    #[test]
+    fn test_parse_transition_noop_null_normalized() {
+        let transition =
+            parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
+                .expect("null-wrapped NoOp should be normalized");
+        assert_eq!(transition.action, Action::NoOp);
+    }
+
+    #[test]
+    fn test_normalize_action_value_leaves_struct_variants_alone() {
+        let value = serde_json::json!({"ReadFile": {"path": "/tmp/x"}});
+        assert_eq!(normalize_action_value(value.clone()), value);
+        // NoOp with unexpected non-empty content is also left untouched.
+        let odd = serde_json::json!({"NoOp": {"x": 1}});
+        assert_eq!(normalize_action_value(odd.clone()), odd);
     }
 
     #[test]
