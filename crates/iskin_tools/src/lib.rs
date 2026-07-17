@@ -411,6 +411,22 @@ mod tests {
                 "mock: file_metadata not implemented".into(),
             ))
         }
+
+        fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
+            // Mock: join with root — real sandboxing is tested in iskin_env.
+            Ok(self.workspace_root().join(relative_path))
+        }
+
+        fn workspace_root(&self) -> &PathBuf {
+            static ROOT: std::sync::LazyLock<PathBuf> =
+                std::sync::LazyLock::new(|| PathBuf::from("/tmp/mock-iskin-root"));
+            &ROOT
+        }
+    }
+
+    /// Build a real `iskin_env::Env` for tests that need filesystem sandboxing.
+    fn real_env(root: &std::path::Path) -> iskin_env::Env {
+        iskin_env::Env::new(root.to_path_buf())
     }
 
     /// Build a ToolExecutorImpl with a MockEnvironment that knows about
@@ -976,7 +992,7 @@ mod tests {
         let command = format!("echo '{}'", sentences.join(" "));
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env));
+        let mut executor = ToolExecutorImpl::new(Box::new(env), root, true);
 
         let result = executor
             .execute(&Action::RunCommand { command })
@@ -1017,7 +1033,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env));
+        let mut executor = ToolExecutorImpl::new(Box::new(env), root, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -1042,4 +1058,3 @@ mod tests {
         }
     }
 }
-
