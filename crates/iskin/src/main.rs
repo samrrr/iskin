@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use serde::Deserialize;
 
+use iskin_config;
 use iskin_core::intent::IntentDecomposer;
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_core::planner::Planner;
@@ -26,7 +27,7 @@ use iskin_llm::{make_llm_caller, DeepSeekClient};
 use iskin_memory::WorldModel;
 use iskin_selector::PushSelector;
 use iskin_tools::ToolExecutorImpl;
-use iskin_types::config::{LayerSettings, Limits};
+use iskin_types::config::{LayerSettings, Limits, WorkspacePaths};
 use iskin_types::traits::{EntityGraph, FactStore, IskinError, Selector, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
@@ -214,21 +215,44 @@ fn parse_config_file(path: &str) -> Result<UserConfig, String> {
 /// The session workspace directory is created if it doesn't exist.
 fn build_orchestrator_components(
     user_config: &UserConfig,
-    workspace_override: &str,
+    _workspace_override: &str,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
-    let workspace = if workspace_override == "." {
+    let workspace_root = if workspace_override == "." {
         std::path::PathBuf::from(".")
     } else {
         std::path::PathBuf::from(workspace_override)
     };
 
-    std::fs::create_dir_all(&workspace).map_err(|error| {
+    std::fs::create_dir_all(&workspace_root).map_err(|error| {
         IskinError::Env(format!(
             "cannot create workspace '{}': {error}",
-            workspace.display()
+            workspace_root.display()
         ))
     })?;
+
+    let memory_dir = workspace_root.join("memory");
+    let prompts_dir = workspace_root.join("prompts");
+
+    std::fs::create_dir_all(&memory_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create memory dir '{}': {error}",
+            memory_dir.display()
+        ))
+    })?;
+    std::fs::create_dir_all(&prompts_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create prompts dir '{}': {error}",
+            prompts_dir.display()
+        ))
+    })?;
+
+    let paths = WorkspacePaths {
+        workspace_root: workspace_root.clone(),
+        memory_dir,
+        prompts_dir,
+    };
+    iskin_config::init_paths(paths);
 
     let settings = Arc::new(LayerSettings::test_default());
     let limits = Arc::new(Limits::test_default());
@@ -236,7 +260,8 @@ fn build_orchestrator_components(
     // Shared world model — also serves as the entity graph (WorldModel
     // implements both FactStore and EntityGraph). A session entity is
     // registered up front so P25 is satisfied from the first fact.
-    let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
+    // Path read from the global iskin_config (D5).
+    let mut world_model = WorldModel::load_or_default()?;
     let session_entity = world_model.add_entity("session:server", "session")?;
 
     // Impl stream LLM caller (the worker that drives AgentCore).
@@ -257,13 +282,14 @@ fn build_orchestrator_components(
     // Tool executor — all world-mutating code and its safety policy.
     // RunCommand executes in the process working directory; enter the
     // workspace so shell commands (e.g. `cargo build`) operate there.
-    std::env::set_current_dir(&workspace).map_err(|error| {
+    std::env::set_current_dir(&workspace_root).map_err(|error| {
         IskinError::Env(format!(
             "cannot enter workspace '{}': {error}",
-            workspace.display()
+            workspace_root.display()
         ))
     })?;
-    let env = Env::new(workspace);
+    // Path read from the global iskin_config (D5).
+    let env = Env::new_default();
     let tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>> = Arc::new(Mutex::new(Box::new(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
     )));
@@ -291,25 +317,47 @@ fn build_orchestrator_components(
 fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), IskinError> {
     let api_key = &user_config.api_key;
 
-    let workspace = if workspace_override == "." {
+    let workspace_root = if workspace_override == "." {
         std::env::temp_dir().join("iskin_demo")
     } else {
         std::path::PathBuf::from(workspace_override)
     };
 
-    std::fs::create_dir_all(&workspace).map_err(|error| {
+    std::fs::create_dir_all(&workspace_root).map_err(|error| {
         IskinError::Env(format!(
             "cannot create workspace '{}': {error}",
-            workspace.display()
+            workspace_root.display()
         ))
     })?;
 
+    let memory_dir = workspace_root.join("memory");
+    let prompts_dir = workspace_root.join("prompts");
+    std::fs::create_dir_all(&memory_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create memory dir '{}': {error}",
+            memory_dir.display()
+        ))
+    })?;
+    std::fs::create_dir_all(&prompts_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create prompts dir '{}': {error}",
+            prompts_dir.display()
+        ))
+    })?;
+
+    let paths = WorkspacePaths {
+        workspace_root: workspace_root.clone(),
+        memory_dir,
+        prompts_dir,
+    };
+    iskin_config::init_paths(paths);
+
     // RunCommand executes in the process working directory; move it into the
     // workspace so commands like `cargo build` act on the demo project.
-    std::env::set_current_dir(&workspace).map_err(|error| {
+    std::env::set_current_dir(&workspace_root).map_err(|error| {
         IskinError::Env(format!(
             "cannot enter workspace '{}': {error}",
-            workspace.display()
+            workspace_root.display()
         ))
     })?;
 
@@ -318,7 +366,8 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
 
     // World model doubles as the fact store. Facts must be bound to an
     // existing entity (P25), so a session entity is registered up front.
-    let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
+    // Path read from the global iskin_config (D5).
+    let mut world_model = WorldModel::load_or_default()?;
     let session_entity = world_model.add_entity("session:demo", "session")?;
 
     let ingress_llm = make_llm_caller(api_key.to_string(), Arc::clone(&settings))?;
@@ -334,7 +383,8 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
         Arc::new(Limits::test_default()),
     );
 
-    let env = Env::new(workspace.clone());
+    // Path read from the global iskin_config (D5).
+    let env = Env::new_default();
     let mut tools = ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands);
 
     let goal = Goal {
@@ -343,7 +393,7 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
         parent: None,
     };
 
-    println!("iskin demo: workspace {}", workspace.display());
+    println!("iskin demo: workspace {}", workspace_root.display());
     println!("goal: {}", goal.statement);
 
     // ── ingress: goal statement → structured facts ─────────────────────
@@ -386,7 +436,7 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
 
         if result.action == Action::NoOp {
             println!("\niskin demo: goal reported complete (NoOp) after {step} step(s)");
-            println!("check {} for the generated project", workspace.display());
+            println!("check {} for the generated project", workspace_root.display());
             return Ok(());
         }
 
@@ -399,7 +449,7 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
     }
 
     println!("\niskin demo: stopped after {MAX_STEPS} steps without the goal being reported done");
-    println!("check {} for partial results", workspace.display());
+    println!("check {} for partial results", workspace_root.display());
     Ok(())
 }
 

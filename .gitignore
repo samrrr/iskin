@@ -1,5 +1,4 @@
 target/
 config.user
 tmp/
-memory.json
-memory/
+field/
