@@ -94,12 +94,15 @@ pub struct Orchestrator {
     components: OrchestratorComponents,
 }
 
-/// Conversation → Main: one decomposed intent (M2.3: the raw user text).
+/// Conversation → Main: one decomposed intent (M2.3: the raw user text;
+/// M2.6: the decomposer's cleaned-up intent).
 struct IntentRequest {
     /// Id of the inbound user message this intent came from, used to
     /// correlate the eventual outcome back to the message.
     inbound_message_id: String,
     intent_text: String,
+    /// Entities referenced in the user message (P25, M2.6).
+    entities: Vec<EntityId>,
 }
 
 /// Main → Conversation: the outcome of pursuing one intent.
@@ -271,6 +274,7 @@ async fn run_conversation_stream(
         let request = IntentRequest {
             inbound_message_id: user_message.id.clone(),
             intent_text,
+            entities: Vec::new(),
         };
         if intent_sender.send(request).await.is_err() {
             eprintln!(
@@ -346,7 +350,12 @@ async fn run_main_stream(
             // Impl worker already does the same).
             let planner = Arc::clone(planner);
             let intent_text = intent.intent_text.clone();
-            let entities = vec![session_entity];
+            // M2.6: use entities from the decomposer when present, always
+            // include the session entity so plan leaves are bound (P25).
+            let mut entities = intent.entities;
+            if !entities.contains(&session_entity) {
+                entities.push(session_entity);
+            }
             match tokio::task::spawn_blocking(move || planner.plan(&intent_text, entities))
                 .await
                 .expect("planner thread panicked")

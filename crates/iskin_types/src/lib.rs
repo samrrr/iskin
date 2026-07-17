@@ -24,7 +24,8 @@ pub use pinned::PinnedContext;
 pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
 pub use stream::{
-    InboundUserMessage, OutboundAgentMessage, StepResult, StreamId, StreamKind, StreamMessage,
+    DecomposedIntent, InboundUserMessage, OutboundAgentMessage, StepResult, StreamId, StreamKind,
+    StreamMessage,
 };
 pub use traits::{IskinError, Stream};
 
