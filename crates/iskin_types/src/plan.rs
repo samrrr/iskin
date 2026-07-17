@@ -837,6 +837,27 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_child_listed_twice_in_same_group() {
+        // "twice" appears two times in one group's children — the second
+        // occurrence is a duplicate parent path to the same node.
+        let plan = plan_with_nodes(
+            "root",
+            vec![
+                group_node("root", &["twice", "twice"], &[]),
+                leaf_with_status("twice", LeafStatus::Pending),
+            ],
+        );
+        let violations = plan
+            .validate(&Limits::test_default())
+            .expect_err("a child listed twice in one group must be rejected");
+        assert!(
+            violations.iter().any(|violation| violation
+                .contains("node 'twice' is reachable through more than one parent path")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
     fn validate_rejects_missing_child() {
         let plan = plan_with_nodes(
             "root",
