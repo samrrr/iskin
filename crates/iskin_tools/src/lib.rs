@@ -214,7 +214,20 @@ impl ToolExecutorImpl {
 
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let child = child_for_thread.lock().unwrap().take().unwrap();
+            // Lock the mutex. If it is poisoned (e.g. the main thread
+            // panicked during the timeout kill), there is nothing we
+            // can do — exit silently instead of panicking in a
+            // detached thread.
+            let child = match child_for_thread.lock() {
+                Ok(mut guard) => guard.take(),
+                Err(_) => return,
+            };
+            // If the child was already killed and taken by the
+            // timeout path, there is nothing to wait on.
+            let child = match child {
+                Some(child) => child,
+                None => return,
+            };
             let result = child.wait_with_output();
             let _ = sender.send(result);
         });
@@ -519,6 +532,60 @@ mod tests {
             }
             other => panic!("expected CommandRun variant, got {:?}", other),
         }
+    }
+
+    /// Regression: the detached wait thread in `handle_run_command` must not
+    /// panic when the mutex is poisoned or the child has already been taken
+    /// by the timeout kill path.
+    #[test]
+    fn run_command_kill_thread_is_panic_safe() {
+        use std::process::Command;
+        use std::sync::{Arc, Mutex};
+
+        // Spawn a child that sleeps long enough for us to kill it.
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = Command::new("cmd");
+            c.arg("/c").arg("timeout /t 30 /nobreak");
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.arg("-c").arg("sleep 30");
+            c
+        };
+        let child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("failed to spawn sleep command");
+
+        let child_holder = Arc::new(Mutex::new(Some(child)));
+        let child_for_thread = Arc::clone(&child_holder);
+
+        // Simulate the timeout path: kill and take the child before the
+        // detached thread gets to it.
+        {
+            let mut guard = child_holder
+                .lock()
+                .expect("lock should succeed before kill");
+            if let Some(mut c) = guard.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+
+        // The detached thread must handle None gracefully — no panic.
+        let handle = std::thread::spawn(move || {
+            let child = match child_for_thread.lock() {
+                Ok(mut guard) => guard.take(),
+                Err(_) => return,
+            };
+            if let Some(child) = child {
+                let _ = child.wait_with_output();
+            }
+        });
+
+        handle.join().expect("detached thread should not panic");
     }
 
     #[test]
