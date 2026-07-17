@@ -22,12 +22,15 @@ use iskin_core::planner::Planner;
 use iskin_core::AgentCore;
 use iskin_env::Env;
 use iskin_ingress::IngressEngine;
-use iskin_llm::{make_llm_caller, DeepSeekClient};
+use iskin_llm::cache::CacheLayer;
+use iskin_llm::DeepSeekClient;
 use iskin_memory::WorldModel;
 use iskin_selector::PushSelector;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, WorkspacePaths};
-use iskin_types::traits::{EntityGraph, FactStore, IskinError, Selector, ToolExecutor};
+use iskin_types::traits::{
+    EntityGraph, FactStore, IskinError, LlmCaller, LlmRequest, Selector, ToolExecutor,
+};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
 };
@@ -210,6 +213,49 @@ fn parse_config_file(path: &str) -> Result<UserConfig, String> {
     })
 }
 
+// ── LLM cache wiring ─────────────────────────────────────────────────────
+
+/// Canonical cache-key parameters derived from layer settings. The prompt
+/// is empty — the actual prompt is supplied per call and hashed separately.
+fn cache_params_from_settings(settings: &LayerSettings) -> LlmRequest {
+    let mut params = LlmRequest::from_prompt(String::new());
+    params.model = settings.model.clone();
+    params.temperature = settings.temperature;
+    params.thinking = settings.thinking;
+    params
+}
+
+/// Build a DeepSeek client wrapped in the SQLite-backed [`CacheLayer`].
+/// All wrapped clients share one database file (SQLite handles multiple
+/// connections); each layer holds its own connection.
+fn make_cached_llm(
+    api_key: &str,
+    settings: &Arc<LayerSettings>,
+    cache_db: &std::path::Path,
+) -> Result<CacheLayer, IskinError> {
+    let inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+    CacheLayer::new(
+        Box::new(inner),
+        cache_params_from_settings(settings),
+        Some(cache_db.to_path_buf()),
+    )
+}
+
+/// Resolve the shared LLM cache database path inside the workspace,
+/// creating the `cache/` directory if needed.
+fn prepare_cache_db(workspace_root: &std::path::Path) -> Result<std::path::PathBuf, IskinError> {
+    let cache_db = workspace_root.join("cache").join("llm_cache.db");
+    if let Some(parent) = cache_db.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            IskinError::Env(format!(
+                "cannot create cache dir '{}': {error}",
+                parent.display()
+            ))
+        })?;
+    }
+    Ok(cache_db)
+}
+
 // ── Demo pipeline ────────────────────────────────────────────────────────
 
 /// Build [`OrchestratorComponents`] for the server mode. Creates all
@@ -269,16 +315,27 @@ fn build_orchestrator_components(
     let mut world_model = WorldModel::load_or_default()?;
     let session_entity = world_model.add_entity("session:server", "session")?;
 
+    // Shared SQLite LLM cache — one database, one connection per caller.
+    let cache_db = prepare_cache_db(&workspace_root)?;
+
     // Impl stream LLM caller (the worker that drives AgentCore).
-    let impl_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+    let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+
+    match impl_llm.stats() {
+        Ok(stats) => println!(
+            "LLM cache: {} entries, {} hits, {} estimated tokens saved",
+            stats.entries, stats.hits, stats.tokens_saved
+        ),
+        Err(error) => eprintln!("[cache] stats unavailable: {error}"),
+    }
 
     // Planner LLM caller — separate instance (different reasoning stream,
     // could later use a different model or temperature).
-    let planner_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+    let planner_llm = make_cached_llm(api_key, &settings, &cache_db)?;
     let planner = Planner::new(Arc::new(planner_llm), Arc::clone(&limits));
 
     // Intent decomposer LLM caller — third independent instance.
-    let decomposer_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+    let decomposer_llm = make_cached_llm(api_key, &settings, &cache_db)?;
     let intent_decomposer = IntentDecomposer::new(Arc::new(decomposer_llm));
 
     // Selector — push-based, packs facts into context blocks.
@@ -376,10 +433,13 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
     let mut world_model = WorldModel::load_or_default()?;
     let session_entity = world_model.add_entity("session:demo", "session")?;
 
-    let ingress_llm = make_llm_caller(api_key.to_string(), Arc::clone(&settings))?;
+    // Shared SQLite LLM cache for the demo pipeline.
+    let cache_db = prepare_cache_db(&workspace_root)?;
+
+    let ingress_llm: Box<dyn LlmCaller> = Box::new(make_cached_llm(api_key, &settings, &cache_db)?);
     let ingress = IngressEngine::new(ingress_llm, vec![session_entity]);
 
-    let core_llm = make_llm_caller(api_key.to_string(), Arc::clone(&settings))?;
+    let core_llm: Box<dyn LlmCaller> = Box::new(make_cached_llm(api_key, &settings, &cache_db)?);
     let selector = PushSelector::new(SELECTOR_MAX_FACTS);
     let mut core = AgentCore::new(
         Box::new(world_model),
