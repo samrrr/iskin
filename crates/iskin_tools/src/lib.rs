@@ -150,7 +150,11 @@ impl ToolExecutorImpl {
             IskinError::Tool(format!("cannot create file '{}': {}", path, error,))
         })?;
 
-        let bytes_written = file.write(content.as_bytes()).map_err(|error| {
+        // `write_all` guarantees the entire buffer is written (or an
+        // error is returned), unlike `write` which may silently perform
+        // a partial write.
+        let bytes = content.as_bytes();
+        file.write_all(bytes).map_err(|error| {
             IskinError::Tool(format!("cannot write to file '{}': {}", path, error,))
         })?;
 
@@ -159,7 +163,7 @@ impl ToolExecutorImpl {
             IskinError::Tool(format!("cannot flush file '{}': {}", path, error,))
         })?;
 
-        Ok(ActionResult::WriteFile(bytes_written))
+        Ok(ActionResult::WriteFile(bytes.len()))
     }
 
     fn handle_list_directory(&self, path: &str) -> Result<ActionResult, IskinError> {
