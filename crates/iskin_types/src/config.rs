@@ -90,6 +90,12 @@ pub struct AllLayerSettings {
 pub struct Limits {
     pub max_context_facts: usize,
     pub max_response_tokens: usize,
+    /// Allow the RunCommand action. Defaults to `false` (shell commands
+    /// disabled). Set to `true` only in trusted environments — RunCommand
+    /// executes arbitrary shell commands with no sandboxing, unlike
+    /// WriteFile which is confined to the workspace root.
+    #[serde(default)]
+    pub allow_shell_commands: bool,
 }
 
 impl Limits {
@@ -99,6 +105,7 @@ impl Limits {
         Self {
             max_context_facts: 50,
             max_response_tokens: 4096,
+            allow_shell_commands: false,
         }
     }
 }
@@ -151,6 +158,16 @@ mod tests {
         assert_eq!(config.layers.monitor.temperature, 0.0);
         assert_eq!(config.limits.max_context_facts, 50);
         assert_eq!(config.limits.max_response_tokens, 4096);
+        // Flag absent from JSON — must default to false (shell disabled).
+        assert!(!config.limits.allow_shell_commands);
+    }
+
+    #[test]
+    fn test_allow_shell_commands_parses_when_present() {
+        let json = r#"{ "max_context_facts": 1, "max_response_tokens": 1,
+                      "allow_shell_commands": true }"#;
+        let limits: Limits = serde_json::from_str(json).expect("limits must parse");
+        assert!(limits.allow_shell_commands);
     }
 
     #[test]

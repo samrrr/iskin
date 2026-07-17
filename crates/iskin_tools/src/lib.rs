@@ -30,6 +30,8 @@ pub struct ToolExecutorImpl {
     workspace_root: PathBuf,
     /// Canonical form of workspace_root for prefix-based escape checks.
     resolved_root: PathBuf,
+    /// Whether RunCommand is allowed. Defaults to `false` for safety.
+    allow_shell_commands: bool,
 }
 
 impl ToolExecutorImpl {
@@ -39,7 +41,11 @@ impl ToolExecutorImpl {
     /// The root is canonicalized eagerly. If canonicalization fails
     /// (e.g. the path does not exist yet), the raw path is kept as-is
     /// and individual operations will produce clear errors.
-    pub fn new(env: Box<dyn Environment>, workspace_root: PathBuf) -> Self {
+    pub fn new(
+        env: Box<dyn Environment>,
+        workspace_root: PathBuf,
+        allow_shell_commands: bool,
+    ) -> Self {
         let resolved_root = workspace_root
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.clone());
@@ -47,6 +53,7 @@ impl ToolExecutorImpl {
             env,
             workspace_root,
             resolved_root,
+            allow_shell_commands,
         }
     }
 
@@ -172,6 +179,14 @@ impl ToolExecutorImpl {
     }
 
     fn handle_run_command(&self, command: &str) -> Result<ActionResult, IskinError> {
+        if !self.allow_shell_commands {
+            return Err(IskinError::Tool(
+                "RunCommand is disabled (allow_shell_commands = false). \
+                 Set allow_shell_commands: true in config to enable shell access."
+                    .into(),
+            ));
+        }
+
         let mut cmd;
         if cfg!(target_os = "windows") {
             cmd = std::process::Command::new("cmd");
@@ -321,7 +336,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = MockEnvironment::new().with_file(path, content);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), root);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), root, true);
 
         (executor, temp_dir)
     }
@@ -337,7 +352,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = MockEnvironment::new().with_directory(path, entries);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), root);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), root, true);
 
         (executor, temp_dir)
     }
@@ -377,7 +392,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -401,7 +416,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -455,7 +470,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root);
+        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -484,7 +499,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root);
+        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -513,7 +528,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root);
+        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -528,6 +543,36 @@ mod tests {
             }
             other => panic!("expected CommandRun variant, got {:?}", other),
         }
+    }
+
+    // ── RunCommand safety flag ────────────────────────────────────────
+
+    #[test]
+    fn run_command_disabled_when_flag_false() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), false);
+
+        let result = executor.execute(&Action::RunCommand {
+            command: "echo hello".to_string(),
+        });
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("disabled"));
+    }
+
+    #[test]
+    fn run_command_allowed_when_flag_true() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
+
+        let result = executor.execute(&Action::RunCommand {
+            command: "echo hello".to_string(),
+        });
+        assert!(result.is_ok());
     }
 
     // ── NoOp ─────────────────────────────────────────────────────────
@@ -554,7 +599,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root);
+        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../etc/hosts".to_string(),
@@ -577,7 +622,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root);
+        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../../etc/hosts".to_string(),
@@ -603,7 +648,7 @@ mod tests {
         let file_path = root.join("overwrite.txt");
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
 
         executor
             .execute(&Action::WriteFile {
@@ -630,7 +675,7 @@ mod tests {
         let file_path = root.join("empty.txt");
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -657,7 +702,7 @@ mod tests {
         let long_content = "0123456789".repeat(102_400); // 1,024,000 bytes
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -679,7 +724,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
 
         let resolved = executor
             .resolve_safe("Cargo.toml")
@@ -694,7 +739,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
 
         let resolved = executor
             .resolve_safe("src/main.rs")
@@ -710,7 +755,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
         fs::create_dir(root.join("src")).expect("mkdir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, root);
+        let executor = ToolExecutorImpl::new(mock_env, root, true);
         let resolved = executor
             .resolve_safe("src/main.rs")
             .expect("resolve_safe should succeed for new file in existing subdir");
@@ -723,7 +768,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
         let result = executor.resolve_safe("ghost/../../escape.txt");
         assert!(result.is_err());
         let error_message = result.unwrap_err().to_string();
@@ -739,7 +784,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
         let result = executor.resolve_safe("/etc/passwd");
         assert!(result.is_err());
     }
@@ -749,7 +794,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
         let resolved = executor
             .resolve_safe("")
             .expect("resolve_safe should succeed for empty path");

@@ -153,7 +153,7 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
     );
 
     let env = Env::new(workspace.clone());
-    let mut tools = ToolExecutorImpl::new(Box::new(env), workspace.clone());
+    let mut tools = ToolExecutorImpl::new(Box::new(env), workspace.clone(), true);
 
     let goal = Goal {
         id: GoalId(1),
