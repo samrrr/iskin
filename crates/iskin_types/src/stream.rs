@@ -35,47 +35,7 @@ pub struct StreamMessage {
     pub timestamp: DateTime<Utc>,
 }
 
-/// A step in a plan — what should be done.
-///
-/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlanStep {
-    pub id: String,
-    pub description: String,
-    /// Whether this step can run in parallel with others.
-    pub parallelizable: bool,
-    /// Files/data to pin in the Impl stream context.
-    pub pinned_context: Option<PinnedContext>,
-}
-
-/// Context that is pinned at the TOP of an Impl stream's context window.
-/// Survives compaction. Cannot be forgotten.
-///
-/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PinnedContext {
-    /// File paths to read and pin (relative to workspace root).
-    pub files: Vec<String>,
-    /// Additional instructions that never leave context.
-    pub instructions: String,
-    /// Relevant facts from the world model.
-    pub facts: Vec<String>,
-}
-
-/// A plan — ordered list of steps produced by the Main stream.
-///
-/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Plan {
-    pub id: String,
-    pub goal: String,
-    pub steps: Vec<PlanStep>,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Result of a plan step execution.
-///
-/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum StepResult {
@@ -130,37 +90,6 @@ mod tests {
             let back: StreamKind = serde_json::from_str(&serialized).unwrap();
             assert_eq!(kind, back);
         }
-    }
-
-    #[test]
-    fn plan_serde_roundtrip() {
-        let plan = Plan {
-            id: "p1".into(),
-            goal: "test goal".into(),
-            steps: vec![PlanStep {
-                id: "s1".into(),
-                description: "step 1".into(),
-                parallelizable: false,
-                pinned_context: None,
-            }],
-            created_at: Utc::now(),
-        };
-        let json = serde_json::to_string(&plan).unwrap();
-        let back: Plan = serde_json::from_str(&json).unwrap();
-        assert_eq!(plan.id, back.id);
-        assert_eq!(plan.steps.len(), back.steps.len());
-    }
-
-    #[test]
-    fn pinned_context_serde() {
-        let context = PinnedContext {
-            files: vec!["src/main.rs".into(), "Cargo.toml".into()],
-            instructions: "This is a Rust project".into(),
-            facts: vec!["project uses edition 2021".into()],
-        };
-        let json = serde_json::to_string(&context).unwrap();
-        let back: PinnedContext = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.files.len(), 2);
     }
 
     #[test]

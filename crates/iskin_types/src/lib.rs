@@ -9,6 +9,7 @@ pub mod config;
 pub mod env;
 pub mod fact;
 pub mod goal;
+pub mod pinned;
 pub mod plan;
 pub mod relation;
 pub mod selection;
@@ -19,11 +20,11 @@ pub use action::{Action, ActionResult, Transition};
 pub use env::{FileEntry, FileMetadata};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
+pub use pinned::PinnedContext;
 pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
 pub use stream::{
-    InboundUserMessage, OutboundAgentMessage, PinnedContext, Plan, PlanStep, StepResult, StreamId,
-    StreamKind, StreamMessage,
+    InboundUserMessage, OutboundAgentMessage, StepResult, StreamId, StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
 

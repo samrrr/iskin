@@ -108,6 +108,10 @@ struct IntentOutcome {
 struct ImplJob {
     goal: Goal,
     initial_facts: Vec<Fact>,
+    /// Uncompressable context for this job (M2.5). When set, its facts are
+    /// re-injected on every `run_once` step and its instructions/files are
+    /// pinned at the top of every prompt — they survive compaction.
+    pinned: Option<iskin_types::pinned::PinnedContext>,
 }
 
 impl Orchestrator {
@@ -406,6 +410,10 @@ async fn execute_plan_leaves(
                 parent: None,
             },
             initial_facts: vec![plan_step_fact(leaf_id, leaf_goal, session_entity)],
+            // M2.5 wires the plumbing only: the selector that pre-fills
+            // pinned context at Impl-creation time lands in a later
+            // milestone, so leaves carry no pinned context yet.
+            pinned: None,
         };
 
         let step_result = dispatch_impl_job(job_sender, result_receiver, job).await?;
@@ -452,6 +460,8 @@ async fn pursue_dummy_intent(
             parent: None,
         },
         initial_facts: vec![user_intent_fact(intent_text, session_entity)],
+        // The M2.3 dummy path has no selector to pre-fill pinned context.
+        pinned: None,
     };
     *next_goal_number += 1;
 
@@ -511,6 +521,10 @@ fn run_impl_worker(
 /// Run the `run_once` feedback loop for one job: pending facts → pipeline →
 /// feedback fact → repeat, until the LLM reports completion (`NoOp`) or the
 /// step cap is exhausted.
+///
+/// When the job carries pinned context (M2.5), its facts are prepended to
+/// the pending facts of every step — pinned facts are never consumed, so
+/// they survive any compaction of the intermediate feedback facts.
 fn execute_impl_job(
     agent_core: &mut AgentCore,
     tool_executor: &mut dyn ToolExecutor,
@@ -518,13 +532,38 @@ fn execute_impl_job(
     session_entity: EntityId,
     max_impl_steps: usize,
 ) -> StepResult {
+    // Pinned facts as `Fact`s, rebuilt once and cloned into every step.
+    let pinned_facts: Vec<Fact> = job
+        .pinned
+        .as_ref()
+        .map(|pinned| {
+            pinned
+                .facts
+                .iter()
+                .map(|statement| {
+                    observation_fact(
+                        statement.clone(),
+                        FactKind::Instruction,
+                        FactSource::LlmInferred,
+                        session_entity,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut pending_facts = job.initial_facts;
     let mut artifacts: Vec<String> = Vec::new();
 
     for step in 1..=max_impl_steps {
+        // Re-inject the pinned facts at the front of every step's input:
+        // they are cloned, never consumed, so no compaction of the
+        // intermediate feedback facts can evict them.
+        let mut step_facts = pinned_facts.clone();
+        step_facts.append(&mut pending_facts);
+
         let run_result =
-            match agent_core.run_once(std::mem::take(&mut pending_facts), &job.goal, tool_executor)
-            {
+            match agent_core.run_once(step_facts, &job.goal, tool_executor, job.pinned.as_ref()) {
                 Ok(run_result) => run_result,
                 // Storage failures mean the world model is broken — abort
                 // the job (P17); retrying would corrupt further.
@@ -1287,5 +1326,165 @@ mod tests {
             .expect("orchestrator must shut down after the inbound channel closes")
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
+    }
+
+    // ── pinned context tests (M2.5) ──────────────────────────────────
+
+    /// Fact store that records every inserted statement into a shared list,
+    /// so tests can observe which facts each pipeline step received.
+    struct RecordingFactStore {
+        statements: Arc<Mutex<Vec<String>>>,
+        next_id: u64,
+    }
+
+    impl FactStore for RecordingFactStore {
+        fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError> {
+            self.statements
+                .lock()
+                .expect("recording store mutex poisoned")
+                .push(fact.statement.clone());
+            let id = FactId(self.next_id);
+            self.next_id += 1;
+            Ok(id)
+        }
+
+        fn get(&self, _id: FactId) -> Result<Option<Fact>, IskinError> {
+            Ok(None)
+        }
+
+        fn all(&self) -> Result<Vec<Fact>, IskinError> {
+            Ok(Vec::new())
+        }
+
+        fn touch(&mut self, _id: FactId) -> Result<(), IskinError> {
+            Ok(())
+        }
+    }
+
+    fn make_pinned_job(pinned: Option<iskin_types::pinned::PinnedContext>) -> ImplJob {
+        ImplJob {
+            goal: Goal {
+                id: GoalId(1),
+                statement: "test goal".to_string(),
+                parent: None,
+            },
+            initial_facts: vec![observation_fact(
+                "initial fact".to_string(),
+                FactKind::Observation,
+                FactSource::UserSaid,
+                TEST_SESSION_ENTITY,
+            )],
+            pinned,
+        }
+    }
+
+    fn make_recording_agent_core(
+        statements: Arc<Mutex<Vec<String>>>,
+        llm_caller: Box<dyn LlmCaller>,
+    ) -> AgentCore {
+        AgentCore::new(
+            Box::new(RecordingFactStore {
+                statements,
+                next_id: 1,
+            }),
+            llm_caller,
+            Box::new(MockSelector::new(Vec::new())),
+            Box::new(MockEntityGraph),
+            test_limits(),
+        )
+    }
+
+    #[test]
+    fn pinned_facts_are_prepended_to_initial_facts() {
+        let statements = Arc::new(Mutex::new(Vec::new()));
+        let mut agent_core = make_recording_agent_core(
+            Arc::clone(&statements),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+        );
+        let mut tool_executor = MockToolExecutor::new();
+        let pinned = iskin_types::pinned::PinnedContext {
+            files: Vec::new(),
+            instructions: String::new(),
+            facts: vec!["pinned fact one".to_string(), "pinned fact two".to_string()],
+        };
+
+        let result = execute_impl_job(
+            &mut agent_core,
+            &mut tool_executor,
+            make_pinned_job(Some(pinned)),
+            TEST_SESSION_ENTITY,
+            TEST_MAX_IMPL_STEPS,
+        );
+
+        assert!(
+            matches!(result, StepResult::Success { .. }),
+            "got: {result:?}"
+        );
+        let stored = statements.lock().expect("recording store mutex poisoned");
+        // Pinned facts come first, then the job's own initial facts.
+        assert_eq!(stored[0], "pinned fact one");
+        assert_eq!(stored[1], "pinned fact two");
+        assert_eq!(stored[2], "initial fact");
+    }
+
+    #[test]
+    fn pinned_facts_are_reinjected_on_every_step() {
+        let statements = Arc::new(Mutex::new(Vec::new()));
+        // WriteFile then NoOp → the job takes two `run_once` steps.
+        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, NOOP_TRANSITION_JSON]);
+        let mut agent_core = make_recording_agent_core(Arc::clone(&statements), Box::new(scripted));
+        let mut tool_executor = MockToolExecutor::new();
+        let pinned = iskin_types::pinned::PinnedContext {
+            files: Vec::new(),
+            instructions: String::new(),
+            facts: vec!["pinned fact one".to_string()],
+        };
+
+        let result = execute_impl_job(
+            &mut agent_core,
+            &mut tool_executor,
+            make_pinned_job(Some(pinned)),
+            TEST_SESSION_ENTITY,
+            TEST_MAX_IMPL_STEPS,
+        );
+
+        assert!(
+            matches!(result, StepResult::Success { .. }),
+            "got: {result:?}"
+        );
+        let stored = statements.lock().expect("recording store mutex poisoned");
+        let pinned_count = stored
+            .iter()
+            .filter(|statement| statement.as_str() == "pinned fact one")
+            .count();
+        assert_eq!(
+            pinned_count, 2,
+            "pinned facts must be re-injected on every step, got: {stored:?}"
+        );
+    }
+
+    #[test]
+    fn job_without_pinned_context_adds_no_extra_facts() {
+        let statements = Arc::new(Mutex::new(Vec::new()));
+        let mut agent_core = make_recording_agent_core(
+            Arc::clone(&statements),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+        );
+        let mut tool_executor = MockToolExecutor::new();
+
+        let result = execute_impl_job(
+            &mut agent_core,
+            &mut tool_executor,
+            make_pinned_job(None),
+            TEST_SESSION_ENTITY,
+            TEST_MAX_IMPL_STEPS,
+        );
+
+        assert!(
+            matches!(result, StepResult::Success { .. }),
+            "got: {result:?}"
+        );
+        let stored = statements.lock().expect("recording store mutex poisoned");
+        assert_eq!(stored.as_slice(), ["initial fact".to_string()]);
     }
 }

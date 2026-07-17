@@ -24,7 +24,9 @@ use std::sync::Arc;
 use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
 use iskin_types::config::Limits;
 use iskin_types::traits::{EntityGraph, FactStore, LlmCaller, LlmRequest, Selector, ToolExecutor};
-use iskin_types::{Action, ActionResult, Fact, FactId, Goal, IskinError, Transition};
+use iskin_types::{
+    Action, ActionResult, Fact, FactId, Goal, IskinError, PinnedContext, Transition,
+};
 
 /// Result of a single iteration of the main loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,12 +80,18 @@ impl AgentCore {
     /// Process one user message through the full pipeline:
     /// ingress → store → select → llm transition → action → record.
     ///
+    /// `pinned` is the uncompressable context of the Impl stream (M2.5):
+    /// when set, its instructions and file contents are placed at the very
+    /// top of the prompt on every call, so they survive any context
+    /// compaction between steps.
+    ///
     /// Returns the facts recorded from this iteration.
     pub fn run_once(
         &mut self,
         input_facts: Vec<Fact>,
         goal: &Goal,
         tool_executor: &mut dyn ToolExecutor,
+        pinned: Option<&PinnedContext>,
     ) -> Result<RunResult, IskinError> {
         // 1. Store facts from ingress
         let mut new_facts: Vec<FactId> = Vec::new();
@@ -106,8 +114,9 @@ impl AgentCore {
         ranked.hot.truncate(max_facts);
         ranked.best.truncate(max_facts);
 
-        // 4. Build prompt from goal + ranked facts + available actions
-        let prompt = build_prompt(goal, &ranked);
+        // 4. Build prompt from goal + ranked facts + available actions,
+        //    with the pinned (uncompressable) context block on top.
+        let prompt = build_prompt(goal, &ranked, pinned);
 
         // 5. Call LLM — typed state transition
         let request = LlmRequest { prompt };
@@ -151,9 +160,57 @@ impl AgentCore {
 /// text block. The prompt template in `iskin_prompts` is pure text and knows
 /// nothing about `Fact`. The LLM responds with a `Transition` — an action to
 /// take and the expected world state afterwards.
-fn build_prompt(goal: &Goal, ranked: &iskin_types::RankedFacts) -> String {
+///
+/// When `pinned` is set, the pinned context block (instructions + pinned
+/// file contents) is prepended at the very top of the prompt (M2.5).
+fn build_prompt(
+    goal: &Goal,
+    ranked: &iskin_types::RankedFacts,
+    pinned: Option<&PinnedContext>,
+) -> String {
     let context_text = format_ranked_context(ranked);
-    render_core_prompt(&goal.statement, &context_text, ACTIONS_DESCRIPTION)
+    let core_prompt = render_core_prompt(&goal.statement, &context_text, ACTIONS_DESCRIPTION);
+    match pinned {
+        Some(pinned) => {
+            let pinned_block = format_pinned_block(pinned);
+            if pinned_block.is_empty() {
+                core_prompt
+            } else {
+                format!("{pinned_block}\n\n{core_prompt}")
+            }
+        }
+        None => core_prompt,
+    }
+}
+
+/// Render the pinned (uncompressable) context block: instructions first,
+/// then the content of every pinned file. Unreadable files are reported
+/// inline instead of failing the pipeline — the LLM sees what is missing
+/// and can act on it (P16: never trust input data, including file paths).
+fn format_pinned_block(pinned: &PinnedContext) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if !pinned.instructions.trim().is_empty() {
+        parts.push(format!(
+            "## Pinned Instructions\n{}",
+            pinned.instructions.trim()
+        ));
+    }
+
+    for path in &pinned.files {
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                parts.push(format!("## Pinned File: {path}\n```\n{content}\n```"));
+            }
+            Err(error) => {
+                parts.push(format!(
+                    "## Pinned File: {path}\n(could not read file: {error})"
+                ));
+            }
+        }
+    }
+
+    parts.join("\n\n")
 }
 
 /// Render the four ranked lists as a human-readable context block for the
@@ -408,7 +465,7 @@ mod tests {
             best: scored,
         };
 
-        let prompt = build_prompt(&goal, &ranked);
+        let prompt = build_prompt(&goal, &ranked, None);
 
         assert!(prompt.contains("Find and fix the build error"));
         assert!(prompt.contains("Fresh Facts"));
@@ -430,10 +487,87 @@ mod tests {
         let goal = make_goal();
         let ranked = iskin_types::RankedFacts::default();
 
-        let prompt = build_prompt(&goal, &ranked);
+        let prompt = build_prompt(&goal, &ranked, None);
 
         assert!(prompt.contains("(none)"));
         assert!(prompt.contains("Find and fix the build error"));
+    }
+
+    #[test]
+    fn test_build_prompt_pinned_instructions_on_top() {
+        let goal = make_goal();
+        let ranked = iskin_types::RankedFacts::default();
+        let pinned = PinnedContext {
+            files: Vec::new(),
+            instructions: "Never touch the planner module".to_string(),
+            facts: vec!["unused here".to_string()],
+        };
+
+        let prompt = build_prompt(&goal, &ranked, Some(&pinned));
+
+        // The pinned block must sit at the very top of the prompt.
+        assert!(
+            prompt.starts_with("## Pinned Instructions"),
+            "pinned instructions must open the prompt, got: {}",
+            &prompt[..prompt.len().min(80)]
+        );
+        assert!(prompt.contains("Never touch the planner module"));
+        // The regular prompt body still follows.
+        assert!(prompt.contains("Find and fix the build error"));
+    }
+
+    #[test]
+    fn test_build_prompt_pinned_file_content_included() {
+        let goal = make_goal();
+        let ranked = iskin_types::RankedFacts::default();
+
+        let file_path =
+            std::env::temp_dir().join(format!("iskin_pinned_{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&file_path, "pinned file body 42").expect("temp file must be writable");
+        let pinned = PinnedContext {
+            files: vec![file_path.to_string_lossy().into_owned()],
+            instructions: String::new(),
+            facts: Vec::new(),
+        };
+
+        let prompt = build_prompt(&goal, &ranked, Some(&pinned));
+        std::fs::remove_file(&file_path).ok();
+
+        assert!(prompt.contains("## Pinned File:"));
+        assert!(prompt.contains("pinned file body 42"));
+    }
+
+    #[test]
+    fn test_build_prompt_pinned_missing_file_reported_inline() {
+        let goal = make_goal();
+        let ranked = iskin_types::RankedFacts::default();
+        let pinned = PinnedContext {
+            files: vec!["/nonexistent/iskin/pinned/file.txt".to_string()],
+            instructions: String::new(),
+            facts: Vec::new(),
+        };
+
+        let prompt = build_prompt(&goal, &ranked, Some(&pinned));
+
+        assert!(prompt.contains("could not read file"));
+        // The pipeline must still produce the regular prompt body.
+        assert!(prompt.contains("Find and fix the build error"));
+    }
+
+    #[test]
+    fn test_build_prompt_empty_pinned_block_leaves_prompt_unchanged() {
+        let goal = make_goal();
+        let ranked = iskin_types::RankedFacts::default();
+        let pinned = PinnedContext {
+            files: Vec::new(),
+            instructions: "   ".to_string(),
+            facts: Vec::new(),
+        };
+
+        let with_pinned = build_prompt(&goal, &ranked, Some(&pinned));
+        let without_pinned = build_prompt(&goal, &ranked, None);
+
+        assert_eq!(with_pinned, without_pinned);
     }
 
     #[test]
@@ -713,7 +847,7 @@ mod tests {
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
-            .run_once(input_facts, &goal, &mut tool_executor)
+            .run_once(input_facts, &goal, &mut tool_executor, None)
             .expect("pipeline should succeed");
 
         assert_eq!(
@@ -763,7 +897,7 @@ mod tests {
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
-            .run_once(input_facts, &goal, &mut tool_executor)
+            .run_once(input_facts, &goal, &mut tool_executor, None)
             .expect("pipeline should succeed");
 
         assert_eq!(
@@ -801,7 +935,7 @@ mod tests {
         );
         let mut tool_executor = MockToolExecutor::new();
 
-        let result = core.run_once(input_facts, &goal, &mut tool_executor);
+        let result = core.run_once(input_facts, &goal, &mut tool_executor, None);
 
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
@@ -828,7 +962,7 @@ mod tests {
         );
         let mut tool_executor = MockToolExecutor::new();
 
-        let result = core.run_once(input_facts, &goal, &mut tool_executor);
+        let result = core.run_once(input_facts, &goal, &mut tool_executor, None);
 
         assert!(result.is_err());
     }
@@ -857,6 +991,7 @@ mod tests {
                 vec![make_fact(0, "fact alpha"), make_fact(0, "fact beta")],
                 &goal,
                 &mut tool_executor,
+                None,
             )
             .expect("pipeline should succeed");
 
@@ -906,7 +1041,7 @@ mod tests {
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
-            .run_once(Vec::new(), &goal, &mut tool_executor)
+            .run_once(Vec::new(), &goal, &mut tool_executor, None)
             .expect("pipeline should succeed");
 
         assert_eq!(
@@ -952,7 +1087,7 @@ mod tests {
         let mut tool_executor = FailingToolExecutor;
 
         let result = core
-            .run_once(Vec::new(), &goal, &mut tool_executor)
+            .run_once(Vec::new(), &goal, &mut tool_executor, None)
             .expect("pipeline should succeed (action executed, even though it failed)");
 
         assert!(!result.action_result.is_success());
@@ -996,6 +1131,7 @@ mod tests {
                 vec![make_fact(0, "project has Cargo.toml")],
                 &goal,
                 &mut tool_executor,
+                None,
             )
             .expect("pipeline should succeed");
 
@@ -1035,7 +1171,7 @@ mod tests {
         let mut tool_executor = MockToolExecutor::new();
 
         let result = core
-            .run_once(Vec::new(), &goal, &mut tool_executor)
+            .run_once(Vec::new(), &goal, &mut tool_executor, None)
             .expect("pipeline should succeed");
 
         assert_eq!(

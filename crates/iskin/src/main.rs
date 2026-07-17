@@ -260,22 +260,23 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
     // ── main loop ──────────────────────────────────────────────────────
     for step in 1..=MAX_STEPS {
         println!("\n[step {step}] running pipeline...");
-        let result = match core.run_once(std::mem::take(&mut pending_facts), &goal, &mut tools) {
-            Ok(result) => result,
-            // Storage failures mean the world model is broken — stop.
-            Err(error @ IskinError::Storage(_)) => return Err(error),
-            // LLM hiccups and rejected actions are survivable: tell the
-            // model what happened and try the next step.
-            Err(error) => {
-                eprintln!("  step failed: {error}");
-                pending_facts.push(observation_fact(
-                    format!("Step {step} failed with error: {error}"),
-                    FactKind::Experience,
-                    session_entity,
-                ));
-                continue;
-            }
-        };
+        let result =
+            match core.run_once(std::mem::take(&mut pending_facts), &goal, &mut tools, None) {
+                Ok(result) => result,
+                // Storage failures mean the world model is broken — stop.
+                Err(error @ IskinError::Storage(_)) => return Err(error),
+                // LLM hiccups and rejected actions are survivable: tell the
+                // model what happened and try the next step.
+                Err(error) => {
+                    eprintln!("  step failed: {error}");
+                    pending_facts.push(observation_fact(
+                        format!("Step {step} failed with error: {error}"),
+                        FactKind::Experience,
+                        session_entity,
+                    ));
+                    continue;
+                }
+            };
 
         println!("  action:   {:?}", result.action);
         println!("  expected: {}", result.transition.expected_state);
