@@ -161,3 +161,20 @@ fn hello_world_creates_project() {
 **Command mapping:**
 - Sub-agents and CI: `cargo test --workspace` (types 1 + 2)
 - Nikita manually: `cargo test --workspace -- --ignored` (types 1 + 2 + 3)
+
+### TR2 — No Silent Exits, Even in Hopeless Paths
+
+When code reaches a state where recovery is genuinely impossible — poisoned mutex, detached thread with no way to propagate an error, failure inside a cleanup path — "nothing we can do" never justifies a silent return or silent exit. Log the error first, with enough context to diagnose (what was locked, what thread, what operation was in flight), then bail out.
+
+```rust
+// WRONG: exit silently instead of panicking in a detached thread
+let Ok(guard) = shared_state.lock() else { return };
+
+// RIGHT: leave a trace, then bail out
+let Ok(guard) = shared_state.lock() else {
+    log::error!("timeout-kill thread: mutex poisoned, cannot inspect child process state; exiting watcher");
+    return;
+};
+```
+
+Rationale: LLMs cannot debug interactively (P7) — the log is the only evidence a failure path was ever taken. A silent exit hides the failure from the log, from the LLM reading it, and from the tribunal (M3). This extends P17: fail fast says stop immediately; TR2 says even a hopeless stop must leave a trace. Silence is the only forbidden option.
