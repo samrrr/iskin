@@ -74,7 +74,7 @@ fn action_name(action: &Action) -> String {
 /// go directly to the filesystem but are sandboxed to the workspace
 /// root using the same path-validation logic as `iskin_env`.
 pub struct ToolExecutorImpl {
-    env: Box<dyn Environment>,
+    env: Box<dyn Environment + Send>,
     /// Whether RunCommand is allowed. Defaults to `false` for safety.
     allow_shell_commands: bool,
     /// When `true`, the destructive-action tier check (M2.7) is
@@ -90,7 +90,7 @@ impl ToolExecutorImpl {
     /// The root is canonicalized eagerly. If canonicalization fails
     /// (e.g. the path does not exist yet), the raw path is kept as-is
     /// and individual operations will produce clear errors.
-    pub fn new(env: Box<dyn Environment>, allow_shell_commands: bool) -> Self {
+    pub fn new(env: Box<dyn Environment + Send>, allow_shell_commands: bool) -> Self {
         ToolExecutorImpl {
             env,
             allow_shell_commands,
@@ -102,7 +102,7 @@ impl ToolExecutorImpl {
     /// confirmation gate (M2.7). Useful in tests that verify low-level
     /// action execution.
     #[cfg(test)]
-    pub fn new_with_bypass(env: Box<dyn Environment>, allow_shell_commands: bool) -> Self {
+    pub fn new_with_bypass(env: Box<dyn Environment + Send>, allow_shell_commands: bool) -> Self {
         ToolExecutorImpl {
             env,
             allow_shell_commands,

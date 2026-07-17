@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex};
 use uuid::Uuid;
 
+use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_types::{InboundUserMessage, OutboundAgentMessage};
 
 /// Maximum number of pending inbound messages before backpressure kicks in.
@@ -47,6 +48,7 @@ const BROADCAST_BUFFER: usize = 256;
 const DEFAULT_HISTORY_LIMIT: usize = 20;
 
 /// Prefix of outbound response ids, per `docs/design/api-contract.md`.
+#[allow(dead_code)]
 const RESPONSE_ID_PREFIX: &str = "resp_";
 
 // ── Protocol types ──────────────────────────────────────────────────────
@@ -193,6 +195,7 @@ async fn run_echo_responder(
 /// LLM intent decomposition and forwarding to the Main stream arrive
 /// in M2.6.
 /// Loops until either channel closes, logging the cause on exit (TR2).
+#[allow(dead_code)]
 async fn run_conversation_stream(
     mut inbound_rx: mpsc::Receiver<InboundUserMessage>,
     outbound_tx: mpsc::Sender<OutboundAgentMessage>,
@@ -249,6 +252,7 @@ where
 /// Spawn the Conversation stream + outbound pump tasks and return the
 /// `AppState` for `build_router`. This is the production wiring used by the
 /// server mode of the binary (M2.3b).
+#[allow(dead_code)]
 pub fn spawn_conversation_stream() -> AppState {
     spawn_state_with_responder(run_conversation_stream)
 }
@@ -258,6 +262,22 @@ pub fn spawn_conversation_stream() -> AppState {
 #[cfg(test)]
 pub fn spawn_echo_placeholder() -> AppState {
     spawn_state_with_responder(run_echo_responder)
+}
+
+// ── Orchestrated stream (M2) ────────────────────────────────────────────
+
+/// Spawn the full M2 orchestrated pipeline (Conversation → Decomposer →
+/// Main → Planner → Impl) and return the `AppState` for `build_router`.
+///
+/// This replaces [`spawn_conversation_stream`] as the production wiring —
+/// the simple echo loop is kept only for tests.
+pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
+    spawn_state_with_responder(|inbound_rx, outbound_tx| async move {
+        let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
+        if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
+            eprintln!("iskin orchestrator stopped: {e}");
+        }
+    })
 }
 
 // ── Router / WS handler ─────────────────────────────────────────────────

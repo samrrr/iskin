@@ -10,21 +10,24 @@
 
 mod api;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use serde::Deserialize;
 
+use iskin_core::intent::IntentDecomposer;
+use iskin_core::orchestrator::OrchestratorComponents;
+use iskin_core::planner::Planner;
 use iskin_core::AgentCore;
 use iskin_env::Env;
 use iskin_ingress::IngressEngine;
-use iskin_llm::make_llm_caller;
+use iskin_llm::{make_llm_caller, DeepSeekClient};
 use iskin_memory::WorldModel;
 use iskin_selector::PushSelector;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits};
-use iskin_types::traits::{EntityGraph, IskinError};
+use iskin_types::traits::{EntityGraph, FactStore, IskinError, Selector, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
 };
@@ -119,8 +122,24 @@ async fn main() {
             std::process::exit(1);
         }
     } else {
+        let user_config = match load_user_config(cli.config.as_deref()) {
+            Ok(config) => config,
+            Err(message) => {
+                eprintln!("iskin server: {message}");
+                std::process::exit(2);
+            }
+        };
+
+        let components = match build_orchestrator_components(&user_config, cli.workspace.as_str()) {
+            Ok(components) => components,
+            Err(error) => {
+                eprintln!("iskin server: failed to build orchestrator: {error}");
+                std::process::exit(1);
+            }
+        };
+
         let bind_address = format!("127.0.0.1:{}", cli.port);
-        let state = api::spawn_conversation_stream();
+        let state = api::spawn_orchestrated_stream(components);
         let router = api::build_router(state);
 
         println!("iskin WebSocket API listening on ws://{bind_address}/ws");
@@ -182,6 +201,86 @@ fn parse_config_file(path: &str) -> Result<UserConfig, String> {
     Ok(UserConfig {
         api_key: key.to_string(),
         ..config
+    })
+}
+
+// ── Demo pipeline ────────────────────────────────────────────────────────
+
+/// Build [`OrchestratorComponents`] for the server mode. Creates all
+/// sub-components: WorldModel, Env, three LLM callers (Impl, Planner,
+/// Decomposer), PushSelector, ToolExecutorImpl, Planner,
+/// IntentDecomposer.
+///
+/// The session workspace directory is created if it doesn't exist.
+fn build_orchestrator_components(
+    user_config: &UserConfig,
+    workspace_override: &str,
+) -> Result<OrchestratorComponents, IskinError> {
+    let api_key = &user_config.api_key;
+    let workspace = if workspace_override == "." {
+        std::path::PathBuf::from(".")
+    } else {
+        std::path::PathBuf::from(workspace_override)
+    };
+
+    std::fs::create_dir_all(&workspace).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create workspace '{}': {error}",
+            workspace.display()
+        ))
+    })?;
+
+    let settings = Arc::new(LayerSettings::test_default());
+    let limits = Arc::new(Limits::test_default());
+
+    // Shared world model — also serves as the entity graph (WorldModel
+    // implements both FactStore and EntityGraph). A session entity is
+    // registered up front so P25 is satisfied from the first fact.
+    let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
+    let session_entity = world_model.add_entity("session:server", "session")?;
+
+    // Impl stream LLM caller (the worker that drives AgentCore).
+    let impl_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+
+    // Planner LLM caller — separate instance (different reasoning stream,
+    // could later use a different model or temperature).
+    let planner_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+    let planner = Planner::new(Arc::new(planner_llm), Arc::clone(&limits));
+
+    // Intent decomposer LLM caller — third independent instance.
+    let decomposer_llm = DeepSeekClient::new(api_key.clone(), Arc::clone(&settings))?;
+    let intent_decomposer = IntentDecomposer::new(Arc::new(decomposer_llm));
+
+    // Selector — push-based, packs facts into context blocks.
+    let selector: Arc<dyn Selector + Send + Sync> = Arc::new(PushSelector::new(SELECTOR_MAX_FACTS));
+
+    // Tool executor — all world-mutating code and its safety policy.
+    // RunCommand executes in the process working directory; enter the
+    // workspace so shell commands (e.g. `cargo build`) operate there.
+    std::env::set_current_dir(&workspace).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot enter workspace '{}': {error}",
+            workspace.display()
+        ))
+    })?;
+    let env = Env::new(workspace);
+    let tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>> = Arc::new(Mutex::new(Box::new(
+        ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
+    )));
+
+    Ok(OrchestratorComponents {
+        fact_store: Arc::new(Mutex::new(
+            Box::new(world_model) as Box<dyn FactStore + Send>
+        )),
+        llm_caller: Arc::new(impl_llm),
+        selector,
+        entity_graph: Arc::new(EmptyEntityGraph),
+        tool_executor,
+        limits,
+        session_entity,
+        max_impl_steps: MAX_STEPS,
+        planner: Some(planner),
+        intent_decomposer: Some(intent_decomposer),
     })
 }
 
