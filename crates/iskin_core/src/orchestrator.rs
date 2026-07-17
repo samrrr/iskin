@@ -46,6 +46,10 @@ use crate::intent::{IntentDecomposer, IntentResult};
 use crate::planner::Planner;
 use crate::AgentCore;
 
+/// Maximum rounds of clarification before giving up and forwarding the
+/// raw user message to Main (P17 — avoid infinite clarification loops).
+const MAX_CLARIFICATION_ROUNDS: usize = 3;
+
 /// Capacity of each internal stream-to-stream channel. The M2.3 pipeline is
 /// strictly sequential — at most one intent is in flight at a time — so a
 /// single slot per channel is sufficient (further inbound messages queue in
@@ -198,8 +202,11 @@ async fn run_conversation_stream(
     mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
     intent_decomposer: Option<Arc<IntentDecomposer>>,
 ) {
-    // Multi-turn clarification history: each entry is one user message.
+    // Multi-turn clarification history: each entry is one user message or
+    // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
     let mut history: Vec<String> = Vec::new();
+    // Number of clarification rounds for the current request (capped).
+    let mut clarification_rounds: usize = 0;
 
     loop {
         let user_message = tokio::select! {
@@ -225,56 +232,62 @@ async fn run_conversation_stream(
         };
 
         // M2.6: decompose the user request before forwarding to Main.
-        let intent_text = if let Some(ref decomposer) = intent_decomposer {
+        let (intent_text, entities) = if let Some(ref decomposer) = intent_decomposer {
             history.push(user_message.text.clone());
             // Run the synchronous decompose call on a blocking thread so it
             // doesn't stall the async executor (same pattern as the planner).
             let decomposer = Arc::clone(decomposer);
             let current_history = history.clone();
             let intent_result =
-                match tokio::task::spawn_blocking(move || decomposer.decompose(&current_history))
+                tokio::task::spawn_blocking(move || decomposer.decompose(&current_history))
                     .await
-                    .expect("intent decomposer thread panicked")
-                {
-                    Ok(IntentResult::Ready(intent)) => {
-                        // Request resolved — clear history for the next one.
+                    .expect("intent decomposer thread panicked");
+
+            match intent_result {
+                IntentResult::Ready(decomposed) => {
+                    // Request resolved — clear history for the next one.
+                    history.clear();
+                    clarification_rounds = 0;
+                    let text = format_decomposed_intent(&decomposed);
+                    (text, decomposed.entities)
+                }
+                IntentResult::Clarify(question) => {
+                    clarification_rounds += 1;
+                    if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
+                        // Cap reached — give up clarifying, forward the raw
+                        // message to Main instead (P17).
+                        eprintln!(
+                            "[orchestrator::conversation] clarification cap ({}) reached; \
+                             forwarding raw message to Main",
+                            MAX_CLARIFICATION_ROUNDS
+                        );
                         history.clear();
-                        intent
-                    }
-                    Ok(IntentResult::Clarify(question)) => {
-                        // Don't forward to Main — send the clarification
-                        // question directly to the user and wait for their
-                        // next message (which will be appended to history).
+                        clarification_rounds = 0;
+                        (user_message.text.clone(), Vec::new())
+                    } else {
+                        // Tag the question in history so the LLM sees what
+                        // it asked on the next turn (M2.6 review — MEDIUM).
+                        history.push(format!("Agent: {question}"));
                         let response = build_clarification_response(&question);
                         if outbound.send(response).await.is_err() {
                             eprintln!(
-                            "[orchestrator::conversation] outbound channel closed while sending \
-                             clarification; shutting down"
-                        );
+                                "[orchestrator::conversation] outbound channel closed while \
+                                 sending clarification; shutting down"
+                            );
                             return;
                         }
                         continue;
                     }
-                    Err(error) => {
-                        // Decompose fell back — clear history and use the
-                        // current raw message as the intent so the request
-                        // isn't lost.
-                        eprintln!(
-                            "[orchestrator::conversation] intent decomposition error: {error}"
-                        );
-                        history.clear();
-                        user_message.text.clone()
-                    }
-                };
-            intent_result
+                }
+            }
         } else {
-            user_message.text
+            (user_message.text, Vec::new())
         };
 
         let request = IntentRequest {
             inbound_message_id: user_message.id.clone(),
             intent_text,
-            entities: Vec::new(),
+            entities,
         };
         if intent_sender.send(request).await.is_err() {
             eprintln!(
@@ -310,6 +323,24 @@ async fn run_conversation_stream(
             eprintln!("[orchestrator::conversation] outbound channel closed; shutting down");
             return;
         }
+    }
+}
+
+/// Format a [`DecomposedIntent`] as a single string for the planner.
+///
+/// Prepends the goal, then lists the constraints so the planner can see
+/// the user's explicit requirements.
+fn format_decomposed_intent(intent: &iskin_types::DecomposedIntent) -> String {
+    if intent.constraints.is_empty() {
+        intent.goal.clone()
+    } else {
+        let constraints_text = intent
+            .constraints
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Goal: {}\nConstraints:\n{constraints_text}", intent.goal)
     }
 }
 

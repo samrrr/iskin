@@ -66,22 +66,17 @@ pub struct InboundUserMessage {
 }
 
 /// A structured intent extracted from a raw user message by the
-/// [`IntentDecomposer`](iskin_core::intent::IntentDecomposer) (M2.6).
-///
-/// When `clarification_needed` is set, the Conversation stream asks the user
-/// before forwarding to Main — the goal is empty in that case.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// IntentDecomposer (M2.6). Carries the cleaned-up goal, explicit
+/// constraints, and any entity references.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecomposedIntent {
-    /// Clear restated goal (empty when clarification is needed).
+    /// Clear restated goal, suitable for the planner.
     pub goal: String,
     /// Explicit constraints the user stated (language, files, style, deadlines).
     pub constraints: Vec<String>,
     /// Entities referenced in the user message (P25).
-    /// M2.6: empty — entity extraction from messages lands later.
+    /// M2.6: populated by the caller; the LLM only extracts text-level intent.
     pub entities: Vec<crate::EntityId>,
-    /// When the message is too ambiguous to plan, a clarifying question to ask
-    /// the user before involving Main.
-    pub clarification_needed: Option<String>,
 }
 
 /// A response from the system to the user, leaving through the HTTP API.
