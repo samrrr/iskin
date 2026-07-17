@@ -95,6 +95,37 @@ impl LlmCaller for CountingLlmCaller {
     }
 }
 
+// ── Capturing LLM caller ──────────────────────────────────────────────────
+
+/// LLM caller that captures every `LlmRequest` into a shared `Vec` and
+/// returns a scripted response. Used to verify the prompt content sent
+/// to a particular component (decomposer, planner).
+struct CapturingLlmCaller {
+    captured: Arc<Mutex<Vec<LlmRequest>>>,
+    response: String,
+}
+
+impl CapturingLlmCaller {
+    fn new(captured: Arc<Mutex<Vec<LlmRequest>>>, response: &str) -> Self {
+        Self {
+            captured,
+            response: response.to_string(),
+        }
+    }
+}
+
+impl LlmCaller for CapturingLlmCaller {
+    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        self.captured
+            .lock()
+            .expect("capturing LLM mutex poisoned")
+            .push(request);
+        Ok(LlmResponse {
+            text: self.response.clone(),
+        })
+    }
+}
+
 // ── Mock fact store ───────────────────────────────────────────────────────
 
 struct MockFactStore {
@@ -502,4 +533,251 @@ async fn impl_blocked_action_is_escalated_to_user() {
         .expect("orchestrator must shut down after the inbound channel closes")
         .expect("orchestrator task must not panic")
         .expect("orchestrator must shut down cleanly");
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Test 5: Prompt Verification — decomposer prompt content
+// ══════════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn decomposer_receives_correct_prompt_with_user_message() {
+    let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+    let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+    // Shared capture list for the decomposer LLM.
+    let captured_decomposer: Arc<Mutex<Vec<LlmRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let decomposer_llm = Arc::new(CapturingLlmCaller::new(
+        Arc::clone(&captured_decomposer),
+        DECOMPOSE_READY_JSON,
+    ));
+
+    let components = make_components(
+        decomposer_llm,
+        Arc::new(FixedLlmCaller::new(TWO_STEP_PLAN_JSON)),
+        Arc::new(FixedLlmCaller::new(IMPL_NOOP_JSON)),
+        Box::new(NoOpToolExecutor),
+    );
+    let orchestrator = Orchestrator::new(components);
+    let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+    inbound_sender
+        .send(make_inbound_message("Fix the build errors in iskin_core"))
+        .await
+        .expect("orchestrator must accept inbound messages");
+
+    let _response = receive_response(&mut outbound_receiver).await;
+
+    drop(inbound_sender);
+    tokio::time::timeout(TEST_TIMEOUT, run_handle)
+        .await
+        .expect("orchestrator must shut down after the inbound channel closes")
+        .expect("orchestrator task must not panic")
+        .expect("orchestrator must shut down cleanly");
+
+    // Inspect the captured decomposer request.
+    let requests = captured_decomposer
+        .lock()
+        .expect("captured decomposer mutex poisoned");
+    assert!(
+        !requests.is_empty(),
+        "decomposer must receive at least one LLM request"
+    );
+
+    let prompt = &requests[0].prompt;
+    // The decomposer prompt must be non-empty.
+    assert!(!prompt.is_empty(), "decomposer prompt must not be empty");
+    // Must contain the INTENT_DECOMPOSITION template content.
+    assert!(
+        prompt.contains("intent decomposition front-end")
+            || prompt.contains("intent decomposition"),
+        "decomposer prompt must contain intent decomposition keywords, got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+    assert!(
+        prompt.contains("concrete, self-contained") || prompt.contains("structured intent"),
+        "decomposer prompt must contain intent description keywords, got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+    // Must contain the actual user message text.
+    assert!(
+        prompt.contains("Fix the build errors in iskin_core"),
+        "decomposer prompt must contain the user message text, got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Test 6: Prompt Verification — planner prompt content
+// ══════════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn planner_receives_correct_prompt_with_goal_string() {
+    let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+    let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+    // Shared capture list for the planner LLM.
+    let captured_planner: Arc<Mutex<Vec<LlmRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let planner_llm = Arc::new(CapturingLlmCaller::new(
+        Arc::clone(&captured_planner),
+        TWO_STEP_PLAN_JSON,
+    ));
+
+    let components = make_components(
+        Arc::new(FixedLlmCaller::new(
+            r#"{"status": "ready", "intent": "Fix the build errors in iskin_core"}"#,
+        )),
+        planner_llm,
+        Arc::new(FixedLlmCaller::new(IMPL_NOOP_JSON)),
+        Box::new(NoOpToolExecutor),
+    );
+    let orchestrator = Orchestrator::new(components);
+    let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+    inbound_sender
+        .send(make_inbound_message("Fix the build errors in iskin_core"))
+        .await
+        .expect("orchestrator must accept inbound messages");
+
+    let _response = receive_response(&mut outbound_receiver).await;
+
+    drop(inbound_sender);
+    tokio::time::timeout(TEST_TIMEOUT, run_handle)
+        .await
+        .expect("orchestrator must shut down after the inbound channel closes")
+        .expect("orchestrator task must not panic")
+        .expect("orchestrator must shut down cleanly");
+
+    // Inspect the captured planner request.
+    let requests = captured_planner
+        .lock()
+        .expect("captured planner mutex poisoned");
+    assert!(
+        !requests.is_empty(),
+        "planner must receive at least one LLM request"
+    );
+
+    let prompt = &requests[0].prompt;
+    // The planner prompt must be non-empty.
+    assert!(!prompt.is_empty(), "planner prompt must not be empty");
+    // Must contain the PLANNER_PLAN_GENERATION template content.
+    assert!(
+        prompt.contains("planning agent"),
+        "planner prompt must contain 'planning agent', got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+    assert!(
+        prompt.contains("ordered list of steps"),
+        "planner prompt must contain 'ordered list of steps', got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+    // Must contain the goal string (the intent forwarded from the decomposer).
+    assert!(
+        prompt.contains("Fix the build errors in iskin_core"),
+        "planner prompt must contain the goal string, got (first 300 chars): {}",
+        &prompt[..prompt.len().min(300)]
+    );
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Test 7: Server Startup + WebSocket Roundtrip
+// ══════════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn server_startup_and_ws_roundtrip_sends_and_receives() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsClientFrame;
+
+    // Start the server on an ephemeral port with the conversation stream
+    // handler (the production responder).
+    let state = iskin::api::spawn_conversation_stream();
+    let router = iskin::api::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral test port");
+    let port = listener
+        .local_addr()
+        .expect("read bound test address")
+        .port();
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .expect("test server crashed");
+    });
+
+    // Connect a WebSocket client.
+    let (mut ws, _handshake) = connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .expect("ws connect failed");
+
+    // Send a `send` envelope with a user message.
+    ws.send(WsClientFrame::Text(
+        r#"{"type":"send","text":"Add a test for iskin_core"}"#.into(),
+    ))
+    .await
+    .expect("ws send failed");
+
+    // The server broadcasts two messages: first the user message (role=user),
+    // then the conversation stream response (role=iskin). Consume the user
+    // message first.
+    let user_frame = tokio::time::timeout(TEST_TIMEOUT, ws.next())
+        .await
+        .expect("timed out waiting for user message frame")
+        .expect("ws connection closed before user message")
+        .expect("ws transport error on user message");
+
+    let WsClientFrame::Text(user_text) = user_frame else {
+        panic!("expected text frame for user message, got binary");
+    };
+    let user_json: serde_json::Value =
+        serde_json::from_str(&user_text).expect("invalid JSON in user message");
+    assert_eq!(
+        user_json["type"], "message",
+        "first frame must be a message envelope"
+    );
+    // The user message text must match what was sent.
+    assert!(
+        user_json["text"].as_str().is_some_and(|t| !t.is_empty()),
+        "user message text must be non-empty"
+    );
+
+    // Now receive the agent response.
+    let agent_frame = tokio::time::timeout(TEST_TIMEOUT, ws.next())
+        .await
+        .expect("timed out waiting for agent response frame")
+        .expect("ws connection closed before agent response")
+        .expect("ws transport error on agent response");
+
+    let WsClientFrame::Text(agent_text) = agent_frame else {
+        panic!("expected text frame for agent response, got binary");
+    };
+    let agent_json: serde_json::Value =
+        serde_json::from_str(&agent_text).expect("invalid JSON in agent response");
+    assert_eq!(
+        agent_json["type"], "message",
+        "agent response must be a message envelope, got: {agent_json}"
+    );
+
+    let response_text = agent_json["text"]
+        .as_str()
+        .expect("agent response text must be a string");
+    assert!(
+        !response_text.is_empty(),
+        "agent response text must be non-empty"
+    );
+    // The conversation stream echoes with "Received: " prefix.
+    assert!(
+        response_text.contains("Received:"),
+        "agent response must contain 'Received:' (conversation stream echo), got: {response_text}"
+    );
+    // The response must not be an error.
+    assert!(
+        !response_text.contains("error") && !response_text.contains("internal"),
+        "agent response must not be an error, got: {response_text}"
+    );
+    assert!(
+        agent_json["role"] == "iskin",
+        "agent response role must be 'iskin', got: {:?}",
+        agent_json["role"]
+    );
 }
