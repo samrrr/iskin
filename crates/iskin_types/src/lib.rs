@@ -9,6 +9,7 @@ pub mod config;
 pub mod env;
 pub mod fact;
 pub mod goal;
+pub mod plan;
 pub mod relation;
 pub mod selection;
 pub mod stream;

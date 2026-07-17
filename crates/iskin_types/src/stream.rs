@@ -36,6 +36,8 @@ pub struct StreamMessage {
 }
 
 /// A step in a plan — what should be done.
+///
+/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanStep {
     pub id: String,
@@ -48,6 +50,8 @@ pub struct PlanStep {
 
 /// Context that is pinned at the TOP of an Impl stream's context window.
 /// Survives compaction. Cannot be forgotten.
+///
+/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PinnedContext {
     /// File paths to read and pin (relative to workspace root).
@@ -59,6 +63,8 @@ pub struct PinnedContext {
 }
 
 /// A plan — ordered list of steps produced by the Main stream.
+///
+/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub id: String,
@@ -68,6 +74,8 @@ pub struct Plan {
 }
 
 /// Result of a plan step execution.
+///
+/// Deprecated in favor of `iskin_types::plan` module (plan-model.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum StepResult {

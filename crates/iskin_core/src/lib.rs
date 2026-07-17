@@ -1015,7 +1015,7 @@ mod tests {
         let limits = Arc::new(Limits {
             max_context_facts: 3,
             max_response_tokens: 65536,
-            allow_shell_commands: false,
+            ..Limits::test_default()
         });
 
         let mut core = AgentCore::new(fact_store, capturing_llm, selector, entity_graph, limits);

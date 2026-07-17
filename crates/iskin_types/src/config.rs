@@ -17,6 +17,19 @@ const MEMORY_DIR_NAME: &str = "memory";
 /// Subdirectory of the data root holding prompt templates.
 const PROMPTS_DIR_NAME: &str = "prompts";
 
+/// Default width limit for one plan group (plan-model.md).
+const DEFAULT_MAX_GROUP_CHILDREN: usize = 10;
+/// Default nesting-depth limit for a plan graph (plan-model.md).
+const DEFAULT_MAX_PLAN_DEPTH: usize = 5;
+
+fn default_max_group_children() -> usize {
+    DEFAULT_MAX_GROUP_CHILDREN
+}
+
+fn default_max_plan_depth() -> usize {
+    DEFAULT_MAX_PLAN_DEPTH
+}
+
 /// Workspace paths — process-wide infrastructure. Identical for every
 /// layer and every reasoning stream, immutable for the process lifetime.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -96,6 +109,15 @@ pub struct Limits {
     /// WriteFile which is confined to the workspace root.
     #[serde(default)]
     pub allow_shell_commands: bool,
+    /// Hard width limit for a plan group: at most this many children per
+    /// group (plan-model.md). Enforced by `Plan::validate`, not by the LLM.
+    #[serde(default = "default_max_group_children")]
+    pub max_group_children: usize,
+    /// Hard depth limit for a plan graph: at most this many nesting levels,
+    /// root counted as level 1 (plan-model.md). At the bottom level no
+    /// further decomposition is allowed.
+    #[serde(default = "default_max_plan_depth")]
+    pub max_plan_depth: usize,
 }
 
 impl Limits {
@@ -106,6 +128,8 @@ impl Limits {
             max_context_facts: 50,
             max_response_tokens: 4096,
             allow_shell_commands: false,
+            max_group_children: DEFAULT_MAX_GROUP_CHILDREN,
+            max_plan_depth: DEFAULT_MAX_PLAN_DEPTH,
         }
     }
 }
@@ -160,6 +184,18 @@ mod tests {
         assert_eq!(config.limits.max_response_tokens, 4096);
         // Flag absent from JSON — must default to false (shell disabled).
         assert!(!config.limits.allow_shell_commands);
+        // Plan limits absent from JSON — must take the documented defaults.
+        assert_eq!(config.limits.max_group_children, 10);
+        assert_eq!(config.limits.max_plan_depth, 5);
+    }
+
+    #[test]
+    fn test_plan_limits_parse_when_present() {
+        let json = r#"{ "max_context_facts": 1, "max_response_tokens": 1,
+                      "max_group_children": 3, "max_plan_depth": 2 }"#;
+        let limits: Limits = serde_json::from_str(json).expect("limits must parse");
+        assert_eq!(limits.max_group_children, 3);
+        assert_eq!(limits.max_plan_depth, 2);
     }
 
     #[test]
