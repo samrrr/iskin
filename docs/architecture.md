@@ -2,6 +2,8 @@
 
 **Language: Rust.** The project is implemented in pure Rust — no Python sidecars, no external orchestration frameworks. Existing projects listed below (Engram, MemoryOS, NEXUS, Hindsight, etc.) are **idea and schema references only**; their code is not used.
 
+**Runtime shape: three stream types.** Internally IskIn runs as several streams — a **Conversation stream** (user dialog, delegates only), a **Main thinking stream** (plans and orchestrates, never touches the filesystem), and **Impl streams** (workers that execute plan leaves with pinned context). For the full stream model, responsibilities, and flow examples read [`design/stream-model.md`](design/stream-model.md).
+
 ## The 7-Layer Cognitive Architecture
 
 Each layer is a designed system component. The LLM is not the architecture — it executes within it.
@@ -101,6 +103,8 @@ Expected new state: build.rs shows the mismatch between old type name and new de
 ---
 
 ## Layer 5: Parallel Reasoning Streams
+
+**Implemented as the Conversation/Main/Impl stream model — see [`design/stream-model.md`](design/stream-model.md) for details.**
 
 **What:** Multiple LLM calls run in parallel on different sub-tasks. Each stream has its own context, sub-goal, and state.
 
