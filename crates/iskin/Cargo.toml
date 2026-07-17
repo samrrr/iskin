@@ -25,4 +25,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+tempfile = "3"
 tokio-tungstenite.workspace = true

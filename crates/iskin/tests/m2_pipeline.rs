@@ -12,6 +12,11 @@
 //!   (> max_group_children) → failure reported to user
 //! - Test 4: impl escalation — Impl worker produces an action that the tool
 //!   executor blocks → escalation question delivered to user
+//! - Test 5: prompt verification — decomposer receives the user message
+//! - Test 6: prompt verification — planner receives the goal string
+//! - Test 7: server startup + WebSocket roundtrip
+//! - Test 8: real file creation — REAL iskin_tools executor sandboxed to a
+//!   temp dir; asserts the file appears on disk with the exact content
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -781,4 +786,144 @@ async fn server_startup_and_ws_roundtrip_sends_and_receives() {
         "agent response role must be 'iskin', got: {:?}",
         agent_json["role"]
     );
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Test 8: Real File Creation — real iskin_tools executor, temp dir sandbox
+// ══════════════════════════════════════════════════════════════════════════
+
+/// LLM caller that plays back a scripted sequence of responses, then
+/// repeats the last one. Interior mutability because `LlmCaller::call`
+/// takes `&self`. Used when a component must return different responses
+/// across successive calls (e.g. WriteFile first, TaskSolved second).
+struct ScriptedLlmCaller {
+    remaining_responses: Mutex<std::collections::VecDeque<String>>,
+    final_response: String,
+}
+
+impl ScriptedLlmCaller {
+    fn new(responses: &[&str]) -> Self {
+        let final_response = responses
+            .last()
+            .expect("scripted LLM needs at least one response")
+            .to_string();
+        Self {
+            remaining_responses: Mutex::new(
+                responses.iter().map(|text| text.to_string()).collect(),
+            ),
+            final_response,
+        }
+    }
+}
+
+impl LlmCaller for ScriptedLlmCaller {
+    fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        let mut queue = self
+            .remaining_responses
+            .lock()
+            .expect("scripted LLM mutex poisoned — a previous call panicked");
+        match queue.pop_front() {
+            Some(text) => Ok(LlmResponse { text }),
+            None => Ok(LlmResponse {
+                text: self.final_response.clone(),
+            }),
+        }
+    }
+}
+
+/// The exact content the user asks to write, asserted byte-for-byte on disk.
+const CREATED_FILE_CONTENT: &str = "1 2 3";
+/// The file path, relative to the sandbox workspace root.
+const CREATED_FILE_NAME: &str = "test.txt";
+
+#[tokio::test]
+async fn create_file_with_content_end_to_end() {
+    let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+    let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+    // A real temp directory serves as the sandbox workspace root: the REAL
+    // iskin_tools executor (not a mock) writes into it through the REAL
+    // iskin_env path validation (resolve_safe).
+    let sandbox = tempfile::TempDir::new().expect("cannot create temp sandbox dir");
+    let sandbox_root = sandbox.path().to_path_buf();
+    let real_tool_executor = iskin_tools::ToolExecutorImpl::new(
+        Box::new(iskin_env::Env::new(sandbox_root.clone())),
+        false, // shell commands stay disabled — only WriteFile is needed
+    );
+
+    // Impl worker script: write the file, then report the task solved.
+    let write_file_transition = format!(
+        r#"{{"action": {{"WriteFile": {{"path": "{CREATED_FILE_NAME}", "content": "{CREATED_FILE_CONTENT}"}}}}, "expected_state": "{CREATED_FILE_NAME} contains {CREATED_FILE_CONTENT}"}}"#
+    );
+    let impl_llm = Arc::new(ScriptedLlmCaller::new(&[
+        &write_file_transition,
+        IMPL_TASKSOLVED_JSON,
+    ]));
+
+    let single_step_plan = format!(
+        r#"{{"goal": "Create file {CREATED_FILE_NAME} with content {CREATED_FILE_CONTENT}", "steps": [
+        {{"id": "s1", "description": "Create file {CREATED_FILE_NAME} with content {CREATED_FILE_CONTENT}"}}
+    ]}}"#
+    );
+
+    let components = make_components(
+        Arc::new(FixedLlmCaller::new(&format!(
+            r#"{{"status": "ready", "intent": "Create file {CREATED_FILE_NAME} with content {CREATED_FILE_CONTENT}"}}"#
+        ))),
+        Arc::new(FixedLlmCaller::new(&single_step_plan)),
+        impl_llm,
+        Box::new(real_tool_executor),
+    );
+    let orchestrator = Orchestrator::new(components);
+    let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+    inbound_sender
+        .send(make_inbound_message(
+            "Создай файл test.txt с содержимым 1 2 3",
+        ))
+        .await
+        .expect("orchestrator must accept inbound messages");
+
+    let response = receive_response(&mut outbound_receiver).await;
+
+    // The response id must follow the resp_<uuid> contract.
+    assert!(
+        response.id.starts_with(RESPONSE_ID_PREFIX),
+        "response id must start with 'resp_', got: {}",
+        response.id
+    );
+    // The plan completed successfully — text must mention completion.
+    assert!(
+        response.text.contains("succeeded") || response.text.contains("completed"),
+        "file creation response must indicate plan completion, got: {}",
+        response.text
+    );
+    // Text must NOT contain failure or escalation markers.
+    assert!(
+        !response.text.contains("failed") && !response.text.contains("Escalated"),
+        "file creation must not fail or escalate, got: {}",
+        response.text
+    );
+
+    // KEY ASSERTION: the file physically exists on disk with the exact
+    // content — proof the real executor performed the write.
+    let created_file_path = sandbox_root.join(CREATED_FILE_NAME);
+    assert!(
+        created_file_path.exists(),
+        "file must exist on disk at {}",
+        created_file_path.display()
+    );
+    let content_on_disk =
+        std::fs::read_to_string(&created_file_path).expect("cannot read the created file back");
+    assert_eq!(
+        content_on_disk, CREATED_FILE_CONTENT,
+        "file content on disk must be exactly '{CREATED_FILE_CONTENT}'"
+    );
+
+    drop(inbound_sender);
+    tokio::time::timeout(TEST_TIMEOUT, run_handle)
+        .await
+        .expect("orchestrator must shut down after the inbound channel closes")
+        .expect("orchestrator task must not panic")
+        .expect("orchestrator must shut down cleanly");
 }
