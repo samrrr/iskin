@@ -120,7 +120,7 @@ impl AgentCore {
         let prompt = build_prompt(goal, &ranked, pinned);
 
         // 5. Call LLM — typed state transition
-        let request = LlmRequest { prompt };
+        let request = LlmRequest::from_prompt(prompt);
         let response = match self.llm_caller.call(request) {
             Ok(response) => response,
             Err(IskinError::Llm(msg)) => {

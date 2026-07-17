@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::action::{Action, ActionResult};
+use crate::config::ThinkingLevel;
 use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact, FactId};
 use crate::goal::Goal;
@@ -43,11 +44,49 @@ pub trait FactStore {
 }
 
 /// A request to the LLM. Transport-level: `iskin_llm` does not interpret it.
-#[derive(Debug, Clone)]
+///
+/// Contains every parameter that affects the response for cache-key purposes.
+/// Callers should populate these from their [`LayerSettings`](crate::config::LayerSettings)
+/// when available.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LlmRequest {
     /// Fully assembled prompt (facts + goal + available actions).
     pub prompt: String,
-    // TODO: model selection, temperature, token budget.
+    /// Model name (e.g. "deepseek-chat", "deepseek-reasoner").
+    pub model: String,
+    /// Sampling temperature [0.0, 2.0].
+    pub temperature: f64,
+    /// Maximum tokens in the completion.
+    pub max_tokens: u32,
+    /// Reasoning-effort level.
+    pub thinking: ThinkingLevel,
+    /// Nucleus sampling (top-p). `None` = provider default.
+    pub top_p: Option<f64>,
+    /// Frequency penalty (OpenAI-compatible). `None` = provider default.
+    pub frequency_penalty: Option<f64>,
+    /// Presence penalty (OpenAI-compatible). `None` = provider default.
+    pub presence_penalty: Option<f64>,
+    /// Stop sequences. Empty = provider default.
+    pub stop_tokens: Vec<String>,
+}
+
+impl LlmRequest {
+    /// Constructs a minimal request from a prompt string, suitable for tests
+    /// and places where caller parameters are not yet threaded through. All
+    /// optional fields are set to their provider-default sentinel values.
+    pub fn from_prompt(prompt: String) -> Self {
+        Self {
+            prompt,
+            model: String::new(),
+            temperature: 0.0,
+            max_tokens: 65536,
+            thinking: ThinkingLevel::Off,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            stop_tokens: Vec::new(),
+        }
+    }
 }
 
 /// Raw LLM response. Typed parsing (into `Transition` etc.) happens upstream.

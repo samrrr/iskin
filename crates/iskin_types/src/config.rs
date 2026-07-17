@@ -63,7 +63,7 @@ impl Default for WorkspacePaths {
 }
 
 /// Reasoning-effort level requested from the LLM provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingLevel {
     Off,

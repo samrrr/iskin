@@ -73,7 +73,7 @@ impl Planner {
         let prompt = render_planner_prompt(intent);
         let response = self
             .llm
-            .call(LlmRequest { prompt })
+            .call(LlmRequest::from_prompt(prompt))
             .map_err(PlannerError::from)?;
 
         let raw = parse_plan_response(&response.text)?;

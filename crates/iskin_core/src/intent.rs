@@ -67,7 +67,7 @@ impl IntentDecomposer {
         let conversation = history.join("\n");
         let prompt = render_intent_decomposition_prompt(&conversation);
 
-        let response = match self.llm.call(LlmRequest { prompt }) {
+        let response = match self.llm.call(LlmRequest::from_prompt(prompt)) {
             Ok(response) => response,
             Err(error) => {
                 eprintln!("[intent_decomposer] LLM call failed: {error}");
@@ -233,7 +233,7 @@ impl TwoStageDecomposer {
 
         let response = self
             .llm
-            .call(LlmRequest { prompt: combined })
+            .call(LlmRequest::from_prompt(combined))
             .map_err(|e| format!("LLM call failed: {e}"))?;
 
         let json_block = crate::extract_json_block(&response.text);
@@ -283,7 +283,7 @@ impl TwoStageDecomposer {
 
         let response = self
             .llm
-            .call(LlmRequest { prompt: combined })
+            .call(LlmRequest::from_prompt(combined))
             .map_err(|e| format!("LLM clarify call failed: {e}"))?;
 
         let trimmed = response.text.trim().to_string();

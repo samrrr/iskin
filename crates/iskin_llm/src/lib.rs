@@ -16,6 +16,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod cache;
+
 use iskin_types::config::LayerSettings;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use rand::Rng;
@@ -420,9 +422,7 @@ mod tests {
         let client = DeepSeekClient::new("test-key".to_string(), settings)
             .expect("client construction must succeed");
         let call_error = client
-            .call(LlmRequest {
-                prompt: "   ".to_string(),
-            })
+            .call(LlmRequest::from_prompt("   ".to_string()))
             .expect_err("empty prompt must be rejected before any HTTP call");
         match call_error {
             IskinError::Llm(error_message) => {
@@ -654,9 +654,7 @@ mod tests {
         // Point to a non-existent address — connection will fail immediately.
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest {
-            prompt: "hello".to_string(),
-        });
+        let result = client.call(LlmRequest::from_prompt("hello".to_string()));
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
@@ -679,9 +677,7 @@ mod tests {
             .expect("client construction must succeed");
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest {
-            prompt: "test".to_string(),
-        });
+        let result = client.call(LlmRequest::from_prompt("test".to_string()));
 
         match result {
             Err(IskinError::Unavailable(msg)) => {

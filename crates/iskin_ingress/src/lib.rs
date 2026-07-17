@@ -61,9 +61,7 @@ impl IngressEngine {
             return Ok(Vec::new());
         }
 
-        let request = LlmRequest {
-            prompt: render_ingress_prompt(trimmed_message),
-        };
+        let request = LlmRequest::from_prompt(render_ingress_prompt(trimmed_message));
         let response = self.llm_caller.call(request)?;
 
         let extraction = parse_fact_extraction_response(&response.text).map_err(|parse_error| {
