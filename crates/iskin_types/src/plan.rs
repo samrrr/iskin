@@ -190,11 +190,16 @@ impl Plan {
         }
     }
 
-    /// Derived leaf readiness: a node is ready when every predecessor
+    /// Derived leaf readiness: a leaf is ready when every predecessor
     /// (edges `from → node` inside its parent group) is done, and its
-    /// parent group is itself ready. The root has no predecessors and is
-    /// always ready.
+    /// parent group is itself unblocked by its own predecessors.
+    ///
+    /// Only leaves have readiness — groups carry no executable content, so
+    /// a group id (or an id absent from `nodes`) returns `false`.
     pub fn is_leaf_ready(&self, node_id: &PlanNodeId) -> bool {
+        if !matches!(self.nodes.get(node_id), Some(PlanNode::Leaf(_))) {
+            return false;
+        }
         self.is_node_ready(node_id, &mut HashSet::new())
     }
 
@@ -223,18 +228,21 @@ impl Plan {
         }
     }
 
-    /// First group that lists `node_id` among its children. A well-formed
-    /// plan has at most one parent per node; duplicates are reported by
-    /// [`Plan::validate`].
+    /// The group that lists `node_id` among its children. A well-formed
+    /// plan has at most one parent per node; malformed graphs may yield
+    /// several candidates ([`Plan::validate`] reports them) — the group
+    /// with the smallest id wins, so the answer never depends on the
+    /// arbitrary `HashMap` iteration order.
     fn parent_group_of(&self, node_id: &PlanNodeId) -> Option<(&PlanNodeId, &PlanGroup)> {
         self.nodes
             .iter()
-            .find_map(|(candidate_id, node)| match node {
+            .filter_map(|(candidate_id, node)| match node {
                 PlanNode::Group(group) if group.children.contains(node_id) => {
                     Some((candidate_id, group))
                 }
                 _ => None,
             })
+            .min_by(|(left_id, _), (right_id, _)| left_id.0.cmp(&right_id.0))
     }
 
     /// Deterministic graph validator, run after every expansion.
@@ -569,6 +577,22 @@ mod tests {
     }
 
     #[test]
+    fn readiness_is_false_for_groups_and_unknown_ids() {
+        let plan = plan_with_nodes(
+            "root",
+            vec![
+                group_node("root", &["a"], &[]),
+                leaf_with_status("a", LeafStatus::Pending),
+            ],
+        );
+        assert!(
+            !plan.is_leaf_ready(&node_id("root")),
+            "groups carry no executable content and are never ready"
+        );
+        assert!(!plan.is_leaf_ready(&node_id("never_existed")));
+    }
+
+    #[test]
     fn leaf_readiness_waits_for_predecessor_group() {
         // root: group_first → group_second; leaf inside group_second is not
         // ready until ALL of group_first is done.
@@ -785,6 +809,29 @@ mod tests {
             violations
                 .iter()
                 .any(|violation| violation.contains("plan has no nodes")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_child_shared_by_two_groups() {
+        // "shared" is listed as a child of both g_a and g_b — one node,
+        // two parent paths from the root.
+        let plan = plan_with_nodes(
+            "root",
+            vec![
+                group_node("root", &["g_a", "g_b"], &[]),
+                group_node("g_a", &["shared"], &[]),
+                group_node("g_b", &["shared"], &[]),
+                leaf_with_status("shared", LeafStatus::Pending),
+            ],
+        );
+        let violations = plan
+            .validate(&Limits::test_default())
+            .expect_err("a child with two parents must be rejected");
+        assert!(
+            violations.iter().any(|violation| violation
+                .contains("node 'shared' is reachable through more than one parent path")),
             "{violations:?}"
         );
     }
