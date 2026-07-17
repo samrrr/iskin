@@ -221,11 +221,24 @@ impl Environment for Env {
             size_bytes: metadata.len(),
             modified_at,
             is_directory: metadata.is_dir(),
-            // On Unix, the readable check uses the actual permission bits of
-            // the file, not the process's effective uid/gid. This is a
-            // reasonable approximation for the observer.
-            is_readable: !metadata.permissions().readonly(),
+            is_readable: read_access_ok(&resolved, metadata.is_dir()),
         })
+    }
+}
+
+/// Check whether the file or directory at `path` is readable by the
+/// current process — not whether metadata permission bits suggest it
+/// might be.
+///
+/// `!metadata.permissions().readonly()` tests writability (the opposite
+/// of read-only), not readability.
+fn read_access_ok(path: &std::path::Path, is_dir: bool) -> bool {
+    if is_dir {
+        // std::fs::File::open may succeed on directories on some
+        // platforms but the behaviour is unspecified; read_dir is safe.
+        std::fs::read_dir(path).is_ok()
+    } else {
+        std::fs::File::open(path).is_ok()
     }
 }
 
@@ -577,6 +590,98 @@ mod tests {
         let env = Env::new(temp_dir.path().to_path_buf());
         let result = env.file_metadata("no_such_file.txt");
         assert!(result.is_err());
+    }
+
+    // ── is_readable permission-mode tests (unix only) ───────────────────
+
+    /// Guard: root can read anything regardless of permission bits.
+    /// Skip the permission tests when running as root (common in CI containers).
+    #[cfg(unix)]
+    fn running_as_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_metadata_mode_000_is_not_readable() {
+        if running_as_root() {
+            eprintln!("SKIP: running as root — mode bits don't apply");
+            return;
+        }
+
+        let (_temp_dir, env, file_path) = setup_env_with_file("secret.txt", "cannot read me");
+
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        perms.set_mode(0o000);
+        std::fs::set_permissions(&file_path, perms).expect("chmod 000");
+
+        let metadata = env.file_metadata("secret.txt").expect("file_metadata");
+        assert!(!metadata.is_readable, "mode 000 must not be readable");
+
+        // Restore write permission so TempDir cleanup can delete the file.
+        let mut restore = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        restore.set_mode(0o600);
+        std::fs::set_permissions(&file_path, restore).expect("chmod 600 restore");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_metadata_mode_444_is_readable() {
+        if running_as_root() {
+            eprintln!("SKIP: running as root — mode bits don't apply");
+            return;
+        }
+
+        let (_temp_dir, env, file_path) = setup_env_with_file("readonly.txt", "public text");
+
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        perms.set_mode(0o444);
+        std::fs::set_permissions(&file_path, perms).expect("chmod 444");
+
+        let metadata = env.file_metadata("readonly.txt").expect("file_metadata");
+        // Old !readonly() bug returned false for mode 444 — verify the fix.
+        assert!(metadata.is_readable, "mode 444 must be readable");
+
+        let mut restore = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        restore.set_mode(0o600);
+        std::fs::set_permissions(&file_path, restore).expect("chmod 600 restore");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_metadata_mode_644_is_readable() {
+        if running_as_root() {
+            eprintln!("SKIP: running as root — mode bits don't apply");
+            return;
+        }
+
+        let (_temp_dir, env, file_path) = setup_env_with_file("rw.txt", "read-write");
+
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&file_path, perms).expect("chmod 644");
+
+        let metadata = env.file_metadata("rw.txt").expect("file_metadata");
+        assert!(metadata.is_readable, "mode 644 must be readable");
+
+        let mut restore = std::fs::metadata(&file_path)
+            .expect("metadata")
+            .permissions();
+        restore.set_mode(0o600);
+        std::fs::set_permissions(&file_path, restore).expect("chmod 600 restore");
     }
 
     // ── observe ─────────────────────────────────────────────────────────

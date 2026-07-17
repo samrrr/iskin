@@ -212,8 +212,12 @@ fn format_ranked_context(ranked: &iskin_types::RankedFacts) -> String {
 fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
     let json_text = extract_json_block(raw_text);
 
-    let value: serde_json::Value = serde_json::from_str(json_text)
-        .map_err(|error| IskinError::Llm(format!("invalid transition response JSON: {error}")))?;
+    let value: serde_json::Value = serde_json::from_str(json_text).map_err(|error| {
+        IskinError::Llm(format!(
+            "invalid transition response JSON: {}",
+            sanitize_serde_json_error(&error)
+        ))
+    })?;
 
     let action_value = value.get("action").ok_or_else(|| {
         // The raw LLM response is already logged to stderr via the
@@ -226,7 +230,8 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
 
     let action: Action = serde_json::from_value(action_value).map_err(|error| {
         IskinError::Llm(format!(
-            "invalid \"action\" in transition response: {error}"
+            "invalid \"action\" in transition response: {}",
+            sanitize_serde_json_error(&error)
         ))
     })?;
 
@@ -242,6 +247,20 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
         action,
         expected_state,
     })
+}
+
+/// Render a `serde_json` error without echoing LLM-supplied content.
+///
+/// Syntax and EOF errors only describe input positions and are safe to
+/// surface. Data errors (unknown variant, invalid type, ...) embed
+/// fragments of the input in their message — and error strings flow into
+/// facts and future prompts — so those are replaced with a generic
+/// schema-mismatch message.
+fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
+    match error.classify() {
+        serde_json::error::Category::Data => "value does not match the expected schema".to_string(),
+        _ => error.to_string(),
+    }
 }
 
 /// Normalize LLM quirks in the "action" value before deserialization.
@@ -660,6 +679,51 @@ mod tests {
     fn test_parse_transition_invalid_json() {
         let result = parse_transition("not json at all");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_transition_syntax_errors_are_preserved() {
+        // Syntax-category errors only describe positions (line/column)
+        // — they must flow through so the caller can see what went wrong
+        // structurally. The generic Data-category placeholder must NOT
+        // appear in the message.
+        let error_message = format!(
+            "{}",
+            parse_transition("{key:}").expect_err("syntax error must fail")
+        );
+        let generic_placeholder = "value does not match the expected schema";
+        assert!(
+            !error_message.contains(generic_placeholder),
+            "syntax error must not be replaced with the generic placeholder"
+        );
+        // serde_json syntax messages contain "line" or "Expecting".
+        let has_positional = error_message.contains("line") || error_message.contains("Expecting");
+        assert!(
+            has_positional,
+            "syntax error should mention position/structure, got: {error_message}"
+        );
+    }
+
+    #[test]
+    fn test_parse_transition_unknown_action_does_not_leak_llm_text() {
+        // Serde data errors embed input fragments (variant names, raw
+        // values). Those must never reach the error string, because error
+        // strings flow into facts and future prompts.
+        let result = parse_transition(
+            r#"{"action": {"LaunchMissiles": {"target": "the moon"}}, "expected_state": "boom"}"#,
+        );
+        let error_message = format!("{}", result.expect_err("unknown action must fail"));
+        assert!(!error_message.contains("LaunchMissiles"));
+        assert!(!error_message.contains("the moon"));
+        assert!(error_message.contains("invalid \"action\""));
+    }
+
+    #[test]
+    fn test_parse_transition_wrong_action_type_does_not_leak_llm_text() {
+        let result =
+            parse_transition(r#"{"action": "rm -rf / --no-preserve-root", "expected_state": "x"}"#);
+        let error_message = format!("{}", result.expect_err("invalid action type must fail"));
+        assert!(!error_message.contains("rm -rf"));
     }
 
     #[test]

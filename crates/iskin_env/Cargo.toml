@@ -8,3 +8,6 @@ iskin_types.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

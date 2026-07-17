@@ -54,7 +54,7 @@ struct RawFact {
 /// outside `0.0..=1.0` — skip that fact and add a warning.
 pub fn parse_fact_extraction_response(json_text: &str) -> Result<FactExtraction, ParseError> {
     let raw_facts: Vec<RawFact> = serde_json::from_str(json_text)
-        .map_err(|json_error| ParseError::MalformedJson(json_error.to_string()))?;
+        .map_err(|json_error| ParseError::MalformedJson(sanitize_error(json_error)))?;
 
     let mut facts = Vec::with_capacity(raw_facts.len());
     let mut warnings = Vec::new();
@@ -80,6 +80,21 @@ pub fn parse_fact_extraction_response(json_text: &str) -> Result<FactExtraction,
     }
 
     Ok(FactExtraction { facts, warnings })
+}
+
+/// Render a `serde_json` error without echoing LLM-supplied content.
+///
+/// Data-category errors embed fragments of the input (variant names,
+/// raw values). Those are replaced with a generic schema-mismatch
+/// message, because error strings flow into facts and future prompts.
+/// Syntax and EOF errors are safe to surface as-is.
+fn sanitize_error(error: serde_json::Error) -> String {
+    match error.classify() {
+        serde_json::error::Category::Data => "value does not match the expected schema".to_string(),
+        // Syntax, EOF, and I/O errors only describe input positions;
+        // they are safe to surface as-is.
+        _ => error.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +213,16 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_unknown_kind_does_not_leak_llm_text() {
+        let json_text = r#"[{"statement": "A fact", "kind": "Rumor", "source": "UserSaid", "confidence": 1.0}]"#;
+
+        let error_message = parse_fact_extraction_response(json_text)
+            .expect_err("unknown kind must fail")
+            .to_string();
+        assert!(!error_message.contains("Rumor"));
+    }
+
+    #[test]
     fn test_parse_unknown_source() {
         let json_text = r#"[{"statement": "A fact", "kind": "World", "source": "Telepathy", "confidence": 1.0}]"#;
 
@@ -212,5 +237,32 @@ mod tests {
 
         let error_message = parse_result.expect_err("must be an error").to_string();
         assert!(error_message.starts_with("extraction response is not a valid JSON array"));
+    }
+
+    #[test]
+    fn test_parse_error_syntax_errors_are_preserved() {
+        // Syntax errors only describe positions — they must still flow
+        // through so the caller can see what went wrong structurally.
+        let error_message = parse_fact_extraction_response("[invalid")
+            .expect_err("syntax error must fail")
+            .to_string();
+        // Syntax errors mention structural tokens (`key`, `value`,
+        // `expected`, `column`, `line`). The generic Data-category
+        // placeholder must NOT be present.
+        assert!(error_message.starts_with("extraction response is not a valid JSON array"));
+        let generic_placeholder = "value does not match the expected schema";
+        assert!(
+            !error_message.contains(generic_placeholder),
+            "syntax error must not be replaced with the generic placeholder"
+        );
+        // At least one positional/structural token must appear.
+        let has_positional = error_message.contains("line")
+            || error_message.contains("column")
+            || error_message.contains("expected")
+            || error_message.contains("key");
+        assert!(
+            has_positional,
+            "syntax error should mention position or structure, got: {error_message}"
+        );
     }
 }
