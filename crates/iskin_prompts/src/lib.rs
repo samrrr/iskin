@@ -132,6 +132,41 @@ pub fn render_planner_prompt(intent: &str) -> String {
     PLANNER_PLAN_GENERATION.replace("{intent}", intent)
 }
 
+// ===== CONVERSATION: Intent decomposition (M2.6) =====
+
+/// Template for decomposing a raw user request into a concrete intent, or
+/// asking one clarifying question when the request is too vague.
+///
+/// Placeholder: `{message}` — the conversation so far (most recent message
+/// last). Multi-turn clarification passes the accumulated history here.
+///
+/// The LLM must answer with one JSON object, either:
+/// `{"status": "ready", "intent": "..."}` or
+/// `{"status": "clarify", "question": "..."}`.
+pub const INTENT_DECOMPOSITION: &str = r#"You are the intent decomposition front-end of a coding agent. The user sends a request in natural language. Your job is to turn it into a single, concrete, self-contained intent for the planning agent — or, if the request is too vague to act on, ask ONE clarifying question.
+
+Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object.
+
+If the request is clear enough to act on:
+{"status": "ready", "intent": "<a cleaned-up, concrete, self-contained restatement of what to do>"}
+
+If the request is too vague, ambiguous, or missing essential information:
+{"status": "clarify", "question": "<one specific question that would let you proceed>"}
+
+Rules:
+- Prefer "ready" whenever the request is actionable; only "clarify" when you genuinely cannot tell what to build or change.
+- The "intent" must be concrete and standalone: name the artifact, the action, and any specifics the user gave.
+- Ask at most one question, and make it specific.
+- The conversation so far (most recent message last) is below. Later messages may answer earlier clarifications.
+
+Conversation:
+{message}"#;
+
+/// Render the intent decomposition prompt for the conversation so far.
+pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
+    INTENT_DECOMPOSITION.replace("{message}", conversation)
+}
+
 // ===== RECORDER: Decision prompt (for future LLM-based classification) =====
 
 /// Template for deciding what an action + result taught the agent.
@@ -213,6 +248,16 @@ mod tests {
     }
 
     #[test]
+    fn test_render_intent_decomposition_prompt() {
+        let prompt = render_intent_decomposition_prompt("fix it");
+
+        assert!(prompt.contains("Conversation:\nfix it"));
+        assert!(prompt.contains("\"status\": \"ready\""));
+        assert!(prompt.contains("\"status\": \"clarify\""));
+        assert!(prompt.contains("intent decomposition front-end"));
+    }
+
+    #[test]
     fn test_render_recorder_prompt() {
         let prompt = render_recorder_prompt("ReadFile /etc/hosts", "file contained 3 host entries");
 
@@ -237,6 +282,7 @@ mod tests {
             render_ingress_prompt("some message"),
             render_core_prompt("some goal", "some context", "some actions"),
             render_planner_prompt("some intent"),
+            render_intent_decomposition_prompt("some conversation"),
             render_recorder_prompt("some action", "some result"),
         ];
 

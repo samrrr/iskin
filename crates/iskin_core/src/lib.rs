@@ -13,6 +13,7 @@
 //! (Conversation / Main / Impl) over tokio channels; the Impl stream wraps
 //! the same [`AgentCore::run_once`] pipeline.
 
+pub mod intent;
 pub mod orchestrator;
 pub mod planner;
 

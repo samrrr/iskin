@@ -42,6 +42,7 @@ use iskin_types::{
     StepResult, Timestamp,
 };
 
+use crate::intent::{IntentDecomposer, IntentResult};
 use crate::planner::Planner;
 use crate::AgentCore;
 
@@ -81,6 +82,10 @@ pub struct OrchestratorComponents {
     /// Optional planner for M2.4b. When `None`, the M2.3 dummy path
     /// (one ImplJob per intent) is used.
     pub planner: Option<Planner>,
+    /// Optional intent decomposer for M2.6. When `None`, raw user text
+    /// is passed straight through to Main (M2.3 behavior). When `Some`,
+    /// the Conversation stream decomposes the request before Main sees it.
+    pub intent_decomposer: Option<IntentDecomposer>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -147,15 +152,22 @@ impl Orchestrator {
         let (job_sender, job_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
         let (result_sender, result_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
 
-        // Extract the planner before moving components into the blocking thread.
+        // Extract the planner and intent decomposer before moving components
+        // into the blocking thread.
         let planner = self.components.planner.take().map(Arc::new);
+        let intent_decomposer = self.components.intent_decomposer.take().map(Arc::new);
         let session_entity = self.components.session_entity;
         let impl_worker = tokio::task::spawn_blocking(move || {
             run_impl_worker(job_receiver, result_sender, self.components)
         });
 
-        let conversation =
-            run_conversation_stream(inbound, outbound, intent_sender, outcome_receiver);
+        let conversation = run_conversation_stream(
+            inbound,
+            outbound,
+            intent_sender,
+            outcome_receiver,
+            intent_decomposer,
+        );
         let main = run_main_stream(
             intent_receiver,
             outcome_sender,
@@ -181,7 +193,11 @@ async fn run_conversation_stream(
     outbound: mpsc::Sender<OutboundAgentMessage>,
     intent_sender: mpsc::Sender<IntentRequest>,
     mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
+    intent_decomposer: Option<Arc<IntentDecomposer>>,
 ) {
+    // Multi-turn clarification history: each entry is one user message.
+    let mut history: Vec<String> = Vec::new();
+
     loop {
         let user_message = tokio::select! {
             received = inbound.recv() => match received {
@@ -205,9 +221,56 @@ async fn run_conversation_stream(
             },
         };
 
+        // M2.6: decompose the user request before forwarding to Main.
+        let intent_text = if let Some(ref decomposer) = intent_decomposer {
+            history.push(user_message.text.clone());
+            // Run the synchronous decompose call on a blocking thread so it
+            // doesn't stall the async executor (same pattern as the planner).
+            let decomposer = Arc::clone(decomposer);
+            let current_history = history.clone();
+            let intent_result =
+                match tokio::task::spawn_blocking(move || decomposer.decompose(&current_history))
+                    .await
+                    .expect("intent decomposer thread panicked")
+                {
+                    Ok(IntentResult::Ready(intent)) => {
+                        // Request resolved — clear history for the next one.
+                        history.clear();
+                        intent
+                    }
+                    Ok(IntentResult::Clarify(question)) => {
+                        // Don't forward to Main — send the clarification
+                        // question directly to the user and wait for their
+                        // next message (which will be appended to history).
+                        let response = build_clarification_response(&question);
+                        if outbound.send(response).await.is_err() {
+                            eprintln!(
+                            "[orchestrator::conversation] outbound channel closed while sending \
+                             clarification; shutting down"
+                        );
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        // Decompose fell back — clear history and use the
+                        // current raw message as the intent so the request
+                        // isn't lost.
+                        eprintln!(
+                            "[orchestrator::conversation] intent decomposition error: {error}"
+                        );
+                        history.clear();
+                        user_message.text.clone()
+                    }
+                };
+            intent_result
+        } else {
+            user_message.text
+        };
+
         let request = IntentRequest {
             inbound_message_id: user_message.id.clone(),
-            intent_text: user_message.text,
+            intent_text,
         };
         if intent_sender.send(request).await.is_err() {
             eprintln!(
@@ -628,6 +691,16 @@ fn execute_impl_job(
     }
 }
 
+/// Build a standalone outbound response for a clarification question (M2.6).
+/// Like [`build_outbound_response`], the id follows the `resp_<uuid>` contract.
+fn build_clarification_response(question: &str) -> OutboundAgentMessage {
+    OutboundAgentMessage {
+        id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+        text: question.to_string(),
+        timestamp: Utc::now(),
+    }
+}
+
 /// Turn an Impl outcome into the user-facing response message
 /// (`resp_<uuid>`, per `docs/design/api-contract.md`).
 fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
@@ -850,6 +923,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
             planner: None,
+            intent_decomposer: None,
         })
     }
 
@@ -1111,6 +1185,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
             planner: None,
+            intent_decomposer: None,
         })
     }
 
@@ -1254,6 +1329,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
             planner: Some(Planner::new(planner_llm, test_limits())),
+            intent_decomposer: None,
         })
     }
 
@@ -1486,5 +1562,191 @@ mod tests {
         );
         let stored = statements.lock().expect("recording store mutex poisoned");
         assert_eq!(stored.as_slice(), ["initial fact".to_string()]);
+    }
+
+    // ── intent decomposition tests (M2.6) ────────────────────────────
+
+    /// A ready decomposition: the request is clear enough to act on.
+    const DECOMPOSE_READY_JSON: &str =
+        r#"{"status": "ready", "intent": "create a Rust hello-world crate called myapp"}"#;
+    /// A clarification: the request is too vague.
+    const DECOMPOSE_CLARIFY_JSON: &str =
+        r#"{"status": "clarify", "question": "Which file do you want me to fix?"}"#;
+
+    fn make_orchestrator_with_intent_decomposer(
+        decomposer_llm: Box<dyn LlmCaller + Send + Sync>,
+        impl_llm: Box<dyn LlmCaller + Send>,
+        max_impl_steps: usize,
+    ) -> Orchestrator {
+        Orchestrator::new(OrchestratorComponents {
+            fact_store: Box::new(MockFactStore::new()),
+            llm_caller: impl_llm,
+            selector: Box::new(MockSelector::new(Vec::new())),
+            entity_graph: Box::new(MockEntityGraph),
+            tool_executor: Box::new(MockToolExecutor::new()),
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps,
+            planner: None,
+            intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
+        })
+    }
+
+    #[tokio::test]
+    async fn decomposer_ready_forwards_intent_to_main() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // Decomposer returns Ready, Impl returns NoOp — the decomposed
+        // intent reaches Main and the job completes.
+        let orchestrator = make_orchestrator_with_intent_decomposer(
+            Box::new(MockLlmCaller::new(DECOMPOSE_READY_JSON)),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("make a hello world Rust project"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        // The Impl worker received the decomposed intent (not the raw text)
+        // and completed successfully.
+        assert!(
+            response.text.contains("Goal complete after 1 step(s)"),
+            "decomposed intent must reach Main and complete, got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn decomposer_clarify_sends_question_directly_and_skips_main() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // Decomposer returns Clarify — the question must go directly to the
+        // user and the Impl LLM must never be called.
+        let orchestrator = make_orchestrator_with_intent_decomposer(
+            Box::new(MockLlmCaller::new(DECOMPOSE_CLARIFY_JSON)),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("fix it"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response.text.contains("Which file do you want me to fix?"),
+            "clarification question must reach the user, got: {}",
+            response.text
+        );
+        assert!(
+            response.id.starts_with(RESPONSE_ID_PREFIX),
+            "clarification response must follow the resp_<uuid> contract"
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn no_decomposer_passes_raw_text_through() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // No decomposer — the raw user text goes straight to Main. This is
+        // the existing M2.3 behavior that M2.6 preserves.
+        let orchestrator = make_orchestrator(
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("raw text goes through"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response.text.contains("Goal complete after 1 step(s)"),
+            "no-decomposer path must still work, got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn decomposer_multiturn_clarify_then_ready() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // First call: clarify. Second call: ready.
+        let decomposer_llm =
+            ScriptedLlmCaller::new(&[DECOMPOSE_CLARIFY_JSON, DECOMPOSE_READY_JSON]);
+        let orchestrator = make_orchestrator_with_intent_decomposer(
+            Box::new(decomposer_llm),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        // First message — trigger clarification.
+        inbound_sender
+            .send(make_inbound_message("fix it"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let clarification = receive_response(&mut outbound_receiver).await;
+        assert!(
+            clarification
+                .text
+                .contains("Which file do you want me to fix?"),
+            "first response must be the clarification question, got: {}",
+            clarification.text
+        );
+
+        // Second message — the user answers, history is passed to decompose.
+        inbound_sender
+            .send(make_inbound_message("the build.rs file"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response.text.contains("Goal complete after 1 step(s)"),
+            "after clarification, the resolved intent must reach Main, got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
     }
 }
