@@ -34,10 +34,16 @@ system: RELEVANT FACTS:
    the next LLM call. One fact message per injection point.
 2. **Batch size:** up to N facts per injection (config, default 10). Fewer is
    fine; zero → no fact message inserted at all.
-3. **Each fact appears at most once per stream.** The stream keeps an
-   `injected: HashSet<FactId>` for its lifetime. A fact already shown is never
-   repeated — the chat history holds it. (Open question: re-inject when the
-   fact's statement/confidence changed materially since injection.)
+3. **Each fact appears at most once in the *current context window*, not once
+   per stream lifetime.** The stream keeps an `injected: HashSet<FactId>` that
+   mirrors which fact messages are *still visible* in the transcript. When
+   compaction drops old messages, every fact that lived only in the dropped
+   messages is **evicted from the set** and becomes eligible for re-injection.
+   Otherwise a fact mentioned once at the start would be suppressed forever —
+   no matter how important — purely because the set remembers a message the
+   model can no longer see. Invariant: `injected` ≡ facts currently present in
+   the visible window. (Open question: re-inject when the fact's
+   statement/confidence changed materially since injection.)
 4. **Relevance is dynamic, not goal-static.** Selection matches facts against
    what the model was thinking about *recently* — the last thinking block,
    the last tool calls and their arguments/results, the entities they touched —
@@ -120,8 +126,12 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
   resolved) after it was already shown.
 - Does Main get a feed too? Main never acts, but planning benefits from
   corrective facts (M3 Tribunal blocks actions through exactly this channel).
-- Interaction with context compaction: fact messages are part of history — can
-  they be compacted away, or are they semi-pinned?
+- **Compaction itself is not implemented anywhere yet** (2026-07-18 audit:
+  only mentioned in comments/docs; the current `run_once` rebuilds the prompt
+  each step, there is no accumulated transcript at all, and nothing handles
+  hitting the model context limit). Persistent-chat Impl streams make
+  compaction a real prerequisite, and it must report *which messages were
+  dropped* so the feed can evict their facts from `injected`.
 - Token budget: 10 facts × every tool call grows the transcript; need a cap or
   compaction rule for old fact messages.
 - Whether `touch` (hot-score bump) should count feed injections, initial-prompt
