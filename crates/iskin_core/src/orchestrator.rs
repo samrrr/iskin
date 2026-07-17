@@ -568,7 +568,7 @@ async fn execute_plan_leaves(
     loop {
         // Launch newly ready leaves up to the parallelism cap.
         while active.len() < max_parallel {
-            let ready_id = find_first_ready_leaf(&plan.nodes, &root_children);
+            let ready_id = find_first_ready_leaf(&plan, &root_children);
             let Some(leaf_id) = ready_id else {
                 break;
             };
@@ -581,16 +581,7 @@ async fn execute_plan_leaves(
             let current_goal_number = *next_goal_number;
             *next_goal_number += 1;
 
-            let shared = Arc::new(SharedComponents {
-                fact_store: Arc::clone(&shared.fact_store),
-                llm_caller: Arc::clone(&shared.llm_caller),
-                selector: Arc::clone(&shared.selector),
-                entity_graph: Arc::clone(&shared.entity_graph),
-                tool_executor: Arc::clone(&shared.tool_executor),
-                limits: Arc::clone(&shared.limits),
-                session_entity: shared.session_entity,
-                max_impl_steps: shared.max_impl_steps,
-            });
+            let shared = shared.to_owned_arc();
 
             let (sender, receiver) = tokio::sync::oneshot::channel();
 
@@ -686,21 +677,17 @@ async fn execute_plan_leaves(
 
 /// Find the first ready leaf among the given children.
 ///
-/// A leaf is ready when its status is `Pending`. Plan-level readiness
-/// (predecessors done) is checked separately by the plan model — the
-/// planner currently produces linear chains inside a single group, so
-/// children listed without an edge are independent (M2.9).
-fn find_first_ready_leaf(
-    nodes: &std::collections::HashMap<PlanNodeId, PlanNode>,
-    children: &[PlanNodeId],
-) -> Option<PlanNodeId> {
+/// A leaf is ready when its predecessors are done AND its own status
+/// is `Pending`. Uses [`Plan::is_leaf_ready`] for the dependency check.
+fn find_first_ready_leaf(plan: &Plan, children: &[PlanNodeId]) -> Option<PlanNodeId> {
     children
         .iter()
         .find(|child_id| {
-            matches!(
-                nodes.get(*child_id),
-                Some(PlanNode::Leaf(leaf)) if leaf.status == LeafStatus::Pending
-            )
+            plan.is_leaf_ready(child_id)
+                && matches!(
+                    plan.nodes.get(*child_id),
+                    Some(PlanNode::Leaf(leaf)) if leaf.status == LeafStatus::Pending
+                )
         })
         .cloned()
 }
@@ -749,6 +736,25 @@ struct SharedComponents {
     max_impl_steps: usize,
 }
 
+impl SharedComponents {
+    /// Produce a new `Arc<SharedComponents>` cloned from `&self`.
+    ///
+    /// Clones every inner `Arc` so the result is a fully independent
+    /// handle — the caller can move it into a `spawn_blocking` closure.
+    fn to_owned_arc(&self) -> Arc<SharedComponents> {
+        Arc::new(SharedComponents {
+            fact_store: Arc::clone(&self.fact_store),
+            llm_caller: Arc::clone(&self.llm_caller),
+            selector: Arc::clone(&self.selector),
+            entity_graph: Arc::clone(&self.entity_graph),
+            tool_executor: Arc::clone(&self.tool_executor),
+            limits: Arc::clone(&self.limits),
+            session_entity: self.session_entity,
+            max_impl_steps: self.max_impl_steps,
+        })
+    }
+}
+
 /// Build an `AgentCore` instance from the shared components (M2.9).
 ///
 /// Each Impl worker calls this to construct its own pipeline with adapter
@@ -791,18 +797,10 @@ async fn pursue_dummy_intent(
         pinned: None,
     };
 
-    let shared = Arc::new(SharedComponents {
-        fact_store: Arc::clone(&shared.fact_store),
-        llm_caller: Arc::clone(&shared.llm_caller),
-        selector: Arc::clone(&shared.selector),
-        entity_graph: Arc::clone(&shared.entity_graph),
-        tool_executor: Arc::clone(&shared.tool_executor),
-        limits: Arc::clone(&shared.limits),
-        session_entity: shared.session_entity,
-        max_impl_steps: shared.max_impl_steps,
+    let handle = tokio::task::spawn_blocking({
+        let shared_owned = shared.to_owned_arc();
+        move || execute_shared_impl_job(&shared_owned, job)
     });
-
-    let handle = tokio::task::spawn_blocking(move || execute_shared_impl_job(&shared, job));
     handle.await.ok()
 }
 
@@ -1991,5 +1989,320 @@ mod tests {
             .expect("orchestrator must shut down after the inbound channel closes")
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
+    }
+
+    // ── M2.9 parallel-execution tests ────────────────────────────────────
+
+    /// Build a [`Plan`] with one root group containing the given children
+    /// (all leaves, all `Pending`) and the given edges. Plan depth = 2.
+    fn make_test_plan(
+        goal: &str,
+        children: &[&str],
+        edges: &[(&str, &str)],
+    ) -> iskin_types::plan::Plan {
+        use iskin_types::plan::{PlanEdge, PlanGroup, PlanId, PlanLeaf, PlanNode, PlanNodeId};
+
+        let leaf_nodes: Vec<PlanNode> = children
+            .iter()
+            .map(|name| {
+                PlanNode::Leaf(PlanLeaf {
+                    id: PlanNodeId(name.to_string()),
+                    goal: format!("goal of {name}"),
+                    entities: vec![TEST_SESSION_ENTITY],
+                    status: LeafStatus::Pending,
+                    result: None,
+                })
+            })
+            .collect();
+
+        let group = PlanNode::Group(PlanGroup {
+            id: PlanNodeId("root".to_string()),
+            title: "root".to_string(),
+            children: children
+                .iter()
+                .map(|name| PlanNodeId(name.to_string()))
+                .collect(),
+            edges: edges
+                .iter()
+                .map(|(from, to)| PlanEdge {
+                    from: PlanNodeId(from.to_string()),
+                    to: PlanNodeId(to.to_string()),
+                })
+                .collect(),
+        });
+
+        let mut nodes = std::collections::HashMap::new();
+        nodes.insert(PlanNodeId("root".to_string()), group);
+        for node in leaf_nodes {
+            nodes.insert(node.id().clone(), node);
+        }
+
+        Plan {
+            id: PlanId("test_plan".to_string()),
+            goal: goal.to_string(),
+            root: PlanNodeId("root".to_string()),
+            nodes,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// Shared components for tests that bypass the orchestrator.
+    fn make_test_shared(max_parallel: usize) -> SharedComponents {
+        let limits = Arc::new(Limits {
+            max_parallel_impls: max_parallel,
+            ..Limits::test_default()
+        });
+        SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
+            limits,
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: TEST_MAX_IMPL_STEPS,
+        }
+    }
+
+    // ── find_first_ready_leaf ────────────────────────────────────────────
+
+    #[test]
+    fn first_ready_all_independent_all_pending() {
+        let plan = make_test_plan("g", &["a", "b", "c"], &[]);
+        let children = vec![
+            PlanNodeId("a".into()),
+            PlanNodeId("b".into()),
+            PlanNodeId("c".into()),
+        ];
+        let ready = find_first_ready_leaf(&plan, &children);
+        assert_eq!(ready, Some(PlanNodeId("a".into())));
+    }
+
+    #[test]
+    fn first_ready_chain_only_first() {
+        // A → B → C: only A is ready.
+        let plan = make_test_plan("g", &["a", "b", "c"], &[("a", "b"), ("b", "c")]);
+        let children = vec![
+            PlanNodeId("a".into()),
+            PlanNodeId("b".into()),
+            PlanNodeId("c".into()),
+        ];
+        let ready = find_first_ready_leaf(&plan, &children);
+        assert_eq!(ready, Some(PlanNodeId("a".into())));
+    }
+
+    #[test]
+    fn first_ready_chain_second_after_first_done() {
+        // A(done) → B(pending) → C(pending): B is ready.
+        let mut plan = make_test_plan("g", &["a", "b", "c"], &[("a", "b"), ("b", "c")]);
+        if let Some(PlanNode::Leaf(leaf)) = plan.nodes.get_mut(&PlanNodeId("a".into())) {
+            leaf.status = LeafStatus::Done;
+        }
+        let children = vec![
+            PlanNodeId("a".into()),
+            PlanNodeId("b".into()),
+            PlanNodeId("c".into()),
+        ];
+        let ready = find_first_ready_leaf(&plan, &children);
+        // A is done (skipped), so B is first Pending and is_leaf_ready.
+        assert_eq!(ready, Some(PlanNodeId("b".into())));
+    }
+
+    #[test]
+    fn first_ready_mixed_a_and_b_then_c() {
+        // A independent, B independent, C depends on both.
+        let plan = make_test_plan("g", &["a", "b", "c"], &[("a", "c"), ("b", "c")]);
+        let children = vec![
+            PlanNodeId("a".into()),
+            PlanNodeId("b".into()),
+            PlanNodeId("c".into()),
+        ];
+        // A (first in children list) is ready.
+        let ready = find_first_ready_leaf(&plan, &children);
+        assert_eq!(ready, Some(PlanNodeId("a".into())));
+    }
+
+    #[test]
+    fn first_ready_mixed_c_blocked_until_a_and_b_done() {
+        let mut plan = make_test_plan("g", &["a", "b", "c"], &[("a", "c"), ("b", "c")]);
+        // A done, B done, C pending → C should be ready.
+        if let Some(PlanNode::Leaf(leaf)) = plan.nodes.get_mut(&PlanNodeId("a".into())) {
+            leaf.status = LeafStatus::Done;
+        }
+        if let Some(PlanNode::Leaf(leaf)) = plan.nodes.get_mut(&PlanNodeId("b".into())) {
+            leaf.status = LeafStatus::Done;
+        }
+        let children = vec![
+            PlanNodeId("a".into()),
+            PlanNodeId("b".into()),
+            PlanNodeId("c".into()),
+        ];
+        let ready = find_first_ready_leaf(&plan, &children);
+        assert_eq!(ready, Some(PlanNodeId("c".into())));
+    }
+
+    // ── execute_plan_leaves ──────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn independent_leaves_all_complete() {
+        let plan = make_test_plan("indep", &["a", "b", "c"], &[]);
+        let shared = make_test_shared(4);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("complete after 3 step(s)"),
+                "got: {description}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chain_leaves_run_sequentially() {
+        // A → B → C: only A runs first, then B, then C.
+        let plan = make_test_plan("chain", &["a", "b", "c"], &[("a", "b"), ("b", "c")]);
+        let shared = make_test_shared(4);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "chain must succeed, got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("complete after 3 step(s)"),
+                "got: {description}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_dependency_a_and_b_then_c() {
+        // A, B independent; C depends on both.
+        let plan = make_test_plan("mixed", &["a", "b", "c"], &[("a", "c"), ("b", "c")]);
+        let shared = make_test_shared(4);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "mixed plan must succeed, got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("complete after 3 step(s)"),
+                "got: {description}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn max_parallel_one_forces_sequential() {
+        // Independent leaves, but cap is 1 → runs one at a time.
+        let plan = make_test_plan("indep", &["a", "b", "c"], &[]);
+        let shared = make_test_shared(1);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "sequential fallback must succeed, got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("complete after 3 step(s)"),
+                "got: {description}"
+            );
+        }
+    }
+
+    /// LLM caller that always returns a WriteFile action (never NoOp),
+    /// causing every leaf to exhaust its step cap and fail.
+    struct NeverCompleteLlmCaller;
+
+    impl LlmCaller for NeverCompleteLlmCaller {
+        fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            Ok(LlmResponse {
+                text: VALID_WRITE_FILE_JSON.to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn all_leaves_failed_collects_all_failures() {
+        let plan = make_test_plan("fail", &["a", "b", "c"], &[]);
+        let limits = Arc::new(Limits {
+            max_parallel_impls: 4,
+            ..Limits::test_default()
+        });
+        let shared = SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(NeverCompleteLlmCaller),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
+            limits,
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 2,
+        };
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let failure = result.expect("must return a result");
+        assert!(
+            matches!(failure, StepResult::Failure { .. }),
+            "all leaves failing must produce Failure, got: {failure:?}"
+        );
+        if let StepResult::Failure {
+            description,
+            reason,
+            ..
+        } = failure
+        {
+            assert!(
+                description.contains("Plan step 'a' failed"),
+                "got: {description}"
+            );
+            assert!(
+                reason.contains("one or more plan steps failed"),
+                "reason: {reason}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_plan_no_impls_spawned() {
+        let plan = make_test_plan("empty", &[], &[]);
+        let shared = make_test_shared(4);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "empty plan must succeed, got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("complete after 0 step(s)"),
+                "got: {description}"
+            );
+        }
     }
 }
