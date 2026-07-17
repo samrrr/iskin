@@ -3,9 +3,10 @@
 //! Two modes:
 //! - `--demo` — M1 hardcoded end-to-end pipeline run (hello-world project).
 //! - default  — WebSocket API server (single `ws://…/ws` endpoint, JSON
-//!   envelope protocol; see `docs/design/interface.md`). M2.2 ships with a
-//!   placeholder echo responder; M2.3 replaces it with the `iskin_core`
-//!   stream orchestrator.
+//!   envelope protocol; see `docs/design/interface.md`). M2.3b wires
+//!   the server to the Conversation stream (`api::spawn_conversation_stream`),
+//!   a simple acknowledging loop — LLM intent decomposition and forwarding
+//!   to the Main stream arrive in M2.6.
 
 mod api;
 
@@ -119,7 +120,7 @@ async fn main() {
         }
     } else {
         let bind_address = format!("127.0.0.1:{}", cli.port);
-        let state = api::spawn_echo_placeholder();
+        let state = api::spawn_conversation_stream();
         let router = api::build_router(state);
 
         println!("iskin WebSocket API listening on ws://{bind_address}/ws");

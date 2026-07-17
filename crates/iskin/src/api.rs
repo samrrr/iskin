@@ -7,11 +7,16 @@
 //! "error", ... }`. The `status` envelope from the spec is not emitted in
 //! M2.2 — nothing produces streaming status yet (P3).
 //!
-//! Boundary with the orchestrator (unchanged from M2.2's first draft):
+//! Boundary with the core (unchanged from M2.2's first draft):
 //! ```text
-//! WS layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ orchestrator
-//! WS layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── orchestrator
+//! WS layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ Conversation stream
+//! WS layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── Conversation stream
 //! ```
+//!
+//! M2.3b wires the server to [`spawn_conversation_stream`]: a Conversation
+//! stream task consumes inbound user messages and answers each one over the
+//! outbound channel. The stream is a plain acknowledging loop for now — LLM
+//! intent decomposition and forwarding to the Main stream arrive in M2.6.
 //!
 //! Fan-out: every stored message (user sends and agent responses) is pushed
 //! to all connected clients through a `tokio::sync::broadcast` channel, so
@@ -40,6 +45,9 @@ const BROADCAST_BUFFER: usize = 256;
 
 /// How many messages a history request returns when `limit` is omitted.
 const DEFAULT_HISTORY_LIMIT: usize = 20;
+
+/// Prefix of outbound response ids, per `docs/design/api-contract.md`.
+const RESPONSE_ID_PREFIX: &str = "resp_";
 
 // ── Protocol types ──────────────────────────────────────────────────────
 
@@ -151,15 +159,17 @@ async fn pump_outbound(
     );
 }
 
-/// M2.2 placeholder responder: echoes every inbound message back as an
-/// outbound response. Will be replaced by `iskin_core` orchestrator in M2.3.
+/// Test-only responder retained from M2.2: echoes every inbound message
+/// back as an outbound response. The WS handler tests use it to exercise
+/// the transport without depending on Conversation-stream response text.
+#[cfg(test)]
 async fn run_echo_responder(
     mut inbound_rx: mpsc::Receiver<InboundUserMessage>,
     outbound_tx: mpsc::Sender<OutboundAgentMessage>,
 ) {
     while let Some(inbound) = inbound_rx.recv().await {
         let response = OutboundAgentMessage {
-            id: format!("resp_{}", Uuid::new_v4()),
+            id: format!("{RESPONSE_ID_PREFIX}{}", Uuid::new_v4()),
             text: format!("echo: {}", inbound.text),
             timestamp: Utc::now(),
         };
@@ -172,21 +182,57 @@ async fn run_echo_responder(
         }
     }
     eprintln!(
-        "echo responder: inbound_rx closed unexpectedly; \
+        "echo responder: inbound_rx closed; \
          no further user messages will be processed"
     );
 }
 
-/// Create channel pairs, spawn the echo responder + outbound pump tasks,
-/// and return the `AppState` for `build_router`. The spawned tasks run for
-/// the lifetime of the server.
-pub fn spawn_echo_placeholder() -> AppState {
+/// Conversation stream (M2.3b): consumes [`InboundUserMessage`]s and answers
+/// each one with exactly one [`OutboundAgentMessage`] (`resp_<uuid>`, per
+/// `docs/design/api-contract.md`). The response is a plain acknowledgement —
+/// LLM intent decomposition and forwarding to the Main stream arrive
+/// in M2.6.
+/// Loops until either channel closes, logging the cause on exit (TR2).
+async fn run_conversation_stream(
+    mut inbound_rx: mpsc::Receiver<InboundUserMessage>,
+    outbound_tx: mpsc::Sender<OutboundAgentMessage>,
+) {
+    while let Some(inbound) = inbound_rx.recv().await {
+        let response = OutboundAgentMessage {
+            id: format!("{RESPONSE_ID_PREFIX}{}", Uuid::new_v4()),
+            text: format!("Received: {}", inbound.text),
+            timestamp: Utc::now(),
+        };
+        if outbound_tx.send(response).await.is_err() {
+            eprintln!(
+                "conversation stream: outbound channel closed while responding to \
+                 message '{}'; shutting down (no consumers left)",
+                inbound.id
+            );
+            return;
+        }
+    }
+    eprintln!("conversation stream: inbound channel closed; shutting down");
+}
+
+/// Wire the channel pairs shared by every responder, spawn the responder +
+/// outbound pump tasks, and return the `AppState` for `build_router`. The
+/// spawned tasks run for the lifetime of the server.
+fn spawn_state_with_responder<ResponderFuture>(
+    responder: impl FnOnce(
+        mpsc::Receiver<InboundUserMessage>,
+        mpsc::Sender<OutboundAgentMessage>,
+    ) -> ResponderFuture,
+) -> AppState
+where
+    ResponderFuture: std::future::Future<Output = ()> + Send + 'static,
+{
     let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
     let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
     let (broadcast_tx, _initial_rx) = broadcast::channel::<ChatMessage>(BROADCAST_BUFFER);
     let store = Arc::new(Mutex::new(Vec::new()));
 
-    tokio::spawn(run_echo_responder(inbound_rx, outbound_tx));
+    tokio::spawn(responder(inbound_rx, outbound_tx));
     tokio::spawn(pump_outbound(
         outbound_rx,
         Arc::clone(&store),
@@ -198,6 +244,20 @@ pub fn spawn_echo_placeholder() -> AppState {
         store,
         broadcast_tx,
     }
+}
+
+/// Spawn the Conversation stream + outbound pump tasks and return the
+/// `AppState` for `build_router`. This is the production wiring used by the
+/// server mode of the binary (M2.3b).
+pub fn spawn_conversation_stream() -> AppState {
+    spawn_state_with_responder(run_conversation_stream)
+}
+
+/// Test-only counterpart of [`spawn_conversation_stream`] wired to the echo
+/// responder, kept for WS handler tests.
+#[cfg(test)]
+pub fn spawn_echo_placeholder() -> AppState {
+    spawn_state_with_responder(run_echo_responder)
 }
 
 // ── Router / WS handler ─────────────────────────────────────────────────
@@ -386,10 +446,9 @@ mod tests {
 
     const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// Start a full server (echo placeholder + WS router) on an ephemeral
-    /// port and return its `ws://` URL.
-    async fn start_test_server() -> String {
-        let state = spawn_echo_placeholder();
+    /// Start a full server (given state + WS router) on an ephemeral port
+    /// and return its `ws://` URL.
+    async fn start_test_server(state: AppState) -> String {
         let router = build_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -489,7 +548,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_roundtrips_user_and_echo_messages() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         send_text(&mut client, r#"{"type":"send","text":"hello ws"}"#).await;
@@ -508,7 +567,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_returns_last_messages_in_order() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         for text in ["first", "second"] {
@@ -539,7 +598,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_without_limit_defaults_to_recent_messages() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         send_text(&mut client, r#"{"type":"send","text":"only one"}"#).await;
@@ -558,7 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_send_text_returns_error_and_keeps_connection() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         send_text(&mut client, r#"{"type":"send","text":"   \t "}"#).await;
@@ -579,7 +638,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_json_returns_error_envelope() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         send_text(&mut client, "not json").await;
@@ -592,7 +651,7 @@ mod tests {
 
     #[tokio::test]
     async fn binary_frame_returns_error_envelope() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut client = connect_client(&url).await;
 
         client
@@ -608,7 +667,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_reaches_all_connected_clients() {
-        let url = start_test_server().await;
+        let url = start_test_server(spawn_echo_placeholder()).await;
         let mut sender_client = connect_client(&url).await;
         let mut observer_client = connect_client(&url).await;
 
@@ -641,5 +700,62 @@ mod tests {
         assert_eq!(user_message.text, "to everyone");
         let echo_message = recv_message(&mut sender_client).await;
         assert_eq!(echo_message.text, "echo: to everyone");
+    }
+
+    // ── Conversation stream tests (type 2 — M2.3b wiring, no LLM) ─────
+
+    #[tokio::test]
+    async fn conversation_stream_roundtrips_through_channels() {
+        let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
+        let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
+        tokio::spawn(run_conversation_stream(inbound_rx, outbound_tx));
+
+        let inbound = InboundUserMessage {
+            id: format!("msg_{}", Uuid::new_v4()),
+            text: "ping".to_string(),
+            timestamp: Utc::now(),
+        };
+        inbound_tx
+            .send(inbound)
+            .await
+            .expect("conversation stream must accept inbound messages");
+
+        let response = tokio::time::timeout(RECV_TIMEOUT, outbound_rx.recv())
+            .await
+            .expect("timed out waiting for a conversation stream response")
+            .expect("outbound channel closed before a response arrived");
+        assert!(
+            response.id.starts_with(RESPONSE_ID_PREFIX),
+            "response id must follow the resp_<uuid> contract, got: {}",
+            response.id
+        );
+        assert_eq!(response.text, "Received: ping");
+
+        // Closing the inbound channel must shut the stream down, which in
+        // turn closes the outbound channel — no trailing messages.
+        drop(inbound_tx);
+        let trailing = tokio::time::timeout(RECV_TIMEOUT, outbound_rx.recv())
+            .await
+            .expect("outbound channel must close after the inbound sender is dropped");
+        assert!(
+            trailing.is_none(),
+            "no extra outbound messages expected, got: {trailing:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn conversation_stream_serves_ws_roundtrip() {
+        let url = start_test_server(spawn_conversation_stream()).await;
+        let mut client = connect_client(&url).await;
+
+        send_text(&mut client, r#"{"type":"send","text":"hello core"}"#).await;
+
+        let user_message = recv_message(&mut client).await;
+        assert_eq!(user_message.role, MessageRole::User);
+        assert_eq!(user_message.text, "hello core");
+
+        let response_message = recv_message(&mut client).await;
+        assert_eq!(response_message.role, MessageRole::Iskin);
+        assert_eq!(response_message.text, "Received: hello core");
     }
 }
