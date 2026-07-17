@@ -453,6 +453,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resolve_safe_new_file_in_existing_subdir() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        fs::create_dir(temp_dir.path().join("subdir")).expect("mkdir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // The parent directory exists but the file does not — this is the
+        // exact WriteFile("Cargo.toml") demo-bug shape one level down.
+        let resolved = env
+            .resolve_safe("subdir/newfile.txt")
+            .expect("resolve_safe should succeed for a new file in an existing subdir");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert_eq!(resolved, canonical_root.join("subdir/newfile.txt"));
+    }
+
+    #[test]
+    fn resolve_safe_escape_through_nonexistent_dir_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // `ghost/` does not exist, so canonicalize() cannot resolve the `..`
+        // components — the parent-dir check on the remainder must catch it.
+        let result = env.resolve_safe("ghost/../../escape.txt");
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape") || error_message.contains("outside"),
+            "expected path escape error, got: {}",
+            error_message,
+        );
+    }
+
+    #[test]
+    fn resolve_safe_absolute_path_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // Path::join replaces the base entirely when given an absolute path,
+        // so "/etc/passwd" bypasses the root join — the prefix guard must
+        // reject it.
+        let result = env.resolve_safe("/etc/passwd");
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape") || error_message.contains("outside"),
+            "expected path escape error, got: {}",
+            error_message,
+        );
+    }
+
+    #[test]
+    fn resolve_safe_absolute_nonexistent_path_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // Absolute AND non-existent: exercises the walk-up branch with an
+        // ancestor ("/") that lies outside the workspace root.
+        let result = env.resolve_safe("/no_such_dir_iskin_env_test/file.txt");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn resolve_safe_empty_path_resolves_to_root() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
+        let env = Env::new(temp_dir.path().to_path_buf());
+        // join("") keeps the root itself — must resolve to the workspace
+        // root, never escape and never error.
+        let resolved = env
+            .resolve_safe("")
+            .expect("resolve_safe should succeed for the empty path");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert_eq!(resolved, canonical_root);
+    }
+
     // ── file_exists ─────────────────────────────────────────────────────
 
     #[test]
