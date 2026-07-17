@@ -20,7 +20,10 @@ pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
 pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
-pub use stream::{PinnedContext, Plan, PlanStep, StepResult, StreamId, StreamKind, StreamMessage};
+pub use stream::{
+    InboundUserMessage, OutboundAgentMessage, PinnedContext, Plan, PlanStep, StepResult, StreamId,
+    StreamKind, StreamMessage,
+};
 pub use traits::{IskinError, Stream};
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer

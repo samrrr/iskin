@@ -1,18 +1,17 @@
 //! iskin — binary entry point.
 //!
-//! Milestone 1 demo: a hardcoded end-to-end pipeline run. No CLI, no config
-//! file, no chat. Wires every crate together and pursues one fixed goal:
-//! create a Rust hello-world project in a scratch workspace.
-//!
-//! Pipeline per step: ingress facts → store → push-select context → LLM
-//! transition → execute action → feed the result back as a fact.
-//!
-//! Requires a `config.user` file in the project root with an API
-//! key (see `config.user.example`).
+//! Two modes:
+//! - `--demo` — M1 hardcoded end-to-end pipeline run (hello-world project).
+//! - default  — HTTP API server (`POST /api/send`, `GET /api/poll`,
+//!   `GET /api/history`). M2.2 ships with a placeholder echo responder;
+//!   M2.3 replaces it with the `iskin_core` stream orchestrator.
+
+mod api;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clap::Parser;
 use serde::Deserialize;
 
 use iskin_core::AgentCore;
@@ -43,6 +42,34 @@ const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current d
      one WriteFile action per file). Then run `cargo build` with RunCommand \
      to verify it compiles. Once the build has succeeded, respond with NoOp.";
 
+// ── CLI ──────────────────────────────────────────────────────────────────
+
+#[derive(Parser)]
+#[command(
+    name = "iskin",
+    version = "0.1.0",
+    about = "Cognitive architecture agent"
+)]
+struct Cli {
+    /// Workspace directory for file operations (server mode or demo root).
+    #[arg(long, default_value = ".")]
+    workspace: String,
+
+    /// Path to config.user JSON file (demo requires an API key).
+    #[arg(long)]
+    config: Option<String>,
+
+    /// HTTP server port (default 8080). Only used in server mode.
+    #[arg(long, default_value = "8080")]
+    port: u16,
+
+    /// Run the M1 hardcoded demo pipeline (hello-world project).
+    #[arg(long)]
+    demo: bool,
+}
+
+// ── Demo types (unchanged from M1) ───────────────────────────────────────
+
 /// Entity graph with no edges. The demo binds every fact to a single session
 /// entity and records no relations, so graph expansion has nothing to add.
 struct EmptyEntityGraph;
@@ -65,52 +92,70 @@ struct UserConfig {
     /// API key for the LLM provider.
     api_key: String,
     /// Whether RunCommand (shell) actions are allowed. Defaults to
-    /// `false` when the field is missing, matching the safe default of
-    /// `ToolExecutorImpl`.
+    /// `false` when the field is missing.
     #[serde(default)]
     allow_shell_commands: bool,
 }
 
-fn main() {
-    let user_config = match load_user_config() {
-        Ok(config) => config,
-        Err(message) => {
-            eprintln!("iskin demo: {message}");
-            std::process::exit(2);
-        }
-    };
+// ── main ─────────────────────────────────────────────────────────────────
 
-    if let Err(error) = run_demo(&user_config) {
-        eprintln!("iskin demo failed: {error}");
-        std::process::exit(1);
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+
+    if cli.demo {
+        let user_config = match load_user_config(cli.config.as_deref()) {
+            Ok(config) => config,
+            Err(message) => {
+                eprintln!("iskin demo: {message}");
+                std::process::exit(2);
+            }
+        };
+
+        if let Err(error) = run_demo(&user_config, cli.workspace.as_str()) {
+            eprintln!("iskin demo failed: {error}");
+            std::process::exit(1);
+        }
+    } else {
+        let bind_address = format!("127.0.0.1:{}", cli.port);
+        let state = api::spawn_echo_placeholder();
+        let router = api::build_router(state);
+
+        println!("iskin HTTP API listening on http://{bind_address}");
+
+        let listener = match tokio::net::TcpListener::bind(&bind_address).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("iskin: cannot bind {bind_address}: {error}");
+                std::process::exit(1);
+            }
+        };
+
+        if let Err(error) = axum::serve(listener, router).await {
+            eprintln!("iskin: server error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
-/// Load user settings from a `config.user` JSON file.
+// ── Config loading ───────────────────────────────────────────────────────
+
+/// Load user settings from a config.user JSON file.
 ///
-/// Looks in the current directory first, then walks up two levels so the
-/// binary also works when launched from inside `crates/iskin/`. The file is
-/// expected to contain at least `{ "api_key": "sk-..." }` (see
-/// `config.user.example`).
-fn load_user_config() -> Result<UserConfig, String> {
+/// If `path` is provided via `--config`, loads that exact file. Otherwise
+/// looks in the current directory, then walks up two levels.
+fn load_user_config(path: Option<&str>) -> Result<UserConfig, String> {
     const CANDIDATES: [&str; 3] = ["config.user", "../config.user", "../../config.user"];
 
+    if let Some(path) = path {
+        return parse_config_file(path);
+    }
+
     for path in CANDIDATES {
-        let content = match std::fs::read_to_string(path) {
-            Ok(content) => content,
+        match parse_config_file(path) {
+            Ok(config) => return Ok(config),
             Err(_) => continue,
-        };
-        let config: UserConfig = serde_json::from_str(&content)
-            .map_err(|error| format!("{path}: invalid config: {error}"))?;
-        let key = config.api_key.trim();
-        if key.is_empty() || key.contains("your-") {
-            return Err(format!(
-                "{path}: api_key is empty or a placeholder. \
-                 Edit config.user with your real API key."
-            ));
         }
-        let api_key = key.to_string();
-        return Ok(UserConfig { api_key, ..config });
     }
 
     Err(
@@ -120,15 +165,37 @@ fn load_user_config() -> Result<UserConfig, String> {
     )
 }
 
+/// Parse a config.user JSON file at `path`.
+fn parse_config_file(path: &str) -> Result<UserConfig, String> {
+    let content = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let config: UserConfig = serde_json::from_str(&content)
+        .map_err(|error| format!("{path}: invalid config: {error}"))?;
+    let key = config.api_key.trim();
+    if key.is_empty() || key.contains("your-") {
+        return Err(format!(
+            "{path}: api_key is empty or a placeholder. \
+             Edit config.user with your real API key."
+        ));
+    }
+    Ok(UserConfig {
+        api_key: key.to_string(),
+        ..config
+    })
+}
+
+// ── Demo pipeline ────────────────────────────────────────────────────────
+
 /// Wire all crates together and loop the pipeline until the LLM reports the
 /// goal complete (NoOp) or `MAX_STEPS` is exhausted.
-fn run_demo(user_config: &UserConfig) -> Result<(), IskinError> {
+fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), IskinError> {
     let api_key = &user_config.api_key;
-    // Scratch workspace for the demo run inside the OS temp directory —
-    // works on Linux (`/tmp/iskin_demo`) and Windows
-    // (`C:\Users\...\AppData\Local\Temp\iskin_demo`). Demo only (see D5
-    // for where real configuration will come from).
-    let workspace = std::env::temp_dir().join("iskin_demo");
+
+    let workspace = if workspace_override == "." {
+        std::env::temp_dir().join("iskin_demo")
+    } else {
+        std::path::PathBuf::from(workspace_override)
+    };
+
     std::fs::create_dir_all(&workspace).map_err(|error| {
         IskinError::Env(format!(
             "cannot create workspace '{}': {error}",

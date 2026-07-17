@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
 iskin_core.workspace = true
 iskin_env.workspace = true
 iskin_ingress.workspace = true
@@ -14,3 +17,7 @@ iskin_tools.workspace = true
 iskin_types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+uuid.workspace = true
