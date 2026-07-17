@@ -1,5 +1,7 @@
 //! Actions, their results, and typed state transitions (L4).
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::env::FileEntry;
@@ -23,11 +25,14 @@ pub enum ActionResult {
     WriteFile(usize),
     /// Directory listing entries.
     ListDirectory(Vec<FileEntry>),
-    /// stdout, stderr, and exit code from a command.
+    /// stdout, stderr, exit code, and optional output file path from a command.
+    /// When stdout exceeds 10 sentences, it is truncated here and the full
+    /// output is saved to `output_file`.
     CommandRun {
         stdout: String,
         stderr: String,
         exit_code: i32,
+        output_file: Option<PathBuf>,
     },
     /// The action completed with no side effects.
     NoOp,

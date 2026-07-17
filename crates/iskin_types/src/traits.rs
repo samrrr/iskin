@@ -1,5 +1,7 @@
 //! Traits — the seams between crates. `iskin_core` wires implementations together.
 
+use std::path::PathBuf;
+
 use crate::action::{Action, ActionResult};
 use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact, FactId};
@@ -67,6 +69,14 @@ pub trait Environment {
 
     /// Get metadata for a file or directory within the workspace.
     fn file_metadata(&self, path: &str) -> Result<FileMetadata, IskinError>;
+
+    /// Resolve a relative path against the workspace root, verifying it stays
+    /// within bounds. Returns the canonical absolute path, or an error if the
+    /// path escapes the workspace.
+    fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError>;
+
+    /// The workspace root directory.
+    fn workspace_root(&self) -> &PathBuf;
 }
 
 /// Action executor. Implemented by `iskin_tools`. All mutations go through here.

@@ -38,18 +38,17 @@ impl Env {
             resolved_root,
         }
     }
+}
 
-    // ── path resolution ──────────────────────────────────────────────────
+impl Environment for Env {
+    fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
+        // TODO: produce structured facts about the workspace — file tree,
+        // installed programs, system info. For M1 the snapshot is empty;
+        // callers use the granular methods (read_file, list_directory, etc.)
+        // directly.
+        Ok(Vec::new())
+    }
 
-    /// Resolve a relative path against the workspace root and validate that it
-    /// stays within the root.
-    ///
-    /// Existing paths are canonicalized directly (resolves symlinks and
-    /// `..`). Non-existent paths — e.g. files about to be created — are
-    /// resolved by canonicalizing their deepest **existing** ancestor and
-    /// re-appending the non-existent remainder. `canonicalize()` fails on
-    /// paths that do not exist, so calling it on the full candidate would
-    /// wrongly reject every new file as an escape.
     fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
         let candidate = self.workspace_root.join(relative_path);
 
@@ -112,15 +111,9 @@ impl Env {
 
         Ok(canonical_candidate)
     }
-}
 
-impl Environment for Env {
-    fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
-        // TODO: produce structured facts about the workspace — file tree,
-        // installed programs, system info. For M1 the snapshot is empty;
-        // callers use the granular methods (read_file, list_directory, etc.)
-        // directly.
-        Ok(Vec::new())
+    fn workspace_root(&self) -> &PathBuf {
+        &self.workspace_root
     }
 
     fn read_file(&self, path: &str, max_bytes: usize) -> Result<String, IskinError> {

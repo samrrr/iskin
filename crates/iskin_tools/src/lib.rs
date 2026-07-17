@@ -8,7 +8,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iskin_types::action::Action;
 use iskin_types::traits::{Environment, IskinError, ToolExecutor};
@@ -19,7 +19,44 @@ const READ_FILE_MAX_BYTES: usize = 1_000_000;
 
 /// Maximum wall-clock time for a RunCommand.
 const COMMAND_TIMEOUT_SECS: u64 = 30;
+/// Maximum number of sentences to store directly in fact text.
+/// Output longer than this is truncated and saved to a file instead.
+const MAX_OUTPUT_SENTENCES: usize = 10;
 
+/// Count sentences by splitting on `.`, `!`, `?`.
+fn count_sentences(text: &str) -> usize {
+    text.split(['.', '!', '?'])
+        .filter(|s| !s.trim().is_empty())
+        .count()
+}
+
+/// Return the first N sentences joined with ". ".
+fn first_n_sentences(text: &str, n: usize) -> String {
+    let sentences: Vec<&str> = text
+        .split(['.', '!', '?'])
+        .filter(|s| !s.trim().is_empty())
+        .take(n)
+        .collect();
+    if sentences.is_empty() {
+        String::new()
+    } else {
+        sentences.join(". ") + "."
+    }
+}
+
+/// Sanitize a command string into a safe filename fragment.
+fn sanitize_filename(cmd: &str) -> String {
+    cmd.chars()
+        .take(50)
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
 /// Executes `Action` variants with sandboxed filesystem access.
 ///
 /// Reads go through the injected `Environment` (observation). Writes
@@ -250,15 +287,50 @@ impl ToolExecutorImpl {
             IskinError::Tool(format!("cannot wait for command '{}': {}", command, error,))
         })?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let raw_stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         // -1 sentinel: status.code() returns None when child killed by signal
         let exit_code = output.status.code().unwrap_or(-1);
+
+        let (stdout, output_file) = if count_sentences(&raw_stdout) > MAX_OUTPUT_SENTENCES {
+            // Write full output to a file under .iskin_outputs/
+            let output_dir = self.env.workspace_root().join(".iskin_outputs");
+            std::fs::create_dir_all(&output_dir).map_err(|error| {
+                IskinError::Tool(format!(
+                    "cannot create output directory '{}': {}",
+                    output_dir.display(),
+                    error,
+                ))
+            })?;
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let safe_name = sanitize_filename(command);
+            let path = output_dir.join(format!("{}_{}.log", timestamp, safe_name));
+            std::fs::write(&path, &raw_stdout).map_err(|error| {
+                IskinError::Tool(format!(
+                    "cannot write command output to '{}': {}",
+                    path.display(),
+                    error,
+                ))
+            })?;
+            let truncated = format!(
+                "Output saved to {}. First {} sentences: {}",
+                path.display(),
+                MAX_OUTPUT_SENTENCES,
+                first_n_sentences(&raw_stdout, MAX_OUTPUT_SENTENCES),
+            );
+            (truncated, Some(path))
+        } else {
+            (raw_stdout, None)
+        };
 
         Ok(ActionResult::CommandRun {
             stdout,
             stderr,
             exit_code,
+            output_file,
         })
     }
 }
@@ -496,6 +568,7 @@ mod tests {
                 stdout,
                 stderr,
                 exit_code,
+                output_file: _,
             } => {
                 assert!(stdout.contains("hello"));
                 assert!(stderr.is_empty());
@@ -525,6 +598,7 @@ mod tests {
                 stdout,
                 stderr,
                 exit_code,
+                output_file: _,
             } => {
                 assert!(stdout.is_empty());
                 assert!(stderr.contains("error"));
@@ -875,4 +949,97 @@ mod tests {
     // adding a new variant without a handler is a compile error.
     // Since Rust match exhaustiveness already provides this guarantee,
     // this test is intentionally omitted (P23: no dead code).
+
+    // ── sentence counting ────────────────────────────────────────────
+
+    #[test]
+    fn count_sentences_correct() {
+        assert_eq!(count_sentences("One. Two. Three."), 3);
+        assert_eq!(count_sentences("Hello world"), 1);
+        assert_eq!(count_sentences(""), 0);
+        assert_eq!(count_sentences("First! Second? Third. Fourth."), 4);
+    }
+
+    // ── large output truncation ──────────────────────────────────────
+
+    #[test]
+    fn large_output_truncated_in_stdout() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        // Generate output with >10 sentences.
+        let mut sentences = Vec::new();
+        for i in 1..=15 {
+            sentences.push(format!("This is sentence number {}.", i));
+        }
+        let command = format!("echo '{}'", sentences.join(" "));
+
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env));
+
+        let result = executor
+            .execute(&Action::RunCommand { command })
+            .expect("run_command should succeed");
+
+        match result {
+            ActionResult::CommandRun {
+                stdout,
+                stderr,
+                exit_code,
+                output_file,
+            } => {
+                assert!(stderr.is_empty());
+                assert_eq!(exit_code, 0);
+
+                // stdout should be truncated — contains the reference note.
+                assert!(stdout.contains("Output saved to"));
+                assert!(stdout.contains("First 10 sentences:"));
+                assert!(!stdout.contains("sentence number 15"));
+
+                // output_file should be set and exist.
+                assert!(output_file.is_some());
+                let file_path = output_file.unwrap();
+                assert!(file_path.exists());
+
+                // Saved file should contain the full output.
+                let saved = fs::read_to_string(&file_path).expect("output file should exist");
+                assert!(saved.contains("sentence number 15"));
+            }
+            other => panic!("expected CommandRun variant, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn small_output_not_truncated() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env));
+
+        let result = executor
+            .execute(&Action::RunCommand {
+                command: "echo 'hello world'".to_string(),
+            })
+            .expect("run_command should succeed");
+
+        match result {
+            ActionResult::CommandRun {
+                stdout,
+                stderr,
+                exit_code,
+                output_file,
+            } => {
+                assert!(stdout.contains("hello world"));
+                assert!(!stdout.contains("Output saved to"));
+                assert!(stderr.is_empty());
+                assert_eq!(exit_code, 0);
+                assert!(output_file.is_none());
+            }
+            other => panic!("expected CommandRun variant, got {:?}", other),
+        }
+    }
 }
+

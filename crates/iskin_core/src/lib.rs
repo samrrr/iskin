@@ -896,6 +896,7 @@ mod tests {
                     stdout: String::new(),
                     stderr: "No such file".to_string(),
                     exit_code: 1,
+                    output_file: None,
                 })
             }
         }

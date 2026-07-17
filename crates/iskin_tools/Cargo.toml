@@ -7,4 +7,5 @@ edition.workspace = true
 iskin_types.workspace = true
 
 [dev-dependencies]
+iskin_env.workspace = true
 tempfile = "3"
