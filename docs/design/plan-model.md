@@ -93,10 +93,24 @@ reports. Catching false "success" is not the plan's job (Tribunal territory, M3)
 
 Any action that mutates outside the workspace boundary requires explicit user confirmation.
 
-**Classification:** actions are tagged as `safe` or `destructive` in `iskin_types::Action`:
-- **Safe:** ReadFile, ListDirectory — no confirmation needed
-- **Case-by-case:** WriteFile — safe inside workspace, destructive if path escapes workspace
-- **Destructive:** RunCommand (with `allow_shell_commands: true`), future: DeleteFile, HttpPost, SendEmail
+**Classification — three tiers:**
+
+| Tier | Examples | Confirmation |
+|---|---|---|
+| **Safe** | ReadFile, ListDirectory, ListProcesses | Never ask |
+| **Destructive-local** | WriteFile (inside workspace), DeleteFile (single file, inside workspace), MoveToTrash (single item) | Plan-level only — Main shows summary |
+| **Destructive-suspicious** | RunCommand, DeleteFile (recursive/glob), WriteFile (outside workspace), HttpPost, SendEmail, MoveToTrash (bulk) | Plan-level + per-Action confirmation |
+
+**Suspicious triggers:**
+- Recursive/bulk operations (glob `*`, `-r`, `--recursive`, `foreach`)
+- Actions outside workspace boundary
+- Shell commands (always suspicious — command may do anything)
+- Network actions (HTTP, email)
+- File ops affecting >10 items at once
+
+**Simple rule:** single file inside workspace → no action-level nag.
+"Remove one folder to trash" — plan summary shows it, but doesn't ask per-action.
+"Delete all `.rs` files recursively" — plan summary + confirm each bulk operation.
 
 **Flow:**
 ```text
