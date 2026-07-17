@@ -70,11 +70,15 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
 
 ## Leaf Termination & Verification (decided 2026-07-17)
 
-An Impl stream working a leaf has exactly **three termination paths**:
+An Impl stream working a leaf has exactly **three exit paths**:
 
-1. **Success** — done, self-report in `LeafResult.summary`.
-2. **Error** — tried and failed (`Failed`).
-3. **No data / unclear** — escalation to Main (see above).
+1. **Success** — done, self-report in `LeafResult.summary`. Terminal.
+2. **Error** — tried and failed (`Failed`). Terminal.
+3. **No data / unclear** — escalation to Main. **NOT terminal**: escalation does not
+   end the Impl stream's session. The stream is **suspended** — context preserved —
+   until new data arrives (from Main / the user), then it resumes where it stopped.
+
+Status flow: `Escalated → (new data) → Running`. Terminal statuses are only `Done` and `Failed`.
 
 `LeafResult.summary` is the LLM's self-report — whatever the LLM wrote, it wrote.
 No machine-checkable done-criterion at the leaf level; the plan layer does not verify
