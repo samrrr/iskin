@@ -1,26 +1,33 @@
-//! HTTP API transport — axum server with send/poll/history endpoints.
+//! WebSocket API transport — a single `/ws` endpoint speaking the JSON
+//! envelope protocol from `docs/design/interface.md`.
 //!
-//! Implements the contract in `docs/design/api-contract.md`. The binary
-//! creates two channel pairs and hands the orchestrator (or echo placeholder)
-//! its ends. The HTTP layer owns the other ends.
+//! One persistent connection handles both directions. The client sends
+//! `{ "type": "send", "text": "..." }` and `{ "type": "history", "limit": N }`
+//! envelopes; the server answers with `{ "type": "message" | "history" |
+//! "error", ... }`. The `status` envelope from the spec is not emitted in
+//! M2.2 — nothing produces streaming status yet (P3).
 //!
-//! Boundary:
+//! Boundary with the orchestrator (unchanged from M2.2's first draft):
 //! ```text
-//! HTTP layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ orchestrator
-//! HTTP layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── orchestrator
+//! WS layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ orchestrator
+//! WS layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── orchestrator
 //! ```
+//!
+//! Fan-out: every stored message (user sends and agent responses) is pushed
+//! to all connected clients through a `tokio::sync::broadcast` channel, so
+//! multiple open chats stay in sync without polling.
 
-use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::response::Response;
+use axum::routing::get;
+use axum::Router;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use tower_http::cors::{Any, CorsLayer};
+use tokio::sync::{broadcast, mpsc, Mutex};
 use uuid::Uuid;
 
 use iskin_types::{InboundUserMessage, OutboundAgentMessage};
@@ -28,122 +35,134 @@ use iskin_types::{InboundUserMessage, OutboundAgentMessage};
 /// Maximum number of pending inbound messages before backpressure kicks in.
 const CHANNEL_BUFFER: usize = 256;
 
-// ── Request / response types ────────────────────────────────────────────
+/// Capacity of the fan-out channel; slow clients past this lag get an error.
+const BROADCAST_BUFFER: usize = 256;
 
-/// Body for `POST /api/send`.
-#[derive(Debug, Deserialize, Serialize)]
-pub struct SendRequest {
+/// How many messages a history request returns when `limit` is omitted.
+const DEFAULT_HISTORY_LIMIT: usize = 20;
+
+// ── Protocol types ──────────────────────────────────────────────────────
+
+/// Author of a chat message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageRole {
+    User,
+    Iskin,
+}
+
+/// A chat message in the in-memory store, exactly as WS clients see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    /// Sequential id, 1-based. Monotonic because M2.2 never removes messages.
+    pub id: u64,
     pub text: String,
+    pub role: MessageRole,
+    /// Unix timestamp in seconds.
+    pub ts: u64,
 }
 
-/// Response for `POST /api/send`.
+/// Client → server envelope: `{ "type": "send" | "history", ... }`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ClientEnvelope {
+    Send {
+        text: String,
+    },
+    History {
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+}
+
+/// Server → client envelope: `{ "type": "message" | "history" | "error", ... }`.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct SendResponse {
-    pub id: String,
-}
-
-/// Response for `GET /api/poll`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PollResponse {
-    pub messages: Vec<OutboundAgentMessage>,
-}
-
-/// A history entry preserved since server start (in-memory only for M2).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HistoryEntry {
-    pub id: String,
-    pub from: String,
-    pub text: String,
-    pub timestamp: String, // RFC 3339
-}
-
-/// Response for `GET /api/history`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct HistoryResponse {
-    pub messages: Vec<HistoryEntry>,
-}
-
-/// Error body returned as JSON for 4xx/5xx responses.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ErrorResponse {
-    pub error: String,
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ServerEnvelope {
+    Message(ChatMessage),
+    History { messages: Vec<ChatMessage> },
+    Error { text: String },
 }
 
 // ── Application state ───────────────────────────────────────────────────
 
-/// Internal mutable state shared across HTTP handlers.
-#[derive(Debug)]
-struct AppStateInner {
-    /// Undelivered outbound messages — drained by `GET /api/poll`.
-    outbound_queue: VecDeque<OutboundAgentMessage>,
-    /// Full ordered log of both directions since server start.
-    history: Vec<HistoryEntry>,
-}
-
-impl AppStateInner {
-    fn new() -> Self {
-        Self {
-            outbound_queue: VecDeque::new(),
-            history: Vec::new(),
-        }
-    }
-}
-
-/// Shared state extracted by axum handlers.
+/// Shared state extracted by the WS handler.
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Sends user messages to the orchestrator (or echo placeholder).
     inbound: mpsc::Sender<InboundUserMessage>,
-    /// Shared mutable state (outbound queue + history).
-    inner: Arc<tokio::sync::Mutex<AppStateInner>>,
+    /// Ordered log of all messages since server start (in-memory for M2.2).
+    /// `tokio::sync::Mutex` because the lock is held across `.await` points.
+    store: Arc<Mutex<Vec<ChatMessage>>>,
+    /// Fan-out of new messages to every connected WS client.
+    broadcast_tx: broadcast::Sender<ChatMessage>,
 }
 
-// ── Channel helpers ─────────────────────────────────────────────────────
+/// Append a message to the store, assigning the next sequential id.
+async fn append_message(
+    store: &Mutex<Vec<ChatMessage>>,
+    text: String,
+    role: MessageRole,
+) -> ChatMessage {
+    let mut messages = store.lock().await;
+    let message = ChatMessage {
+        id: messages.len() as u64 + 1,
+        text,
+        role,
+        ts: current_unix_seconds(),
+    };
+    messages.push(message.clone());
+    message
+}
 
-/// Background task: continuously drains `outbound_rx` into the shared
-/// outbound queue so `GET /api/poll` can serve pending messages.
-async fn drain_outbound(
+/// Snapshot of the last `limit` messages, oldest first.
+async fn history_snapshot(store: &Mutex<Vec<ChatMessage>>, limit: usize) -> Vec<ChatMessage> {
+    let messages = store.lock().await;
+    let start = messages.len().saturating_sub(limit);
+    messages[start..].to_vec()
+}
+
+/// Current wall-clock time as Unix seconds for the protocol `ts` field.
+fn current_unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is set before the Unix epoch")
+        .as_secs()
+}
+
+// ── Background tasks ────────────────────────────────────────────────────
+
+/// Background task: receive orchestrator responses, record them in the
+/// store, and fan them out to all connected WS clients.
+async fn pump_outbound(
     mut outbound_rx: mpsc::Receiver<OutboundAgentMessage>,
-    inner: Arc<tokio::sync::Mutex<AppStateInner>>,
+    store: Arc<Mutex<Vec<ChatMessage>>>,
+    broadcast_tx: broadcast::Sender<ChatMessage>,
 ) {
-    while let Some(msg) = outbound_rx.recv().await {
-        inner.lock().await.outbound_queue.push_back(msg);
+    while let Some(outbound) = outbound_rx.recv().await {
+        let message = append_message(&store, outbound.text, MessageRole::Iskin).await;
+        // Err means no client is currently connected. Not a failure: the
+        // message is already in the store for later history requests.
+        let _ = broadcast_tx.send(message);
     }
     eprintln!(
-        "outbound drain task: outbound_rx closed unexpectedly; \
+        "outbound pump task: outbound_rx closed unexpectedly; \
          no further agent messages will be delivered"
     );
 }
 
 /// M2.2 placeholder responder: echoes every inbound message back as an
 /// outbound response. Will be replaced by `iskin_core` orchestrator in M2.3.
-///
-/// This task consumes the inbound receiver and produces on the outbound
-/// sender, matching the channel contract boundary.
 async fn run_echo_responder(
     mut inbound_rx: mpsc::Receiver<InboundUserMessage>,
     outbound_tx: mpsc::Sender<OutboundAgentMessage>,
-    inner: Arc<tokio::sync::Mutex<AppStateInner>>,
 ) {
-    while let Some(msg) = inbound_rx.recv().await {
+    while let Some(inbound) = inbound_rx.recv().await {
         let response = OutboundAgentMessage {
             id: format!("resp_{}", Uuid::new_v4()),
-            text: format!("echo: {}", msg.text),
+            text: format!("echo: {}", inbound.text),
             timestamp: Utc::now(),
         };
-
-        // Record the agent response in history.
-        {
-            let mut guard = inner.lock().await;
-            guard.history.push(HistoryEntry {
-                id: response.id.clone(),
-                from: "agent".to_string(),
-                text: response.text.clone(),
-                timestamp: response.timestamp.to_rfc3339(),
-            });
-        }
-
-        // Deliver to outbound channel for HTTP layer to pick up.
         if outbound_tx.send(response).await.is_err() {
             eprintln!(
                 "echo responder: outbound channel closed while sending; \
@@ -158,434 +177,469 @@ async fn run_echo_responder(
     );
 }
 
-// ── HTTP handlers ───────────────────────────────────────────────────────
-
-/// `POST /api/send` — accept a user message and forward it to the
-/// orchestrator (or echo placeholder).
-async fn send_message(
-    State(state): State<AppState>,
-    body: Result<Json<SendRequest>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<SendResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let Json(body) = body.map_err(|rejection| {
-        let message = format!("invalid request body: {rejection}");
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error: message }),
-        )
-    })?;
-    let text = body.text.trim().to_string();
-    if text.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "text must be non-empty after trimming".to_string(),
-            }),
-        ));
-    }
-
-    let id = format!("msg_{}", Uuid::new_v4());
-    let timestamp = Utc::now();
-    let msg = InboundUserMessage {
-        id: id.clone(),
-        text: text.clone(),
-        timestamp,
-    };
-
-    // Record the user message in history before handing off to the
-    // orchestrator. The agent response entry is added by the echo
-    // responder (or the real orchestrator in M2.3+).
-    {
-        let mut guard = state.inner.lock().await;
-        guard.history.push(HistoryEntry {
-            id: id.clone(),
-            from: "user".to_string(),
-            text,
-            timestamp: timestamp.to_rfc3339(),
-        });
-    }
-
-    state.inbound.send(msg).await.map_err(|send_error| {
-        eprintln!("send_message: inbound channel closed: {send_error}");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: format!("internal: inbound channel closed: {send_error}"),
-            }),
-        )
-    })?;
-
-    Ok(Json(SendResponse { id }))
-}
-
-/// `GET /api/poll` — drain the undelivered outbound queue.
-///
-/// Each outbound message is returned by exactly one poll call, in order.
-/// Returns an empty list when nothing is pending.
-async fn poll_messages(State(state): State<AppState>) -> Json<PollResponse> {
-    let mut guard = state.inner.lock().await;
-    let messages: Vec<OutboundAgentMessage> = guard.outbound_queue.drain(..).collect();
-    Json(PollResponse { messages })
-}
-
-/// `GET /api/history` — full ordered log of both directions since server
-/// start (in-memory only for M2).
-async fn get_history(State(state): State<AppState>) -> Json<HistoryResponse> {
-    let guard = state.inner.lock().await;
-    let messages = guard.history.clone();
-    Json(HistoryResponse { messages })
-}
-
-// ── Router construction ─────────────────────────────────────────────────
-
-/// Build the axum `Router` with CORS middleware and all API routes.
-pub fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    Router::new()
-        .route("/api/send", post(send_message))
-        .route("/api/poll", get(poll_messages))
-        .route("/api/history", get(get_history))
-        .layer(cors)
-        .with_state(state)
-}
-
-/// Create channel pairs and spawn the echo responder + outbound drain tasks.
-///
-/// Returns the `AppState` to be passed to `build_router`. The spawned tasks
-/// run for the lifetime of the server.
+/// Create channel pairs, spawn the echo responder + outbound pump tasks,
+/// and return the `AppState` for `build_router`. The spawned tasks run for
+/// the lifetime of the server.
 pub fn spawn_echo_placeholder() -> AppState {
     let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
     let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
+    let (broadcast_tx, _initial_rx) = broadcast::channel::<ChatMessage>(BROADCAST_BUFFER);
+    let store = Arc::new(Mutex::new(Vec::new()));
 
-    let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-
-    tokio::spawn(run_echo_responder(inbound_rx, outbound_tx, inner.clone()));
-    tokio::spawn(drain_outbound(outbound_rx, inner.clone()));
+    tokio::spawn(run_echo_responder(inbound_rx, outbound_tx));
+    tokio::spawn(pump_outbound(
+        outbound_rx,
+        Arc::clone(&store),
+        broadcast_tx.clone(),
+    ));
 
     AppState {
         inbound: inbound_tx,
-        inner,
+        store,
+        broadcast_tx,
     }
 }
 
-/// ── Tests ───────────────────────────────────────────────────────────────
+// ── Router / WS handler ─────────────────────────────────────────────────
+
+/// Build the axum `Router` with the single `/ws` route.
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/ws", get(websocket_upgrade))
+        .with_state(state)
+}
+
+/// `GET /ws` — upgrade the HTTP connection to a WebSocket.
+async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+/// Per-connection loop: multiplex client frames and broadcast fan-out over
+/// one socket. Runs until the client disconnects or the transport fails.
+async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    let mut broadcast_rx = state.broadcast_tx.subscribe();
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(frame)) => {
+                    if handle_client_frame(frame, &mut socket, &state).await.is_break() {
+                        return;
+                    }
+                }
+                Some(Err(transport_error)) => {
+                    eprintln!("ws handler: transport error, closing connection: {transport_error}");
+                    return;
+                }
+                // Client disconnected.
+                None => return,
+            },
+            fanned_out = broadcast_rx.recv() => match fanned_out {
+                Ok(message) => {
+                    if send_or_break(&mut socket, &ServerEnvelope::Message(message)).await.is_break() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped_count)) => {
+                    let text = format!(
+                        "connection lagged, {skipped_count} message(s) skipped; \
+                         send a history request to resync"
+                    );
+                    eprintln!("ws handler: {text}");
+                    if send_or_break(&mut socket, &ServerEnvelope::Error { text }).await.is_break() {
+                        return;
+                    }
+                }
+                // Unreachable while this handler holds a broadcast sender
+                // clone in `state`, but never exit silently (TR2).
+                Err(broadcast::error::RecvError::Closed) => {
+                    eprintln!("ws handler: broadcast channel closed; closing connection");
+                    let _ = send_envelope(&mut socket, &ServerEnvelope::Error {
+                        text: "internal: message delivery stopped".to_string(),
+                    })
+                    .await;
+                    return;
+                }
+            },
+        }
+    }
+}
+
+/// Handle one frame from the client. `Break` means close the connection.
+async fn handle_client_frame(
+    frame: WsMessage,
+    socket: &mut WebSocket,
+    state: &AppState,
+) -> ControlFlow<()> {
+    let text = match frame {
+        WsMessage::Text(text) => text,
+        WsMessage::Close(_) => return ControlFlow::Break(()),
+        WsMessage::Binary(_) => {
+            return send_or_break(
+                socket,
+                &ServerEnvelope::Error {
+                    text: "binary frames are not supported; send JSON text frames".to_string(),
+                },
+            )
+            .await;
+        }
+        // axum answers pings automatically; nothing to do for pongs either.
+        WsMessage::Ping(_) | WsMessage::Pong(_) => return ControlFlow::Continue(()),
+    };
+
+    let envelope: ClientEnvelope = match serde_json::from_str(text.as_str()) {
+        Ok(envelope) => envelope,
+        Err(parse_error) => {
+            return send_or_break(
+                socket,
+                &ServerEnvelope::Error {
+                    text: format!("invalid message: {parse_error}"),
+                },
+            )
+            .await;
+        }
+    };
+
+    match envelope {
+        ClientEnvelope::Send { text } => handle_send(text, socket, state).await,
+        ClientEnvelope::History { limit } => {
+            let messages =
+                history_snapshot(&state.store, limit.unwrap_or(DEFAULT_HISTORY_LIMIT)).await;
+            send_or_break(socket, &ServerEnvelope::History { messages }).await
+        }
+    }
+}
+
+/// Handle a `send` envelope: validate, store, fan out, forward to the
+/// orchestrator.
+async fn handle_send(text: String, socket: &mut WebSocket, state: &AppState) -> ControlFlow<()> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return send_or_break(
+            socket,
+            &ServerEnvelope::Error {
+                text: "text must be non-empty after trimming".to_string(),
+            },
+        )
+        .await;
+    }
+
+    let user_message = append_message(&state.store, trimmed.to_string(), MessageRole::User).await;
+
+    // Fan the user message out to every client (including this one) so all
+    // open chats render it. Cannot fail: this connection is subscribed.
+    if state.broadcast_tx.send(user_message).is_err() {
+        eprintln!("ws handler: broadcast send failed with a live subscriber (unexpected)");
+    }
+
+    let inbound = InboundUserMessage {
+        id: format!("msg_{}", Uuid::new_v4()),
+        text: trimmed.to_string(),
+        timestamp: Utc::now(),
+    };
+    if let Err(send_error) = state.inbound.send(inbound).await {
+        eprintln!("ws handler: inbound channel to orchestrator closed: {send_error}");
+        return send_or_break(
+            socket,
+            &ServerEnvelope::Error {
+                text: "internal: orchestrator is not receiving messages".to_string(),
+            },
+        )
+        .await;
+    }
+    ControlFlow::Continue(())
+}
+
+/// Send an envelope; a transport failure means the connection is dead, so
+/// signal the caller to stop the handler loop.
+async fn send_or_break(socket: &mut WebSocket, envelope: &ServerEnvelope) -> ControlFlow<()> {
+    match send_envelope(socket, envelope).await {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(_) => ControlFlow::Break(()),
+    }
+}
+
+/// Serialize an envelope and send it as one text frame. Logs on failure.
+async fn send_envelope(socket: &mut WebSocket, envelope: &ServerEnvelope) -> Result<(), ()> {
+    let json = serde_json::to_string(envelope)
+        .expect("ServerEnvelope contains only strings and integers; serialization cannot fail");
+    socket
+        .send(WsMessage::Text(json.into()))
+        .await
+        .map_err(|send_error| {
+            eprintln!("ws handler: failed to send frame to client: {send_error}");
+        })
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
-    use tower::ServiceExt;
+    use std::time::Duration;
 
-    /// Helper: read the full response body as a `String`.
-    async fn body_to_string(body: Body) -> String {
-        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        String::from_utf8(bytes.to_vec()).unwrap()
-    }
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::Message as ClientFrame;
+    use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
-    /// Helper: build a `SendRequest` JSON body.
-    fn send_body(text: &str) -> Body {
-        Body::from(
-            serde_json::to_string(&SendRequest {
-                text: text.to_string(),
-            })
-            .unwrap(),
-        )
-    }
+    type ClientSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-    /// Helper: build a router with a mock state (channels live, no echo).
-    /// The inbound receiver is dropped, so sending will fail with 500 —
-    /// only use this for validation tests that return before the channel.
-    fn mock_router() -> Router {
-        let (inbound_tx, _inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-        let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-        let state = AppState {
-            inbound: inbound_tx,
-            inner,
-        };
-        build_router(state)
-    }
+    const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// Helper: build a router with a live inbound receiver that just drains
-    /// messages (no echo). Useful for testing the 200 path through send.
-    fn live_router() -> Router {
-        let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-        let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-        let state = AppState {
-            inbound: inbound_tx,
-            inner: inner.clone(),
-        };
-        // Spawn a drain task so the channel send in send_message succeeds.
-        tokio::spawn(async move {
-            let mut rx = inbound_rx;
-            while rx.recv().await.is_some() {}
-        });
-        build_router(state)
-    }
-
-    // ── Validation tests (type 1) ─────────────────────────────────────
-
-    #[tokio::test]
-    async fn send_empty_text_returns_400() {
-        let app = mock_router();
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/send")
-            .header("content-type", "application/json")
-            .body(send_body(""))
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-
-        let body = body_to_string(resp.into_body()).await;
-        let err: ErrorResponse = serde_json::from_str(&body).unwrap();
-        assert!(!err.error.is_empty());
-    }
-
-    #[tokio::test]
-    async fn send_whitespace_only_text_returns_400() {
-        let app = mock_router();
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/send")
-            .header("content-type", "application/json")
-            .body(send_body("   \t  "))
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn send_invalid_json_returns_400() {
-        let app = mock_router();
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/send")
-            .header("content-type", "application/json")
-            .body(Body::from("not json"))
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn send_missing_text_field_returns_400() {
-        let app = mock_router();
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/send")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{}"#))
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    }
-
-    // ── Happy-path test (type 1, live channel) ───────────────────────
-
-    #[tokio::test]
-    async fn send_valid_text_returns_200_with_id() {
-        let app = live_router();
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/send")
-            .header("content-type", "application/json")
-            .body(send_body("hello server"))
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = body_to_string(resp.into_body()).await;
-        let send_resp: SendResponse = serde_json::from_str(&body).unwrap();
-        assert!(send_resp.id.starts_with("msg_"));
-        assert!(send_resp.id.len() > 4); // has a UUID after the prefix
-    }
-
-    // ── Poll drain semantics (type 1) ─────────────────────────────────
-
-    #[tokio::test]
-    async fn poll_empty_when_nothing_pending() {
-        let app = mock_router();
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/api/poll")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = body_to_string(resp.into_body()).await;
-        let poll: PollResponse = serde_json::from_str(&body).unwrap();
-        assert!(poll.messages.is_empty());
-    }
-
-    #[tokio::test]
-    async fn poll_drains_exactly_once() {
-        // Manually push a message into the outbound queue to test drain.
-        {
-            let (inbound_tx, _inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-            let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-            let state = AppState {
-                inbound: inbound_tx,
-                inner: inner.clone(),
-            };
-
-            let msg = OutboundAgentMessage {
-                id: "resp_test".to_string(),
-                text: "response text".to_string(),
-                timestamp: Utc::now(),
-            };
-            inner.lock().await.outbound_queue.push_back(msg);
-
-            let app = build_router(state);
-            let req = axum::http::Request::builder()
-                .method("GET")
-                .uri("/api/poll")
-                .body(Body::empty())
-                .unwrap();
-
-            let resp = app.oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::OK);
-
-            let body = body_to_string(resp.into_body()).await;
-            let poll: PollResponse = serde_json::from_str(&body).unwrap();
-            assert_eq!(poll.messages.len(), 1);
-            assert_eq!(poll.messages[0].id, "resp_test");
-        }
-    }
-
-    #[tokio::test]
-    async fn poll_second_call_empty_after_drain() {
-        let (inbound_tx, _inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-        let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-        let state = AppState {
-            inbound: inbound_tx,
-            inner: inner.clone(),
-        };
-
-        // Pre-fill with one message.
-        inner
-            .lock()
+    /// Start a full server (echo placeholder + WS router) on an ephemeral
+    /// port and return its `ws://` URL.
+    async fn start_test_server() -> String {
+        let state = spawn_echo_placeholder();
+        let router = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .outbound_queue
-            .push_back(OutboundAgentMessage {
-                id: "resp_first".to_string(),
-                text: "first".to_string(),
-                timestamp: Utc::now(),
-            });
-
-        let app = build_router(state);
-
-        // First poll drains the message.
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/api/poll")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        let body = body_to_string(resp.into_body()).await;
-        let poll: PollResponse = serde_json::from_str(&body).unwrap();
-        assert_eq!(poll.messages.len(), 1);
-
-        // Second poll should be empty.
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/api/poll")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        let body = body_to_string(resp.into_body()).await;
-        let poll: PollResponse = serde_json::from_str(&body).unwrap();
-        assert!(poll.messages.is_empty());
+            .expect("bind ephemeral test port");
+        let local_addr = listener.local_addr().expect("read bound test address");
+        tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("test server crashed");
+        });
+        format!("ws://{local_addr}/ws")
     }
 
-    // ── History (type 1) ──────────────────────────────────────────────
+    async fn connect_client(url: &str) -> ClientSocket {
+        let (socket, _handshake_response) = connect_async(url).await.expect("ws connect failed");
+        socket
+    }
+
+    async fn send_text(socket: &mut ClientSocket, payload: &str) {
+        socket
+            .send(ClientFrame::text(payload.to_string()))
+            .await
+            .expect("ws send failed");
+    }
+
+    /// Receive the next text frame and parse it as a server envelope.
+    async fn recv_envelope(socket: &mut ClientSocket) -> ServerEnvelope {
+        loop {
+            let frame = tokio::time::timeout(RECV_TIMEOUT, socket.next())
+                .await
+                .expect("timed out waiting for a server frame")
+                .expect("connection closed while waiting for a frame")
+                .expect("ws transport error");
+            if let ClientFrame::Text(text) = frame {
+                return serde_json::from_str(text.as_str())
+                    .expect("server sent invalid envelope JSON");
+            }
+        }
+    }
+
+    /// Receive the next envelope and unwrap it as a chat message.
+    async fn recv_message(socket: &mut ClientSocket) -> ChatMessage {
+        let envelope = recv_envelope(socket).await;
+        let ServerEnvelope::Message(message) = envelope else {
+            panic!("expected message envelope, got {envelope:?}");
+        };
+        message
+    }
+
+    // ── Serde shape tests (type 1) ─────────────────────────────────────
+
+    #[test]
+    fn server_message_envelope_serializes_flat() {
+        let envelope = ServerEnvelope::Message(ChatMessage {
+            id: 3,
+            text: "hi".to_string(),
+            role: MessageRole::Iskin,
+            ts: 1234567,
+        });
+        let json: serde_json::Value = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(json["type"], "message");
+        assert_eq!(json["id"], 3);
+        assert_eq!(json["text"], "hi");
+        assert_eq!(json["role"], "iskin");
+        assert_eq!(json["ts"], 1234567);
+    }
+
+    #[test]
+    fn client_envelope_parses_send_and_history() {
+        let send: ClientEnvelope = serde_json::from_str(r#"{"type":"send","text":"hi"}"#).unwrap();
+        let ClientEnvelope::Send { text } = send else {
+            panic!("expected send variant");
+        };
+        assert_eq!(text, "hi");
+
+        let with_limit: ClientEnvelope =
+            serde_json::from_str(r#"{"type":"history","limit":5}"#).unwrap();
+        let ClientEnvelope::History { limit } = with_limit else {
+            panic!("expected history variant");
+        };
+        assert_eq!(limit, Some(5));
+
+        let without_limit: ClientEnvelope = serde_json::from_str(r#"{"type":"history"}"#).unwrap();
+        let ClientEnvelope::History { limit } = without_limit else {
+            panic!("expected history variant");
+        };
+        assert_eq!(limit, None);
+    }
+
+    #[test]
+    fn unknown_client_envelope_type_is_rejected() {
+        let result = serde_json::from_str::<ClientEnvelope>(r#"{"type":"bogus"}"#);
+        assert!(result.is_err());
+    }
+
+    // ── WS integration tests (type 2 — echo placeholder, no LLM) ──────
 
     #[tokio::test]
-    async fn history_exposes_both_directions_in_order() {
-        let (inbound_tx, _inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-        let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
-        let state = AppState {
-            inbound: inbound_tx,
-            inner: inner.clone(),
-        };
+    async fn send_roundtrips_user_and_echo_messages() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
 
-        // Manually populate history with user then agent entries.
-        {
-            let mut guard = inner.lock().await;
-            guard.history.push(HistoryEntry {
-                id: "msg_1".to_string(),
-                from: "user".to_string(),
-                text: "hello".to_string(),
-                timestamp: "2026-01-01T00:00:00Z".to_string(),
-            });
-            guard.history.push(HistoryEntry {
-                id: "resp_1".to_string(),
-                from: "agent".to_string(),
-                text: "echo: hello".to_string(),
-                timestamp: "2026-01-01T00:00:01Z".to_string(),
-            });
+        send_text(&mut client, r#"{"type":"send","text":"hello ws"}"#).await;
+
+        let user_message = recv_message(&mut client).await;
+        assert_eq!(user_message.role, MessageRole::User);
+        assert_eq!(user_message.text, "hello ws");
+        assert_eq!(user_message.id, 1);
+        assert!(user_message.ts > 0);
+
+        let echo_message = recv_message(&mut client).await;
+        assert_eq!(echo_message.role, MessageRole::Iskin);
+        assert_eq!(echo_message.text, "echo: hello ws");
+        assert_eq!(echo_message.id, 2);
+    }
+
+    #[tokio::test]
+    async fn history_returns_last_messages_in_order() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
+
+        for text in ["first", "second"] {
+            send_text(
+                &mut client,
+                &format!(r#"{{"type":"send","text":"{text}"}}"#),
+            )
+            .await;
+            // Consume the user message and the echo before the next send so
+            // the store order is deterministic.
+            recv_message(&mut client).await;
+            recv_message(&mut client).await;
         }
 
-        let app = build_router(state);
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/api/history")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = body_to_string(resp.into_body()).await;
-        let history: HistoryResponse = serde_json::from_str(&body).unwrap();
-        assert_eq!(history.messages.len(), 2);
-        assert_eq!(history.messages[0].id, "msg_1");
-        assert_eq!(history.messages[0].from, "user");
-        assert_eq!(history.messages[1].id, "resp_1");
-        assert_eq!(history.messages[1].from, "agent");
+        send_text(&mut client, r#"{"type":"history","limit":2}"#).await;
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::History { messages } = envelope else {
+            panic!("expected history envelope, got {envelope:?}");
+        };
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, 3);
+        assert_eq!(messages[0].text, "second");
+        assert_eq!(messages[0].role, MessageRole::User);
+        assert_eq!(messages[1].id, 4);
+        assert_eq!(messages[1].text, "echo: second");
+        assert_eq!(messages[1].role, MessageRole::Iskin);
     }
 
-    // ── Channel round-trip test (type 1, real channels) ───────────────
+    #[tokio::test]
+    async fn history_without_limit_defaults_to_recent_messages() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
+
+        send_text(&mut client, r#"{"type":"send","text":"only one"}"#).await;
+        recv_message(&mut client).await;
+        recv_message(&mut client).await;
+
+        send_text(&mut client, r#"{"type":"history"}"#).await;
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::History { messages } = envelope else {
+            panic!("expected history envelope, got {envelope:?}");
+        };
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "only one");
+        assert_eq!(messages[1].text, "echo: only one");
+    }
 
     #[tokio::test]
-    async fn echo_responder_roundtrips_through_channels() {
-        let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
-        let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
-        let inner = Arc::new(tokio::sync::Mutex::new(AppStateInner::new()));
+    async fn empty_send_text_returns_error_and_keeps_connection() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
 
-        // Spawn the echo responder and drain task.
-        tokio::spawn(run_echo_responder(inbound_rx, outbound_tx, inner.clone()));
-        tokio::spawn(drain_outbound(outbound_rx, inner.clone()));
-
-        // Send a message through the inbound channel.
-        let msg = InboundUserMessage {
-            id: "msg_test_1".to_string(),
-            text: "hello channels".to_string(),
-            timestamp: Utc::now(),
+        send_text(&mut client, r#"{"type":"send","text":"   \t "}"#).await;
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::Error { text } = envelope else {
+            panic!("expected error envelope, got {envelope:?}");
         };
-        inbound_tx.send(msg).await.unwrap();
+        assert!(!text.is_empty());
 
-        // Give the echo responder and drain task time to process.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Connection must stay usable after an error (TR2 — no silent close).
+        send_text(&mut client, r#"{"type":"history"}"#).await;
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::History { messages } = envelope else {
+            panic!("expected history envelope, got {envelope:?}");
+        };
+        assert!(messages.is_empty());
+    }
 
-        // Verify the outbound queue has the echoed response.
-        let guard = inner.lock().await;
-        assert_eq!(guard.outbound_queue.len(), 1);
-        assert_eq!(guard.outbound_queue[0].text, "echo: hello channels");
-        assert!(guard.outbound_queue[0].id.starts_with("resp_"));
+    #[tokio::test]
+    async fn invalid_json_returns_error_envelope() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
 
-        // Verify history has the agent entry.
-        assert_eq!(guard.history.len(), 1);
-        assert_eq!(guard.history[0].from, "agent");
-        assert_eq!(guard.history[0].text, "echo: hello channels");
+        send_text(&mut client, "not json").await;
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::Error { text } = envelope else {
+            panic!("expected error envelope, got {envelope:?}");
+        };
+        assert!(text.contains("invalid message"));
+    }
+
+    #[tokio::test]
+    async fn binary_frame_returns_error_envelope() {
+        let url = start_test_server().await;
+        let mut client = connect_client(&url).await;
+
+        client
+            .send(ClientFrame::binary(vec![1_u8, 2, 3]))
+            .await
+            .expect("ws send failed");
+        let envelope = recv_envelope(&mut client).await;
+        let ServerEnvelope::Error { text } = envelope else {
+            panic!("expected error envelope, got {envelope:?}");
+        };
+        assert!(text.contains("binary"));
+    }
+
+    #[tokio::test]
+    async fn broadcast_reaches_all_connected_clients() {
+        let url = start_test_server().await;
+        let mut sender_client = connect_client(&url).await;
+        let mut observer_client = connect_client(&url).await;
+
+        // A history round-trip proves the observer's server-side handler
+        // (and its broadcast subscription) is live before the send happens.
+        send_text(&mut observer_client, r#"{"type":"history"}"#).await;
+        let envelope = recv_envelope(&mut observer_client).await;
+        let ServerEnvelope::History { messages } = envelope else {
+            panic!("expected history envelope, got {envelope:?}");
+        };
+        assert!(messages.is_empty());
+
+        send_text(
+            &mut sender_client,
+            r#"{"type":"send","text":"to everyone"}"#,
+        )
+        .await;
+
+        // The observer sees both the user message and the echo response.
+        let user_message = recv_message(&mut observer_client).await;
+        assert_eq!(user_message.role, MessageRole::User);
+        assert_eq!(user_message.text, "to everyone");
+
+        let echo_message = recv_message(&mut observer_client).await;
+        assert_eq!(echo_message.role, MessageRole::Iskin);
+        assert_eq!(echo_message.text, "echo: to everyone");
+
+        // The sender sees the same pair.
+        let user_message = recv_message(&mut sender_client).await;
+        assert_eq!(user_message.text, "to everyone");
+        let echo_message = recv_message(&mut sender_client).await;
+        assert_eq!(echo_message.text, "echo: to everyone");
     }
 }
