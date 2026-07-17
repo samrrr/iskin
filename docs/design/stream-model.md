@@ -164,7 +164,19 @@ before they're attempted.
 | M3.3 | Corrective facts in WorldModel: high weight, temporal decay, proactive blocking |
 | M3.4 | Main integration: check corrective facts before spawning Impl. If blocked → tell user why |
 | M3.5 | Aggregation: N repeated same-class failures → escalate → max-weight corrective fact |
-| M3.6 | Cross-stream monitor: watches multiple Impl streams, finds common failure patterns, generalizes ("no compilers on this machine" vs 10 individual facts) |
+
+## Milestone 4 — Fact Cleanup (Garbage Collection)
+
+Raw facts pile up. Duplicates, contradictions, low-confidence noise.
+A separate pass that cleans the world model — deduplication, generalization, decay.
+
+| # | What |
+|---|---|
+| M4.1 | Duplicate detection: same fact from different sources → merge, boost confidence |
+| M4.2 | Generalization: "no gcc" + "no clang" + "no rustc" → "no compilers on this machine" |
+| M4.3 | Contradiction resolution: fact A says X, fact B says not-X → lower both confidences, flag for review |
+| M4.4 | Temporal decay GC: facts below confidence threshold + expired TTL → archive or delete |
+| M4.5 | Fact compaction: merge related facts into summaries ("project structure at commit abc123") |
 
 ## See also
 
