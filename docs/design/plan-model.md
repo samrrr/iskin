@@ -1,0 +1,69 @@
+# Plan Model — What a Plan Is in IskIn
+
+Status: captured from Nikita, 2026-07-17. NOT implemented.
+Supersedes: `Plan`/`PlanStep`/`StepResult` from M2.1 (`iskin_types::stream`) — flat step list with `parallelizable: bool` is the wrong model.
+
+## Place in the Architecture
+
+IskIn's memory has two primary stores: **Facts** (world model) and **Plans**.
+A plan is a data structure owned by the system — not text inside a prompt.
+
+## Structure
+
+- A plan is a **directed graph** of items with nesting levels.
+- Two node kinds:
+  - **Leaf** — atomic item, the only carrier of executable content.
+  - **Group** — union of its children, has no content of its own.
+- A parent IS the union of its children. Group status is derived: all children done → group done.
+- **Edges** are directed and express ordering/dependency ("A before B").
+  Edges live inside a group and connect only that group's children.
+- No edge between two nodes → they are independent → candidates for parallel Impl streams.
+
+## Complexity Gradation
+
+1. Simplest plan — **a single leaf**.
+2. Next — **one group containing a chain of leaves** executed one after another.
+3. Beyond that — multiple groups, branching, nested expansions.
+
+## Decomposition — Lazy, at Execution Time
+
+- Upon reaching a leaf, **the LLM itself decides**: execute as-is, or expand it into a subgraph.
+  No granularity heuristics in code — the judgment about granularity belongs to the LLM.
+- An expanded leaf becomes a group **under the same id** (existing edges stay valid; the leaf's goal becomes the group's title).
+- A subgraph is structured exactly like the whole plan — the recursion is uniform;
+  the executor does not distinguish "plan" from "subplan".
+
+## Hard Limits (IskIn config, not LLM discretion)
+
+- **Depth: 5** levels. At the bottom, no further decomposition is allowed —
+  the leaf must execute or honestly fail.
+- **Width: 10** items per level. If the LLM produces more, the system calls the LLM
+  again: "group these" — split into smaller groups by adding an intermediate level.
+  Content does not change, only organization.
+- The graph validator is deterministic code, run after every expansion.
+
+## Types (sketch for `iskin_types::plan`)
+
+```rust
+Plan       { id, goal, root, nodes: HashMap<PlanNodeId, PlanNode>, timestamps }
+PlanNode   = Leaf(PlanLeaf) | Group(PlanGroup)
+PlanLeaf   { id, goal, entities: Vec<EntityId> /* P25 */, status, result: Option<LeafResult> }
+LeafStatus = Pending | Running | Done | Failed
+LeafResult { summary, produced_facts: Vec<FactId> }
+PlanGroup  { id, title, children /* ≤10 */, edges: Vec<PlanEdge> }
+PlanEdge   { from, to }   // `from` completes before `to` starts
+```
+
+- `Limits`: `max_group_children = 10`, `max_plan_depth = 5`.
+- Derived things are NOT stored: group status, leaf readiness (all predecessors done),
+  depth — all computed.
+
+## Open Questions
+
+- Failure propagation: leaf fails → what happens to its successors inside the group?
+  (Blocked-forever, skipped, or replan of the enclosing group?)
+- Verification: `LeafResult.summary` is the Impl stream's self-report. Does a leaf need
+  a machine-checkable done-criterion, or is verification the Tribunal's job (M3)?
+- Replan mechanics: who rewrites the graph when a group is unrecoverable — Main stream
+  regenerates the subgraph under the same group id?
+- Plan persistence: JSON on disk alongside the fact store (D3), same versioning rules?
