@@ -68,10 +68,20 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
   The leaf can fail (tried and broke) or escalate (needs a decision/data). Sketch:
   `LeafStatus = Pending | Running | Done | Failed | Escalated { question }` — exact shape TBD.
 
+## Leaf Termination & Verification (decided 2026-07-17)
+
+An Impl stream working a leaf has exactly **three termination paths**:
+
+1. **Success** — done, self-report in `LeafResult.summary`.
+2. **Error** — tried and failed (`Failed`).
+3. **No data / unclear** — escalation to Main (see above).
+
+`LeafResult.summary` is the LLM's self-report — whatever the LLM wrote, it wrote.
+No machine-checkable done-criterion at the leaf level; the plan layer does not verify
+reports. Catching false "success" is not the plan's job (Tribunal territory, M3).
+
 ## Open Questions
 
-- Verification: `LeafResult.summary` is the Impl stream's self-report. Does a leaf need
-  a machine-checkable done-criterion, or is verification the Tribunal's job (M3)?
 - Replan mechanics: who rewrites the graph when a group is unrecoverable — Main stream
   regenerates the subgraph under the same group id?
 - Plan persistence: JSON on disk alongside the fact store (D3), same versioning rules?
