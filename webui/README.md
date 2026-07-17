@@ -1,6 +1,6 @@
 # IskIn Web UI (M2.8)
 
-Minimal browser chat client for the IskIn HTTP API. Plain TypeScript —
+Minimal browser chat client for the IskIn WebSocket API. Plain TypeScript —
 no frameworks, no bundlers. `tsc` compiles `src/main.ts` to `dist/main.js`,
 which `index.html` loads as an ES module.
 
@@ -26,19 +26,39 @@ python3 -m http.server 9000
 Opening `index.html` directly from disk (`file://`) also works — the API
 serves permissive CORS headers.
 
-The **API base** field in the header points at the IskIn server
+The **WS** field in the header points at the IskIn server
 (default `http://127.0.0.1:8080`) and is persisted to `localStorage`.
+The client converts the `http://` base to `ws://` for the WebSocket connection.
 
-## API contract
+## Protocol
 
-The client is typed against `docs/design/api-contract.md`:
+The client connects to a single WebSocket endpoint (`/ws`) and uses a JSON
+envelope protocol — no polling, no separate REST endpoints. See
+`docs/design/interface.md` for the authoritative spec.
 
-- `POST /api/send` `{ "text": "..." }` → `{ "id": "msg_<uuid>" }`
-- `GET /api/poll` → `{ "messages": [{ "id", "text", "timestamp" }] }` —
-  drains the outbound queue; each message is returned exactly once.
-  Polled every second; paused while the tab is hidden.
-- `GET /api/history` → `{ "messages": [{ "id", "from", "text", "timestamp" }] }` —
-  loaded once on page load.
-- Errors: `400`/`500` with `{ "error": "<reason>" }` — surfaced in a
-  dismissible status line; polling keeps retrying (the server may not be
-  up yet).
+### Message types
+
+**Client → Server:**
+- `{ "type": "send", "text": "…" }` — send a message
+- `{ "type": "history", "limit": 50 }` — request chat history
+
+**Server → Client:**
+- `{ "type": "message", "id": 3, "text": "…", "role": "user"|"iskin", "ts": 1721200000 }` — a chat message
+- `{ "type": "history", "messages": [ … ] }` — history response
+- `{ "type": "error", "text": "…" }` — server error (shown in dismissible banner)
+- `{ "type": "status", "text": "thinking…" }` — server processing indicator
+
+### Connection lifecycle
+
+1. Open page → WebSocket connect → green dot
+2. On connect: send `{ "type": "history", "limit": 50 }`
+3. Messages arrive in real-time; typing indicator shown on `status` events
+4. Auto-reconnect with exponential backoff (1s → 2s → 4s → … → 30s max)
+5. Connection pauses when the tab is hidden (`visibilitychange`) and resumes on return
+6. History is re-requested on every (re)connect
+
+### Connection status indicator
+
+- 🟡 Yellow = connecting
+- 🟢 Green = connected
+- 🔴 Red = disconnected

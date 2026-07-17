@@ -1,55 +1,74 @@
-// IskIn chat UI — typed client for the HTTP API contract
-// (docs/design/api-contract.md). No frameworks, no bundlers.
+// IskIn Web UI (M2.8) — WebSocket chat client.
+// Single persistent WS connection, JSON envelope protocol.
+// Replaces the old polling-based HTTP client entirely.
+// No frameworks, no bundlers. Plain TypeScript → tsc → dist/main.js.
 
-// --- Contract types (mirror docs/design/api-contract.md exactly) ---
+// ============================================================================
+// Protocol types — discriminated union on `type`, mirrors docs/design/interface.md
+// ============================================================================
 
-/** POST /api/send request body. */
-interface SendRequest {
+/** Single chat message (reused in live `message` events and `history` responses). */
+interface ChatMessage {
+  id: number;
+  text: string;
+  role: "user" | "iskin";
+  ts: number; // unix timestamp (seconds or milliseconds)
+}
+
+// --- Client → Server ---
+
+interface ClientSend {
+  type: "send";
   text: string;
 }
 
-/** POST /api/send 200 response. */
-interface SendResponse {
-  id: string;
+interface ClientHistory {
+  type: "history";
+  limit: number;
 }
 
-/** Element of GET /api/poll `messages` — outbound agent messages only. */
-interface PollMessage {
-  id: string;
+// --- Server → Client ---
+
+interface ServerMessage {
+  type: "message";
+  id: number;
   text: string;
-  timestamp: string;
+  role: "user" | "iskin";
+  ts: number;
 }
 
-/** GET /api/poll 200 response. */
-interface PollResponse {
-  messages: PollMessage[];
+interface ServerHistory {
+  type: "history";
+  messages: ChatMessage[];
 }
 
-/** Element of GET /api/history `messages` — both directions. */
-interface HistoryMessage {
-  id: string;
-  from: "user" | "agent";
+interface ServerError {
+  type: "error";
   text: string;
-  timestamp: string;
 }
 
-/** GET /api/history 200 response. */
-interface HistoryResponse {
-  messages: HistoryMessage[];
+interface ServerStatus {
+  type: "status";
+  text: string;
 }
 
-/** Error body for 400/500 responses. */
-interface ApiError {
-  error: string;
-}
+type ServerMessageUnion = ServerMessage | ServerHistory | ServerError | ServerStatus;
 
-// --- Constants ---
+// ============================================================================
+// Constants
+// ============================================================================
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8080";
 const API_BASE_STORAGE_KEY = "iskin-api-base";
-const POLL_INTERVAL_MS = 1000;
+const HISTORY_LIMIT = 50;
 
-// --- DOM handles ---
+// Reconnect backoff — ms
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30000;
+
+// ============================================================================
+// DOM handles
+// ============================================================================
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -63,11 +82,15 @@ const messagesContainer = requireElement<HTMLDivElement>("messages");
 const messageInput = requireElement<HTMLInputElement>("message-input");
 const sendButton = requireElement<HTMLButtonElement>("send-button");
 const apiBaseInput = requireElement<HTMLInputElement>("api-base");
+const connectionDot = requireElement<HTMLSpanElement>("connection-dot");
+const thinkingIndicator = requireElement<HTMLDivElement>("thinking-indicator");
 const statusLine = requireElement<HTMLDivElement>("status-line");
 const statusText = requireElement<HTMLSpanElement>("status-text");
 const statusDismiss = requireElement<HTMLButtonElement>("status-dismiss");
 
-// --- Status line (error surfacing, dismissible) ---
+// ============================================================================
+// Status line (dismissible errors)
+// ============================================================================
 
 function showStatus(message: string): void {
   statusText.textContent = message;
@@ -81,7 +104,38 @@ function hideStatus(): void {
 
 statusDismiss.addEventListener("click", hideStatus);
 
-// --- API base persistence ---
+// ============================================================================
+// Connection status dot
+// ============================================================================
+
+type ConnectionState = "connecting" | "connected" | "disconnected";
+
+function setConnectionState(state: ConnectionState): void {
+  connectionDot.classList.remove("connected", "disconnected");
+  connectionDot.title = state;
+  if (state === "connected") {
+    connectionDot.classList.add("connected");
+  } else if (state === "disconnected") {
+    connectionDot.classList.add("disconnected");
+  }
+  // "connecting" uses the default (yellow) — no extra class needed.
+}
+
+// ============================================================================
+// Thinking indicator
+// ============================================================================
+
+function showThinking(): void {
+  thinkingIndicator.classList.add("visible");
+}
+
+function hideThinking(): void {
+  thinkingIndicator.classList.remove("visible");
+}
+
+// ============================================================================
+// API base persistence + URL conversion
+// ============================================================================
 
 function loadApiBase(): string {
   const stored = localStorage.getItem(API_BASE_STORAGE_KEY);
@@ -89,101 +143,243 @@ function loadApiBase(): string {
 }
 
 apiBaseInput.value = loadApiBase();
+
+/** Convert stored http:// URL to ws:// for the WebSocket connection. */
+function wsUrl(): string {
+  const base = apiBaseInput.value.trim() || DEFAULT_API_BASE;
+  // Replace leading http(s):// with ws(s)://, keep the rest intact.
+  return base.replace(/^http(s?):\/\//, "ws$1://").replace(/\/+$/, "") + "/ws";
+}
+
 apiBaseInput.addEventListener("change", () => {
   const trimmed = apiBaseInput.value.trim();
   apiBaseInput.value = trimmed === "" ? DEFAULT_API_BASE : trimmed;
   localStorage.setItem(API_BASE_STORAGE_KEY, apiBaseInput.value);
+  // Reconnect to the new base.
+  intentionalClose = true;
+  closeWebSocket();
+  intentionalClose = false;
+  connectWebSocket();
 });
 
-function apiUrl(path: string): string {
-  return apiBaseInput.value.replace(/\/+$/, "") + path;
-}
+// ============================================================================
+// Message rendering
+// ============================================================================
 
-// --- Fetch helper: non-2xx and network failures become thrown Errors ---
-
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(apiUrl(path), init);
-  if (!response.ok) {
-    let reason = `HTTP ${response.status}`;
-    try {
-      const body = (await response.json()) as ApiError;
-      if (typeof body.error === "string") {
-        reason += `: ${body.error}`;
-      }
-    } catch {
-      // Non-JSON error body; the status code alone is the diagnosis.
-    }
-    throw new Error(`${path} failed — ${reason}`);
-  }
-  return (await response.json()) as T;
-}
-
-// --- Rendering ---
-
-// Guards against double-render: a message can appear both in the initial
-// /api/history snapshot and in the first /api/poll drain (queued before the
-// history request, delivered after it).
 const renderedMessageIds = new Set<string>();
 
-function renderMessage(id: string, from: "user" | "agent", text: string, timestamp: string): void {
-  if (renderedMessageIds.has(id)) {
+/** Convert a unix timestamp (seconds or ms) to a locale time string. */
+function formatTime(ts: number): string {
+  // If the timestamp is in seconds (≤ 10 digits ≈ year 2286), convert to ms.
+  const ms = ts <= 1e10 ? ts * 1000 : ts;
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? String(ts) : date.toLocaleTimeString();
+}
+
+function renderChatMessage(msg: ChatMessage): void {
+  const idStr = String(msg.id);
+  if (renderedMessageIds.has(idStr)) {
     return;
   }
-  renderedMessageIds.add(id);
+  renderedMessageIds.add(idStr);
+
+  // Map protocol role to CSS class: "iskin" → "agent", "user" stays "user".
+  const cssClass = msg.role === "user" ? "user" : "agent";
 
   const bubble = document.createElement("div");
-  bubble.className = `message ${from}`;
-  bubble.textContent = text;
+  bubble.className = `message ${cssClass}`;
+  bubble.textContent = msg.text;
 
   const time = document.createElement("time");
-  time.dateTime = timestamp;
-  const parsed = new Date(timestamp);
-  time.textContent = Number.isNaN(parsed.getTime()) ? timestamp : parsed.toLocaleTimeString();
+  time.dateTime = new Date(msg.ts <= 1e10 ? msg.ts * 1000 : msg.ts).toISOString();
+  time.textContent = formatTime(msg.ts);
   bubble.appendChild(time);
 
   messagesContainer.appendChild(bubble);
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
-// --- History ---
+/** Optimistic render of a user message before the server confirms it. */
+function renderOptimisticUser(text: string): void {
+  const bubble = document.createElement("div");
+  bubble.className = "message user";
+  bubble.textContent = text;
 
-async function loadHistory(): Promise<void> {
-  try {
-    const history = await fetchJson<HistoryResponse>("/api/history");
-    for (const message of history.messages) {
-      renderMessage(message.id, message.from, message.text, message.timestamp);
-    }
-    hideStatus();
-  } catch (error) {
-    showStatus(`Failed to load history: ${describeError(error)}`);
-  }
+  const time = document.createElement("time");
+  const now = new Date();
+  time.dateTime = now.toISOString();
+  time.textContent = now.toLocaleTimeString();
+  bubble.appendChild(time);
+
+  messagesContainer.appendChild(bubble);
+  messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
-// --- Send ---
+// ============================================================================
+// Error surfacing
+// ============================================================================
 
-let optimisticMessageCounter = 0;
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
-async function sendMessage(): Promise<void> {
+// ============================================================================
+// WebSocket connection
+// ============================================================================
+
+let ws: WebSocket | null = null;
+let reconnectDelay = RECONNECT_BASE_MS;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let intentionalClose = false;
+let pausedForVisibility = false;
+
+function connectWebSocket(): void {
+  if (ws !== null) {
+    return; // Already connecting or connected.
+  }
+
+  setConnectionState("connecting");
+
+  try {
+    ws = new WebSocket(wsUrl());
+  } catch (error) {
+    // Invalid URL or other constructor failure — schedule reconnect.
+    setConnectionState("disconnected");
+    showStatus(`WebSocket error: ${describeError(error)}`);
+    scheduleReconnect();
+    return;
+  }
+
+  ws.addEventListener("open", () => {
+    reconnectDelay = RECONNECT_BASE_MS;
+    setConnectionState("connected");
+    hideStatus();
+    // Request history on every successful (re)connect.
+    requestHistory();
+  });
+
+  ws.addEventListener("message", (event: MessageEvent<string>) => {
+    let parsed: ServerMessageUnion;
+    try {
+      parsed = JSON.parse(event.data) as ServerMessageUnion;
+    } catch {
+      // Malformed JSON — ignore gracefully.
+      return;
+    }
+
+    if (parsed === null || typeof parsed !== "object" || typeof parsed.type !== "string") {
+      return; // Not a valid protocol message.
+    }
+
+    switch (parsed.type) {
+      case "message": {
+        hideThinking();
+        const msg = parsed as ServerMessage;
+        renderChatMessage({
+          id: msg.id,
+          text: msg.text,
+          role: msg.role,
+          ts: msg.ts,
+        });
+        break;
+      }
+      case "history": {
+        const hist = parsed as ServerHistory;
+        if (Array.isArray(hist.messages)) {
+          for (const msg of hist.messages) {
+            renderChatMessage(msg);
+          }
+        }
+        break;
+      }
+      case "error": {
+        const err = parsed as ServerError;
+        showStatus(err.text || "Unknown server error");
+        break;
+      }
+      case "status": {
+        showThinking();
+        break;
+      }
+      default:
+        // Unknown type — ignore gracefully.
+        break;
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    ws = null;
+    hideThinking();
+    setConnectionState("disconnected");
+
+    if (intentionalClose || pausedForVisibility) {
+      return; // Don't reconnect.
+    }
+    scheduleReconnect();
+  });
+
+  ws.addEventListener("error", () => {
+    // The `close` event will fire next; we handle reconnection there.
+    // No explicit action needed here — avoids double-reconnect.
+  });
+}
+
+function closeWebSocket(): void {
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  if (ws !== null) {
+    ws.close();
+    ws = null;
+  }
+  hideThinking();
+  setConnectionState("disconnected");
+}
+
+function scheduleReconnect(): void {
+  if (reconnectTimer !== undefined) {
+    return; // Already scheduled.
+  }
+  setConnectionState("connecting");
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    connectWebSocket();
+  }, reconnectDelay);
+  // Exponential backoff, capped at max.
+  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+}
+
+function requestHistory(): void {
+  if (ws === null || ws.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  const msg: ClientHistory = { type: "history", limit: HISTORY_LIMIT };
+  ws.send(JSON.stringify(msg));
+}
+
+// ============================================================================
+// Send
+// ============================================================================
+
+function sendMessage(): void {
   const text = messageInput.value.trim();
   if (text === "") {
     return;
   }
-  // Optimistic append with a local id; the input clears immediately.
-  optimisticMessageCounter += 1;
-  renderMessage(`local_${optimisticMessageCounter}`, "user", text, new Date().toISOString());
+
+  // Optimistic render.
+  renderOptimisticUser(text);
   messageInput.value = "";
 
-  const request: SendRequest = { text };
+  if (ws === null || ws.readyState !== WebSocket.OPEN) {
+    showStatus("Not connected to the server. Message will not be delivered.");
+    return;
+  }
+
+  const msg: ClientSend = { type: "send", text };
   try {
-    const response = await fetchJson<SendResponse>("/api/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    });
-    // Map the server id to the already-rendered bubble so it is never
-    // rendered twice (poll never returns user messages; history loads once).
-    renderedMessageIds.add(response.id);
-    hideStatus();
+    ws.send(JSON.stringify(msg));
   } catch (error) {
     showStatus(`Failed to send: ${describeError(error)}`);
   }
@@ -191,74 +387,34 @@ async function sendMessage(): Promise<void> {
 
 sendButton.addEventListener("click", () => void sendMessage());
 messageInput.addEventListener("keydown", (event: KeyboardEvent) => {
-  // isComposing guards against IME users mid-composition triggering a send.
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
     void sendMessage();
   }
 });
 
-// --- Poll loop (paused while the tab is hidden) ---
-
-let pollTimer: number | undefined;
-let pollInFlight = false;
-
-async function pollOnce(): Promise<void> {
-  if (pollInFlight) {
-    return;
-  }
-  pollInFlight = true;
-  try {
-    const poll = await fetchJson<PollResponse>("/api/poll");
-    for (const message of poll.messages) {
-      renderMessage(message.id, "agent", message.text, message.timestamp);
-    }
-    hideStatus();
-  } catch (error) {
-    // Keep polling — the server may simply not be up yet.
-    showStatus(`Poll failed (will retry): ${describeError(error)}`);
-  } finally {
-    pollInFlight = false;
-  }
-}
-
-function startPolling(): void {
-  if (pollTimer !== undefined) {
-    return;
-  }
-  pollTimer = window.setInterval(() => void pollOnce(), POLL_INTERVAL_MS);
-  void pollOnce();
-}
-
-function stopPolling(): void {
-  if (pollTimer !== undefined) {
-    window.clearInterval(pollTimer);
-    pollTimer = undefined;
-  }
-}
+// ============================================================================
+// Tab visibility — pause WS when hidden, reconnect on visible
+// ============================================================================
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    stopPolling();
+    pausedForVisibility = true;
+    closeWebSocket();
   } else {
-    startPolling();
+    if (pausedForVisibility) {
+      pausedForVisibility = false;
+      reconnectDelay = RECONNECT_BASE_MS; // Reset backoff on manual resume.
+      connectWebSocket();
+    }
   }
 });
 
-// --- Errors ---
+// ============================================================================
+// Boot
+// ============================================================================
 
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// --- Boot ---
-
-// History loads before polling starts so the initial snapshot always renders
-// before any freshly polled agent message (dedup prevents duplicates, but not
-// out-of-order display on first load).
-void (async (): Promise<void> => {
-  await loadHistory();
-  startPolling();
-})();
+setConnectionState("connecting");
+connectWebSocket();
 
 export {};
