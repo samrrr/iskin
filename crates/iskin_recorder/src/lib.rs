@@ -155,7 +155,9 @@ fn action_summary(action: &Action) -> String {
         Action::WriteFile { path, .. } => format!("write_file {path}"),
         Action::ListDirectory { path } => format!("list_directory {path}"),
         Action::RunCommand { command } => format!("run_command {command}"),
-        Action::NoOp => String::from("noop"),
+        Action::TaskSolved { summary } => format!("task_solved: {summary}"),
+        Action::InsufficientData { question } => format!("insufficient_data: {question}"),
+        Action::TaskFailed { reason } => format!("task_failed: {reason}"),
     }
 }
 
@@ -218,7 +220,7 @@ mod tests {
 
     fn success_result(output: &str) -> ActionResult {
         if output.is_empty() {
-            ActionResult::NoOp
+            ActionResult::ReadFile(String::new())
         } else {
             ActionResult::ReadFile(output.to_string())
         }

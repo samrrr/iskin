@@ -70,15 +70,25 @@ Available actions:
 {actions}
 
 Respond with exactly one JSON object with these fields:
-- "action": a variant of Action (ReadFile, WriteFile, ListDirectory, RunCommand, or NoOp) with its parameters.
+- "action": a variant of Action (ReadFile, WriteFile, ListDirectory, RunCommand, TaskSolved, InsufficientData, or TaskFailed) with its parameters.
 - "expected_state": a description of what the world should look like after the action succeeds.
 
-Example response:
+Example response for a file read:
 {"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}
 
-NoOp takes no parameters and must be a bare JSON string, not an object.
-When the goal is complete, respond exactly in this form:
-{"action": "NoOp", "expected_state": "task completed successfully: <short summary>"}"#;
+Terminating the task — you MUST use one of these three actions when done:
+- TaskSolved: {"action": {"TaskSolved": {"summary": "what was accomplished"}}, "expected_state": "task completed"}
+- InsufficientData: {"action": {"InsufficientData": {"question": "what do you need to know?"}}, "expected_state": "clarification needed"}
+- TaskFailed: {"action": {"TaskFailed": {"reason": "why it cannot be done"}}, "expected_state": "task cannot be completed"}
+
+Rules for termination:
+1. TaskSolved — you completed the goal. Summarise concisely.
+2. InsufficientData — you need information you cannot get yourself (missing files,
+   unknown paths, ambiguous instructions, need user decision). Formulate ONE clear question.
+3. TaskFailed — you tried and hit an unrecoverable problem (tool error, permission denied,
+   not possible). Describe the blocker honestly.
+
+You may also continue working by choosing ReadFile, WriteFile, etc."#;
 
 /// Render the action selection prompt.
 ///
@@ -100,7 +110,9 @@ ReadFile { path: String } — read a file at the given path.
 WriteFile { path: String, content: String } — write content to a file.
 ListDirectory { path: String } — list files and directories at the given path.
 RunCommand { command: String } — execute a shell command.
-NoOp — do nothing, succeed silently.";
+TaskSolved { summary: String } — task completed successfully, report what was done.
+InsufficientData { question: String } — need more information, ask a question.
+TaskFailed { reason: String } — unrecoverable problem, explain the failure.";
 
 // ===== MAIN: Plan generation =====
 
@@ -314,8 +326,9 @@ mod tests {
         assert!(prompt.contains("- build.rs line 42 fails"));
         assert!(prompt.contains("ReadFile { path: String }"));
         assert!(prompt.contains("expected_state"));
-        assert!(prompt.contains(r#"{"action": "NoOp""#));
-        assert!(prompt.contains("bare JSON string"));
+        assert!(prompt.contains("TaskSolved"));
+        assert!(prompt.contains("InsufficientData"));
+        assert!(prompt.contains("TaskFailed"));
     }
 
     #[test]
@@ -355,7 +368,9 @@ mod tests {
         assert!(ACTIONS_DESCRIPTION.contains("WriteFile"));
         assert!(ACTIONS_DESCRIPTION.contains("ListDirectory"));
         assert!(ACTIONS_DESCRIPTION.contains("RunCommand"));
-        assert!(ACTIONS_DESCRIPTION.contains("NoOp"));
+        assert!(ACTIONS_DESCRIPTION.contains("TaskSolved"));
+        assert!(ACTIONS_DESCRIPTION.contains("InsufficientData"));
+        assert!(ACTIONS_DESCRIPTION.contains("TaskFailed"));
     }
 
     #[test]

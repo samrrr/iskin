@@ -9,11 +9,33 @@ use crate::env::FileEntry;
 /// An action the agent can take. Executed by `iskin_tools`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Action {
-    ReadFile { path: String },
-    WriteFile { path: String, content: String },
-    ListDirectory { path: String },
-    RunCommand { command: String },
-    NoOp,
+    ReadFile {
+        path: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    ListDirectory {
+        path: String,
+    },
+    RunCommand {
+        command: String,
+    },
+    // ── Termination actions ──
+    /// Task solved successfully. The `summary` describes what was done.
+    TaskSolved {
+        summary: String,
+    },
+    /// Cannot proceed — missing data or unclear instructions.
+    /// The `question` is shown to the user via escalation.
+    InsufficientData {
+        question: String,
+    },
+    /// Tried and failed. The `reason` explains why.
+    TaskFailed {
+        reason: String,
+    },
 }
 
 /// How destructive an action is — drives the two-level confirmation flow
@@ -36,9 +58,11 @@ impl Action {
     /// escapes the workspace root becomes `DestructiveSuspicious`).
     pub fn tier(&self) -> ActionTier {
         match self {
-            Action::ReadFile { .. } | Action::ListDirectory { .. } | Action::NoOp => {
-                ActionTier::Safe
-            }
+            Action::ReadFile { .. }
+            | Action::ListDirectory { .. }
+            | Action::TaskSolved { .. }
+            | Action::InsufficientData { .. }
+            | Action::TaskFailed { .. } => ActionTier::Safe,
             Action::WriteFile { .. } => ActionTier::DestructiveLocal,
             Action::RunCommand { .. } => ActionTier::DestructiveSuspicious,
         }
@@ -63,8 +87,12 @@ pub enum ActionResult {
         exit_code: i32,
         output_file: Option<PathBuf>,
     },
-    /// The action completed with no side effects.
-    NoOp,
+    /// Termination: task completed with a summary.
+    TaskSolved(String),
+    /// Termination: needs more information.
+    InsufficientData(String),
+    /// Termination: unrecoverable failure.
+    TaskFailed(String),
     /// The action was NOT executed — the [`ToolExecutor`] classified it as
     /// `DestructiveSuspicious` and returned this instead. The Impl stream
     /// escalates to Main, which shows the [`reason`] to the user and
@@ -81,7 +109,8 @@ impl ActionResult {
     /// Whether the action completed successfully.
     pub fn is_success(&self) -> bool {
         match self {
-            Self::ReadFile(_) | Self::WriteFile(_) | Self::ListDirectory(_) | Self::NoOp => true,
+            Self::ReadFile(_) | Self::WriteFile(_) | Self::ListDirectory(_) => true,
+            Self::TaskSolved(_) | Self::InsufficientData(_) | Self::TaskFailed(_) => true,
             Self::CommandRun { exit_code, .. } => *exit_code == 0,
             Self::ConfirmationRequired { .. } => false,
         }
@@ -102,7 +131,9 @@ impl ActionResult {
                     format!("{stdout}\n{stderr}")
                 }
             }
-            Self::NoOp => String::new(),
+            Self::TaskSolved(summary) => summary.clone(),
+            Self::InsufficientData(question) => format!("needs more information: {question}"),
+            Self::TaskFailed(reason) => format!("task failed: {reason}"),
             Self::ConfirmationRequired { reason, .. } => {
                 format!("confirmation required: {reason}")
             }
@@ -140,8 +171,27 @@ mod tests {
     }
 
     #[test]
-    fn noop_is_safe() {
-        assert_eq!(Action::NoOp.tier(), ActionTier::Safe);
+    fn tasksolved_is_safe() {
+        let action = Action::TaskSolved {
+            summary: "done".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn insufficientdata_is_safe() {
+        let action = Action::InsufficientData {
+            question: "which file?".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn taskfailed_is_safe() {
+        let action = Action::TaskFailed {
+            reason: "permission denied".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::Safe);
     }
 
     #[test]
@@ -230,7 +280,15 @@ mod tests {
             Action::RunCommand {
                 command: "echo ok".into(),
             },
-            Action::NoOp,
+            Action::TaskSolved {
+                summary: "completed".into(),
+            },
+            Action::InsufficientData {
+                question: "which path?".into(),
+            },
+            Action::TaskFailed {
+                reason: "no permission".into(),
+            },
         ];
         for action in actions {
             let json = serde_json::to_string(&action).unwrap();

@@ -18,7 +18,7 @@
 //!   via `FuturesUnordered` up to [`Limits::max_parallel_impls`] cap.
 //! - **Impl** wraps the `AgentCore::run_once` pipeline in a feedback loop
 //!   (pending facts → run_once → feedback fact → repeat) until the LLM
-//!   reports completion (`Action::NoOp`) or the step cap is reached. Each
+//!   reports completion (`TaskSolved`) or the step cap is reached. Each
 //!   job runs on its own `spawn_blocking` task so independent leaves can
 //!   execute concurrently (M2.9).
 //!
@@ -1012,7 +1012,7 @@ fn execute_shared_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResul
 }
 
 /// Run the `run_once` feedback loop for one job: pending facts → pipeline →
-/// feedback fact → repeat, until the LLM reports completion (`NoOp`) or the
+/// feedback fact → repeat, until the LLM reports completion via a termination
 /// step cap is exhausted.
 ///
 /// When the job carries pinned context (M2.5), its facts are prepended to
@@ -1097,11 +1097,27 @@ fn execute_impl_job(
                 }
             };
 
-        if run_result.action == Action::NoOp {
-            return StepResult::Success {
-                description: format!("Goal complete after {step} step(s)"),
-                artifacts,
-            };
+        match &run_result.action {
+            Action::TaskSolved { summary } => {
+                return StepResult::Success {
+                    description: summary.clone(),
+                    artifacts,
+                };
+            }
+            Action::InsufficientData { question } => {
+                return StepResult::Escalated {
+                    description: format!("Need more information: {question}"),
+                    question: question.clone(),
+                };
+            }
+            Action::TaskFailed { reason } => {
+                return StepResult::Failure {
+                    description: format!("Task failed: {reason}"),
+                    reason: reason.clone(),
+                    recoverable: false,
+                };
+            }
+            _ => { /* continue processing normally */ }
         }
 
         // M2.7: the tool executor blocked this action — escalate to Main.
@@ -1133,7 +1149,7 @@ fn execute_impl_job(
 
     StepResult::Failure {
         description: format!("Goal not complete after {max_impl_steps} step(s)"),
-        reason: "step limit reached before the LLM reported completion (NoOp)".to_string(),
+        reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
     }
 }
@@ -1268,7 +1284,9 @@ fn action_summary(action: &Action) -> String {
         Action::WriteFile { path, .. } => format!("WriteFile {path}"),
         Action::ListDirectory { path } => format!("ListDirectory {path}"),
         Action::RunCommand { command } => format!("RunCommand `{command}`"),
-        Action::NoOp => "NoOp".to_string(),
+        Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
+        Action::InsufficientData { question } => format!("InsufficientData: {question}"),
+        Action::TaskFailed { reason } => format!("TaskFailed: {reason}"),
     }
 }
 
@@ -1292,7 +1310,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    const NOOP_TRANSITION_JSON: &str = r#"{"action": "NoOp", "expected_state": "goal complete"}"#;
+    const TASKSOLVED_TRANSITION_JSON: &str = r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#;
     const TEST_MAX_IMPL_STEPS: usize = 4;
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
     const TEST_CHANNEL_CAPACITY: usize = 8;
@@ -1329,7 +1347,7 @@ mod tests {
                 .iter()
                 .rev()
                 .find_map(|entry| entry.as_ref().ok().copied())
-                .unwrap_or(NOOP_TRANSITION_JSON)
+                .unwrap_or(TASKSOLVED_TRANSITION_JSON)
                 .to_string();
             let deque: VecDeque<Result<String, IskinError>> = responses
                 .into_iter()
@@ -1402,7 +1420,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let orchestrator = make_orchestrator(
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1419,7 +1437,7 @@ mod tests {
             response.id
         );
         assert!(
-            response.text.contains("Goal complete after 1 step(s)"),
+            response.text.contains("goal complete"),
             "got: {}",
             response.text
         );
@@ -1436,7 +1454,7 @@ mod tests {
     async fn write_file_then_noop_reports_artifacts() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, NOOP_TRANSITION_JSON]);
+        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
         let orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
@@ -1447,7 +1465,7 @@ mod tests {
 
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
-            response.text.contains("Goal complete after 2 step(s)"),
+            response.text.contains("goal complete"),
             "got: {}",
             response.text
         );
@@ -1506,7 +1524,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let orchestrator = make_orchestrator(
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1548,7 +1566,7 @@ mod tests {
         let (outbound_sender, outbound_receiver) =
             mpsc::channel::<OutboundAgentMessage>(TEST_CHANNEL_CAPACITY);
         let orchestrator = make_orchestrator(
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1570,20 +1588,20 @@ mod tests {
     #[test]
     #[should_panic(expected = "max_impl_steps")]
     fn zero_step_cap_is_rejected_at_construction() {
-        make_orchestrator(Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)), 0);
+        make_orchestrator(Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)), 0);
     }
 
     #[test]
     fn build_outbound_response_success_lists_artifacts() {
         let step_result = StepResult::Success {
-            description: "Goal complete after 2 step(s)".to_string(),
+            description: "goal complete".to_string(),
             artifacts: vec!["Cargo.toml".to_string(), "src/main.rs".to_string()],
         };
         let response = build_outbound_response(&step_result);
         assert!(response.id.starts_with(RESPONSE_ID_PREFIX));
         assert_eq!(
             response.text,
-            "Goal complete after 2 step(s) (files: Cargo.toml, src/main.rs)"
+            "goal complete (files: Cargo.toml, src/main.rs)"
         );
     }
 
@@ -1591,7 +1609,7 @@ mod tests {
     fn build_outbound_response_failure_includes_reason() {
         let step_result = StepResult::Failure {
             description: "Goal not complete after 8 step(s)".to_string(),
-            reason: "step limit reached before the LLM reported completion (NoOp)".to_string(),
+            reason: "step limit reached before the LLM reported completion".to_string(),
             recoverable: true,
         };
         let response = build_outbound_response(&step_result);
@@ -1649,7 +1667,7 @@ mod tests {
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let orchestrator = make_orchestrator_with_fact_store(
             Arc::new(Mutex::new(Box::new(FailingFactStore))),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1677,12 +1695,12 @@ mod tests {
     #[tokio::test]
     async fn llm_error_then_success_reports_success() {
         // First call fails (survivable LLM error), second succeeds with
-        // NoOp — verifies the retry path recovers.
+        // TaskSolved — verifies the retry path recovers.
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let scripted = ScriptedLlmCaller::with_error(vec![
             Err(IskinError::Llm("transient failure".to_string())),
-            Ok(NOOP_TRANSITION_JSON),
+            Ok(TASKSOLVED_TRANSITION_JSON),
         ]);
         let orchestrator = make_orchestrator(Arc::new(scripted), 4);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1694,7 +1712,7 @@ mod tests {
 
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
-            response.text.contains("Goal complete after 2 step(s)"),
+            response.text.contains("goal complete"),
             "retry must succeed after a transient LLM error, got: {}",
             response.text
         );
@@ -1743,7 +1761,7 @@ mod tests {
         let (outbound_sender, outbound_receiver) =
             mpsc::channel::<OutboundAgentMessage>(TEST_CHANNEL_CAPACITY);
         let orchestrator = make_orchestrator(
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1793,11 +1811,11 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        // Planner returns a 2-step plan, the Impl LLM returns NoOp for
+        // Planner returns a 2-step plan, the Impl LLM returns TaskSolved for
         // every step — so both steps succeed and the plan completes.
         let orchestrator = make_orchestrator_with_planner(
             Arc::new(MockLlmCaller::new(TWO_STEP_PLAN_JSON)),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1830,7 +1848,7 @@ mod tests {
         // Planner LLM returns garbage — the planner rejects it.
         let orchestrator = make_orchestrator_with_planner(
             Arc::new(MockLlmCaller::new("not json")),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -1928,7 +1946,7 @@ mod tests {
         let statements = Arc::new(Mutex::new(Vec::new()));
         let mut agent_core = make_recording_agent_core(
             Arc::clone(&statements),
-            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Box::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
         );
         let mut tool_executor = MockToolExecutor::new();
         let pinned = iskin_types::pinned::PinnedContext {
@@ -1959,8 +1977,8 @@ mod tests {
     #[test]
     fn pinned_facts_are_reinjected_on_every_step() {
         let statements = Arc::new(Mutex::new(Vec::new()));
-        // WriteFile then NoOp → the job takes two `run_once` steps.
-        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, NOOP_TRANSITION_JSON]);
+        // WriteFile then TaskSolved → the job takes two `run_once` steps.
+        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
         let mut agent_core = make_recording_agent_core(Arc::clone(&statements), Box::new(scripted));
         let mut tool_executor = MockToolExecutor::new();
         let pinned = iskin_types::pinned::PinnedContext {
@@ -1997,7 +2015,7 @@ mod tests {
         let statements = Arc::new(Mutex::new(Vec::new()));
         let mut agent_core = make_recording_agent_core(
             Arc::clone(&statements),
-            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Box::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
         );
         let mut tool_executor = MockToolExecutor::new();
 
@@ -2051,11 +2069,11 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        // Decomposer returns Ready, Impl returns NoOp — the decomposed
+        // Decomposer returns Ready, Impl returns TaskSolved — the decomposed
         // intent reaches Main and the job completes.
         let orchestrator = make_orchestrator_with_intent_decomposer(
             Arc::new(MockLlmCaller::new(DECOMPOSE_READY_JSON)),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -2069,7 +2087,7 @@ mod tests {
         // The Impl worker received the decomposed intent (not the raw text)
         // and completed successfully.
         assert!(
-            response.text.contains("Goal complete after 1 step(s)"),
+            response.text.contains("goal complete"),
             "decomposed intent must reach Main and complete, got: {}",
             response.text
         );
@@ -2091,7 +2109,7 @@ mod tests {
         // user and the Impl LLM must never be called.
         let orchestrator = make_orchestrator_with_intent_decomposer(
             Arc::new(MockLlmCaller::new(DECOMPOSE_CLARIFY_JSON)),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -2128,7 +2146,7 @@ mod tests {
         // No decomposer — the raw user text goes straight to Main. This is
         // the existing M2.3 behavior that M2.6 preserves.
         let orchestrator = make_orchestrator(
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -2140,7 +2158,7 @@ mod tests {
 
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
-            response.text.contains("Goal complete after 1 step(s)"),
+            response.text.contains("goal complete"),
             "no-decomposer path must still work, got: {}",
             response.text
         );
@@ -2163,7 +2181,7 @@ mod tests {
             ScriptedLlmCaller::new(&[DECOMPOSE_CLARIFY_JSON, DECOMPOSE_READY_JSON]);
         let orchestrator = make_orchestrator_with_intent_decomposer(
             Arc::new(decomposer_llm),
-            Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -2191,7 +2209,7 @@ mod tests {
 
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
-            response.text.contains("Goal complete after 1 step(s)"),
+            response.text.contains("goal complete"),
             "after clarification, the resolved intent must reach Main, got: {}",
             response.text
         );
@@ -2267,7 +2285,7 @@ mod tests {
         });
         SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
-            llm_caller: Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            llm_caller: Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             selector: Arc::new(MockSelector::new(Vec::new())),
             entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
@@ -2443,7 +2461,7 @@ mod tests {
         }
     }
 
-    /// LLM caller that always returns a WriteFile action (never NoOp),
+    /// LLM caller that always returns a WriteFile action (never a termination action),
     /// causing every leaf to exhaust its step cap and fail.
     struct NeverCompleteLlmCaller;
 
@@ -2519,7 +2537,7 @@ mod tests {
 
     // ── M2.7 failure & escalation tests ─────────────────────────────
 
-    /// An Impl LLM that always returns WriteFile (never NoOp), plus a
+    /// An Impl LLM that always returns WriteFile (never a termination action), plus a
     /// MockToolExecutor that returns ConfirmationRequired for RunCommand.
     /// This simulates a leaf that escalates due to a blocked action.
     struct EscalatingLlmCaller;
@@ -2550,7 +2568,7 @@ mod tests {
                         reason: "path escapes workspace".to_string(),
                     })
                 }
-                _ => Ok(ActionResult::NoOp),
+                _ => Ok(ActionResult::ReadFile(String::new())),
             }
         }
     }
@@ -2625,7 +2643,7 @@ mod tests {
                     })
                 } else {
                     Ok(LlmResponse {
-                        text: r#"{"action": "NoOp", "expected_state": "goal complete"}"#
+                        text: r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#
                             .to_string(),
                     })
                 }
@@ -2700,7 +2718,7 @@ mod tests {
 
         let shared = SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
-            llm_caller: Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            llm_caller: Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             selector: Arc::new(MockSelector::new(Vec::new())),
             entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),

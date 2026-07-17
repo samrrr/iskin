@@ -64,7 +64,9 @@ fn action_name(action: &Action) -> String {
         Action::WriteFile { path, .. } => format!("WriteFile({path})"),
         Action::ListDirectory { path } => format!("ListDirectory({path})"),
         Action::RunCommand { command } => format!("RunCommand({command})"),
-        Action::NoOp => "NoOp".to_string(),
+        Action::TaskSolved { summary } => format!("TaskSolved({summary})"),
+        Action::InsufficientData { question } => format!("InsufficientData({question})"),
+        Action::TaskFailed { reason } => format!("TaskFailed({reason})"),
     }
 }
 
@@ -318,7 +320,11 @@ impl ToolExecutor for ToolExecutorImpl {
             Action::WriteFile { path, content } => self.handle_write_file(path, content),
             Action::ListDirectory { path } => self.handle_list_directory(path),
             Action::RunCommand { command } => self.handle_run_command(command),
-            Action::NoOp => Ok(ActionResult::NoOp),
+            Action::TaskSolved { summary } => Ok(ActionResult::TaskSolved(summary.clone())),
+            Action::InsufficientData { question } => {
+                Ok(ActionResult::InsufficientData(question.clone()))
+            }
+            Action::TaskFailed { reason } => Ok(ActionResult::TaskFailed(reason.clone())),
         }
     }
 }
@@ -704,19 +710,48 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // ── NoOp ─────────────────────────────────────────────────────────
+    // ── TaskSolved ────────────────────────────────────────────────────
 
     #[test]
-    fn test_noop() {
+    fn test_tasksolved() {
         let (mut executor, _temp_dir) = executor_with_file("x.txt", "x");
 
         let result = executor
-            .execute(&Action::NoOp)
-            .expect("noop should succeed");
+            .execute(&Action::TaskSolved {
+                summary: "completed".to_string(),
+            })
+            .expect("TaskSolved should succeed");
 
-        assert_eq!(result, ActionResult::NoOp);
+        assert_eq!(result, ActionResult::TaskSolved("completed".to_string()));
         assert!(result.is_success());
-        assert!(result.summary().is_empty());
+    }
+
+    #[test]
+    fn test_insufficient_data() {
+        let (mut executor, _temp_dir) = executor_with_file("x.txt", "x");
+
+        let result = executor
+            .execute(&Action::InsufficientData {
+                question: "which file?".to_string(),
+            })
+            .expect("InsufficientData should succeed");
+
+        assert!(result.is_success());
+        assert!(result.summary().contains("which file?"));
+    }
+
+    #[test]
+    fn test_task_failed() {
+        let (mut executor, _temp_dir) = executor_with_file("x.txt", "x");
+
+        let result = executor
+            .execute(&Action::TaskFailed {
+                reason: "permission denied".to_string(),
+            })
+            .expect("TaskFailed should succeed");
+
+        assert!(result.is_success());
+        assert!(result.summary().contains("permission denied"));
     }
 
     // ── path escape rejection ────────────────────────────────────────

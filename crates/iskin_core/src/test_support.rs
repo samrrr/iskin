@@ -147,7 +147,7 @@ impl MockToolExecutor {
 impl ToolExecutor for MockToolExecutor {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
         self.calls.push(action.clone());
-        Ok(ActionResult::NoOp)
+        Ok(ActionResult::ReadFile(String::new()))
     }
 }
 

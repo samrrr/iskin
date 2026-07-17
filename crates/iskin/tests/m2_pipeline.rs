@@ -197,16 +197,16 @@ impl EntityGraph for EmptyEntityGraph {
 
 // ── Mock tool executor ────────────────────────────────────────────────────
 
-/// Tool executor that always returns NoOp — all actions succeed silently.
-struct NoOpToolExecutor;
+/// Tool executor that always returns success — all actions succeed silently.
+struct SuccessToolExecutor;
 
-impl ToolExecutor for NoOpToolExecutor {
+impl ToolExecutor for SuccessToolExecutor {
     fn execute(&mut self, _action: &Action) -> Result<ActionResult, IskinError> {
-        Ok(ActionResult::NoOp)
+        Ok(ActionResult::ReadFile(String::new()))
     }
 }
 
-/// Tool executor that returns ConfirmationRequired for RunCommand, NoOp
+/// Tool executor that returns ConfirmationRequired for RunCommand, success
 /// for everything else. Used to test the escalation path.
 struct EscalatingToolExecutor;
 
@@ -217,7 +217,7 @@ impl ToolExecutor for EscalatingToolExecutor {
                 action: action.clone(),
                 reason: "shell command requires confirmation".to_string(),
             }),
-            _ => Ok(ActionResult::NoOp),
+            _ => Ok(ActionResult::ReadFile(String::new())),
         }
     }
 }
@@ -287,8 +287,8 @@ const TWO_STEP_PLAN_JSON: &str = r#"{"goal": "Add unit tests for iskin_core", "s
     {"id": "s2", "description": "Run cargo test to verify all tests pass"}
 ]}"#;
 
-/// Impl LLM response: the task is done — NoOp.
-const IMPL_NOOP_JSON: &str = r#"{"action": "NoOp", "expected_state": "goal complete"}"#;
+/// Impl LLM response: the task is done.
+const IMPL_TASKSOLVED_JSON: &str = r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#;
 
 /// Impl LLM response: RunCommand that the EscalatingToolExecutor will block.
 const IMPL_RUN_COMMAND_JSON: &str = r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#;
@@ -305,8 +305,8 @@ async fn happy_path_user_message_completes_plan_successfully() {
     let components = make_components(
         Arc::new(FixedLlmCaller::new(DECOMPOSE_READY_JSON)),
         Arc::new(FixedLlmCaller::new(TWO_STEP_PLAN_JSON)),
-        Arc::new(FixedLlmCaller::new(IMPL_NOOP_JSON)),
-        Box::new(NoOpToolExecutor),
+        Arc::new(FixedLlmCaller::new(IMPL_TASKSOLVED_JSON)),
+        Box::new(SuccessToolExecutor),
     );
     let orchestrator = Orchestrator::new(components);
     let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -370,7 +370,7 @@ async fn ambiguous_message_triggers_clarification_sans_planner_call() {
         )),
         counting_planner,
         Arc::new(ErrorLlmCaller), // impl LLM — must never be reached
-        Box::new(NoOpToolExecutor),
+        Box::new(SuccessToolExecutor),
     );
     let orchestrator = Orchestrator::new(components);
     let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -426,7 +426,7 @@ async fn plan_with_too_many_steps_is_rejected_with_failure() {
         Arc::new(FixedLlmCaller::new(DECOMPOSE_READY_JSON)),
         Arc::new(FixedLlmCaller::new(&too_many_steps_plan)),
         Arc::new(ErrorLlmCaller), // impl LLM — must never be reached
-        Box::new(NoOpToolExecutor),
+        Box::new(SuccessToolExecutor),
     );
     let orchestrator = Orchestrator::new(components);
     let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -555,8 +555,8 @@ async fn decomposer_receives_correct_prompt_with_user_message() {
     let components = make_components(
         decomposer_llm,
         Arc::new(FixedLlmCaller::new(TWO_STEP_PLAN_JSON)),
-        Arc::new(FixedLlmCaller::new(IMPL_NOOP_JSON)),
-        Box::new(NoOpToolExecutor),
+        Arc::new(FixedLlmCaller::new(IMPL_TASKSOLVED_JSON)),
+        Box::new(SuccessToolExecutor),
     );
     let orchestrator = Orchestrator::new(components);
     let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
@@ -628,8 +628,8 @@ async fn planner_receives_correct_prompt_with_goal_string() {
             r#"{"status": "ready", "intent": "Fix the build errors in iskin_core"}"#,
         )),
         planner_llm,
-        Arc::new(FixedLlmCaller::new(IMPL_NOOP_JSON)),
-        Box::new(NoOpToolExecutor),
+        Arc::new(FixedLlmCaller::new(IMPL_TASKSOLVED_JSON)),
+        Box::new(SuccessToolExecutor),
     );
     let orchestrator = Orchestrator::new(components);
     let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));

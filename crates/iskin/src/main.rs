@@ -49,7 +49,7 @@ const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current directory. \
      Write Cargo.toml and src/main.rs (paths relative to the workspace root, \
      one WriteFile action per file). Then run `cargo build` with RunCommand \
-     to verify it compiles. Once the build has succeeded, respond with NoOp.";
+     to verify it compiles. Once the build has succeeded, respond with TaskSolved.";
 
 // ── CLI ──────────────────────────────────────────────────────────────────
 
@@ -319,7 +319,7 @@ fn build_orchestrator_components(
 // ── Demo pipeline ────────────────────────────────────────────────────────
 
 /// Wire all crates together and loop the pipeline until the LLM reports the
-/// goal complete (NoOp) or `MAX_STEPS` is exhausted.
+/// goal complete (termination action) or `MAX_STEPS` is exhausted.
 fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), IskinError> {
     let api_key = &user_config.api_key;
 
@@ -440,8 +440,10 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
             truncate_chars(&result.action_result.summary(), RESULT_SUMMARY_MAX_CHARS)
         );
 
-        if result.action == Action::NoOp {
-            println!("\niskin demo: goal reported complete (NoOp) after {step} step(s)");
+        if let Action::TaskSolved { summary } = &result.action {
+            println!(
+                "\niskin demo: goal reported complete (TaskSolved: {summary}) after {step} step(s)"
+            );
             println!(
                 "check {} for the generated project",
                 workspace_root.display()
@@ -502,7 +504,9 @@ fn action_summary(action: &Action) -> String {
         Action::WriteFile { path, .. } => format!("WriteFile {path}"),
         Action::ListDirectory { path } => format!("ListDirectory {path}"),
         Action::RunCommand { command } => format!("RunCommand `{command}`"),
-        Action::NoOp => "NoOp".to_string(),
+        Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
+        Action::InsufficientData { question } => format!("InsufficientData: {question}"),
+        Action::TaskFailed { reason } => format!("TaskFailed: {reason}"),
     }
 }
 
