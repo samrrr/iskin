@@ -10,6 +10,7 @@ pub mod env;
 pub mod fact;
 pub mod goal;
 pub mod relation;
+pub mod selection;
 pub mod stream;
 pub mod traits;
 
@@ -18,6 +19,7 @@ pub use env::{FileEntry, FileMetadata};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
 pub use relation::Relation;
+pub use selection::{FactScores, RankedFacts, ScoredFact};
 pub use stream::{PinnedContext, Plan, PlanStep, StepResult, StreamId, StreamKind, StreamMessage};
 pub use traits::{IskinError, Stream};
 

@@ -6,6 +6,7 @@ use crate::action::{Action, ActionResult};
 use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact, FactId};
 use crate::goal::Goal;
+use crate::selection::RankedFacts;
 use crate::stream::{StreamId, StreamKind, StreamMessage};
 
 /// Errors shared by the trait boundaries.
@@ -16,6 +17,8 @@ pub enum IskinError {
     Storage(String),
     #[error("llm error: {0}")]
     Llm(String),
+    #[error("LLM unavailable: {0}")]
+    Unavailable(String),
     #[error("environment error: {0}")]
     Env(String),
     #[error("tool error: {0}")]
@@ -28,6 +31,10 @@ pub trait FactStore {
     fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError>;
     /// All stored facts. The selector scans these to score relevance.
     fn all(&self) -> Result<Vec<Fact>, IskinError>;
+    /// Increment the access count of the fact identified by `id`. Used by
+    /// the selector to track which facts appear in LLM context ("hot").
+    /// No-op if the fact does not exist.
+    fn touch(&mut self, id: FactId) -> Result<(), IskinError>;
     // TODO: query by entity / kind / time window, decay refresh,
     // contradiction flagging, "as of" versioned queries.
 }
@@ -86,14 +93,19 @@ pub trait ToolExecutor {
 
 /// Push-based context selection. Implemented by `iskin_selector`.
 pub trait Selector {
-    /// Pick the facts relevant to `goal` from `fact_store`, expanding over
-    /// `entity_graph` to reach facts bound to related entities.
+    /// Rank non-expired facts from `fact_store` into four lists:
+    /// Fresh (recency), Trusted (confidence), Hot (access frequency),
+    /// and Best (weighted combination).
+    ///
+    /// Facts with `valid_until` in the past are never returned. Facts
+    /// selected for the `best` list have their access counts bumped via
+    /// `FactStore::touch` — that is why `fact_store` is mutable.
     fn select(
         &self,
         goal: &Goal,
-        fact_store: &dyn FactStore,
+        fact_store: &mut dyn FactStore,
         entity_graph: &dyn EntityGraph,
-    ) -> Result<Vec<Fact>, IskinError>;
+    ) -> Result<RankedFacts, IskinError>;
 }
 
 /// A stream — a running component of the IskIn architecture.

@@ -141,9 +141,7 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
     let ingress = IngressEngine::new(Box::new(ingress_llm), vec![session_entity]);
 
     let core_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
-    let selector = PushSelector {
-        max_facts: SELECTOR_MAX_FACTS,
-    };
+    let selector = PushSelector::new(SELECTOR_MAX_FACTS);
     let mut core = AgentCore::new(
         Box::new(world_model),
         Box::new(core_llm),

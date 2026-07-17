@@ -97,6 +97,7 @@ impl IngressEngine {
             valid_from: None,
             valid_until: None,
             recorded_at,
+            access_count: 0,
         }
     }
 }

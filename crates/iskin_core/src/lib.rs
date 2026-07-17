@@ -83,21 +83,21 @@ impl AgentCore {
         }
 
         // 2. Select context — push-based, selector decides what is relevant
-        let mut context_facts =
+        let mut ranked =
             self.selector
-                .select(goal, self.fact_store.as_ref(), self.entity_graph.as_ref())?;
+                .select(goal, self.fact_store.as_mut(), self.entity_graph.as_ref())?;
 
-        // 3. Enforce system-wide limit: the selector may have its own cap,
-        //    but AgentCore applies the configured hard limit regardless (D5).
-        //    This is a defense-in-depth measure — even if a selector
-        //    implementation is misconfigured, the prompt size is bounded.
+        // 3. Enforce system-wide limit per-ranked-list: the selector may
+        //    have its own cap, but AgentCore applies the configured hard
+        //    limit regardless (D5). Each list is truncated independently.
         let max_facts = self.limits.max_context_facts;
-        if context_facts.len() > max_facts {
-            context_facts.truncate(max_facts);
-        }
+        ranked.fresh.truncate(max_facts);
+        ranked.trusted.truncate(max_facts);
+        ranked.hot.truncate(max_facts);
+        ranked.best.truncate(max_facts);
 
-        // 4. Build prompt from goal + context facts + available actions
-        let prompt = build_prompt(goal, &context_facts);
+        // 4. Build prompt from goal + ranked facts + available actions
+        let prompt = build_prompt(goal, &ranked);
 
         // 5. Call LLM — typed state transition
         let request = LlmRequest { prompt };
@@ -137,23 +137,72 @@ impl AgentCore {
 
 /// Assemble the action selection prompt for the LLM.
 ///
-/// Formats the context facts into a text list (the prompt template in
-/// `iskin_prompts` is pure text and knows nothing about `Fact`), then
-/// renders the template with the goal, context, and available actions.
-/// The LLM responds with a `Transition` — an action to take and the
-/// expected world state afterwards.
-fn build_prompt(goal: &Goal, context_facts: &[Fact]) -> String {
-    let context_text = if context_facts.is_empty() {
-        "(none)".to_string()
-    } else {
-        context_facts
+/// Formats the four ranked fact lists (Fresh, Trusted, Hot, Best) into a
+/// text block. The prompt template in `iskin_prompts` is pure text and knows
+/// nothing about `Fact`. The LLM responds with a `Transition` — an action to
+/// take and the expected world state afterwards.
+fn build_prompt(goal: &Goal, ranked: &iskin_types::RankedFacts) -> String {
+    let context_text = format_ranked_context(ranked);
+    render_core_prompt(&goal.statement, &context_text, ACTIONS_DESCRIPTION)
+}
+
+/// Render the four ranked lists as a human-readable context block for the
+/// LLM prompt. Best-list entries include their component scores.
+fn format_ranked_context(ranked: &iskin_types::RankedFacts) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if !ranked.fresh.is_empty() {
+        let fresh_lines: Vec<String> = ranked
+            .fresh
             .iter()
             .map(|fact| format!("- {}", fact.statement))
-            .collect::<Vec<String>>()
-            .join("\n")
-    };
+            .collect();
+        parts.push(format!("## Fresh Facts\n{}", fresh_lines.join("\n")));
+    }
 
-    render_core_prompt(&goal.statement, &context_text, ACTIONS_DESCRIPTION)
+    if !ranked.trusted.is_empty() {
+        let trusted_lines: Vec<String> = ranked
+            .trusted
+            .iter()
+            .map(|fact| format!("- {}", fact.statement))
+            .collect();
+        parts.push(format!("## Trusted Facts\n{}", trusted_lines.join("\n")));
+    }
+
+    if !ranked.hot.is_empty() {
+        let hot_lines: Vec<String> = ranked
+            .hot
+            .iter()
+            .map(|fact| format!("- {}", fact.statement))
+            .collect();
+        parts.push(format!("## Hot Facts\n{}", hot_lines.join("\n")));
+    }
+
+    if !ranked.best.is_empty() {
+        let best_lines: Vec<String> = ranked
+            .best
+            .iter()
+            .map(|scored| {
+                format!(
+                    "- {} (fresh {:.2}, trusted {:.2}, hot {:.2})",
+                    scored.fact.statement,
+                    scored.scores.fresh,
+                    scored.scores.trusted,
+                    scored.scores.hot
+                )
+            })
+            .collect();
+        parts.push(format!(
+            "## Best Facts (combined)\n{}",
+            best_lines.join("\n")
+        ));
+    }
+
+    if parts.is_empty() {
+        "(none)".to_string()
+    } else {
+        parts.join("\n\n")
+    }
 }
 
 /// Parse the LLM's raw text response into a typed `Transition`.
@@ -293,10 +342,15 @@ mod tests {
         fn all(&self) -> Result<Vec<Fact>, IskinError> {
             Ok(self.facts.values().cloned().collect())
         }
+
+        fn touch(&mut self, _id: FactId) -> Result<(), IskinError> {
+            Ok(())
+        }
     }
 
     /// Selector that returns a fixed set of facts, ignoring goal and entity
-    /// graph.
+    /// graph. All four ranked lists contain the same facts; best entries
+    /// get dummy 1.0 scores.
     struct MockSelector {
         facts: Vec<Fact>,
     }
@@ -311,10 +365,31 @@ mod tests {
         fn select(
             &self,
             _goal: &Goal,
-            _fact_store: &dyn FactStore,
+            _fact_store: &mut dyn FactStore,
             _entity_graph: &dyn EntityGraph,
-        ) -> Result<Vec<Fact>, IskinError> {
-            Ok(self.facts.clone())
+        ) -> Result<iskin_types::RankedFacts, IskinError> {
+            use iskin_types::{FactScores, RankedFacts, ScoredFact};
+
+            let scored: Vec<ScoredFact> = self
+                .facts
+                .iter()
+                .map(|fact| ScoredFact {
+                    fact: fact.clone(),
+                    scores: FactScores {
+                        fresh: 1.0,
+                        trusted: 1.0,
+                        hot: 1.0,
+                        combined: 1.0,
+                    },
+                })
+                .collect();
+
+            Ok(RankedFacts {
+                fresh: self.facts.clone(),
+                trusted: self.facts.clone(),
+                hot: self.facts.clone(),
+                best: scored,
+            })
         }
     }
 
@@ -436,6 +511,7 @@ mod tests {
             valid_from: None,
             valid_until: None,
             recorded_at: 1_000_000_000,
+            access_count: 0,
         }
     }
 
@@ -448,22 +524,47 @@ mod tests {
     const VALID_WRITE_FILE_JSON: &str = r#"{"action": {"WriteFile": {"path": "/tmp/out.txt", "content": "hello"}}, "expected_state": "File /tmp/out.txt contains hello"}"#;
 
     // ------------------------------------------------------------------
-    // build_prompt tests
+    // build_prompt / format_ranked_context tests
     // ------------------------------------------------------------------
 
     #[test]
     fn test_build_prompt_includes_goal_and_facts() {
+        use iskin_types::{FactScores, RankedFacts, ScoredFact};
+
         let goal = make_goal();
         let facts = vec![
             make_fact(1, "build.rs line 42 fails with type error"),
             make_fact(2, "Foo was renamed to Baz in commit abc123"),
         ];
+        let scored: Vec<ScoredFact> = facts
+            .iter()
+            .map(|fact| ScoredFact {
+                fact: fact.clone(),
+                scores: FactScores {
+                    fresh: 0.9,
+                    trusted: 0.95,
+                    hot: 0.3,
+                    combined: 0.8,
+                },
+            })
+            .collect();
+        let ranked = RankedFacts {
+            fresh: facts.clone(),
+            trusted: facts.clone(),
+            hot: facts.clone(),
+            best: scored,
+        };
 
-        let prompt = build_prompt(&goal, &facts);
+        let prompt = build_prompt(&goal, &ranked);
 
         assert!(prompt.contains("Find and fix the build error"));
+        assert!(prompt.contains("Fresh Facts"));
+        assert!(prompt.contains("Trusted Facts"));
+        assert!(prompt.contains("Hot Facts"));
+        assert!(prompt.contains("Best Facts"));
         assert!(prompt.contains("build.rs line 42 fails with type error"));
         assert!(prompt.contains("Foo was renamed to Baz in commit abc123"));
+        assert!(prompt.contains("(fresh 0.90, trusted 0.95, hot 0.30)"));
         assert!(prompt.contains("ReadFile"));
         assert!(prompt.contains("WriteFile"));
         assert!(prompt.contains("RunCommand"));
@@ -472,14 +573,37 @@ mod tests {
     }
 
     #[test]
-    fn test_build_prompt_empty_facts() {
+    fn test_build_prompt_empty_ranked_facts() {
         let goal = make_goal();
-        let facts: Vec<Fact> = Vec::new();
+        let ranked = iskin_types::RankedFacts::default();
 
-        let prompt = build_prompt(&goal, &facts);
+        let prompt = build_prompt(&goal, &ranked);
 
         assert!(prompt.contains("(none)"));
         assert!(prompt.contains("Find and fix the build error"));
+    }
+
+    #[test]
+    fn test_format_ranked_context_only_fresh() {
+        use iskin_types::RankedFacts;
+
+        let ranked = RankedFacts {
+            fresh: vec![make_fact(1, "just happened")],
+            ..RankedFacts::default()
+        };
+        let text = format_ranked_context(&ranked);
+        assert!(text.contains("Fresh Facts"));
+        assert!(text.contains("just happened"));
+        assert!(!text.contains("Trusted Facts"));
+        assert!(!text.contains("Hot Facts"));
+        assert!(!text.contains("Best Facts"));
+    }
+
+    #[test]
+    fn test_format_ranked_context_all_empty() {
+        let ranked = iskin_types::RankedFacts::default();
+        let text = format_ranked_context(&ranked);
+        assert_eq!(text, "(none)");
     }
 
     // ------------------------------------------------------------------

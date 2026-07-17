@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use iskin_types::traits::{EntityGraph, FactStore, IskinError};
-use iskin_types::{Entity, EntityId, Fact, FactId, Relation};
+use iskin_types::{Entity, EntityId, Fact, FactId, Relation, Timestamp};
 
 /* -------------------------------------------------------------------------- */
 /*  Snapshot — JSON-friendly intermediate struct with string map keys          */
@@ -270,6 +270,18 @@ impl WorldModel {
         Ok(())
     }
 
+    /// Return all facts whose `valid_until` is in the past — expired
+    /// facts hidden from normal selection. Tool-only retrieval path.
+    pub fn get_expired_facts(&self, now: Timestamp) -> Vec<&Fact> {
+        let mut expired: Vec<&Fact> = self
+            .facts
+            .values()
+            .filter(|fact| fact.is_expired_at(now))
+            .collect();
+        expired.sort_by_key(|fact| fact.id.0);
+        expired
+    }
+
     /// Return all facts that reference the given entity.
     pub fn facts_by_entity(&self, id: EntityId) -> Vec<&Fact> {
         self.facts
@@ -408,6 +420,14 @@ impl FactStore for WorldModel {
         all_facts.sort_by_key(|fact| fact.id.0);
         Ok(all_facts)
     }
+
+    fn touch(&mut self, id: FactId) -> Result<(), IskinError> {
+        if let Some(fact) = self.facts.get_mut(&id) {
+            fact.access_count = fact.access_count.saturating_add(1);
+            self.save()?;
+        }
+        Ok(())
+    }
 }
 
 impl EntityGraph for WorldModel {
@@ -488,6 +508,7 @@ mod tests {
             valid_from: None,
             valid_until: None,
             recorded_at: 42,
+            access_count: 0,
         }
     }
 

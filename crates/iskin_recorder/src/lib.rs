@@ -143,6 +143,7 @@ impl MemoryRecorder {
             valid_from: Some(recorded_at),
             valid_until: None,
             recorded_at,
+            access_count: 0,
         }
     }
 }
@@ -201,6 +202,13 @@ mod tests {
 
         fn all(&self) -> Result<Vec<Fact>, IskinError> {
             Ok(self.facts.clone())
+        }
+
+        fn touch(&mut self, id: FactId) -> Result<(), IskinError> {
+            if let Some(fact) = self.facts.iter_mut().find(|f| f.id == id) {
+                fact.access_count = fact.access_count.saturating_add(1);
+            }
+            Ok(())
         }
     }
 
