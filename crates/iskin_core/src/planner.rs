@@ -51,13 +51,13 @@ struct RawStep {
 /// Carries its own `LlmCaller` — the main stream uses this to call the LLM
 /// for planning, independently of the Impl worker's pipeline.
 pub struct Planner {
-    llm: Box<dyn LlmCaller + Send + Sync>,
+    llm: Arc<dyn LlmCaller + Send + Sync>,
     limits: Arc<Limits>,
 }
 
 impl Planner {
     /// Build a planner with its own LLM caller and the system-wide limits.
-    pub fn new(llm: Box<dyn LlmCaller + Send + Sync>, limits: Arc<Limits>) -> Self {
+    pub fn new(llm: Arc<dyn LlmCaller + Send + Sync>, limits: Arc<Limits>) -> Self {
         Self { llm, limits }
     }
 
@@ -196,7 +196,7 @@ mod tests {
         vec![EntityId(1)]
     }
 
-    fn make_planner(llm: Box<dyn LlmCaller + Send + Sync>) -> Planner {
+    fn make_planner(llm: Arc<dyn LlmCaller + Send + Sync>) -> Planner {
         Planner::new(llm, test_limits())
     }
 
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn planner_builds_correct_plan_graph() {
-        let planner = make_planner(Box::new(MockLlmCaller::new(valid_plan_json())));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(valid_plan_json())));
         let plan = planner
             .plan("test intent", make_entities())
             .expect("plan must be built");
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn planner_passes_entities_to_leaves() {
         let entities = vec![EntityId(42), EntityId(7)];
-        let planner = make_planner(Box::new(MockLlmCaller::new(valid_plan_json())));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(valid_plan_json())));
         let plan = planner
             .plan("test", entities.clone())
             .expect("plan must be built");
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn planner_rejects_empty_plan() {
         let empty = r#"{"goal": "nothing", "steps": []}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(empty)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(empty)));
         let error = planner
             .plan("do nothing", make_entities())
             .expect_err("empty steps must be rejected");
@@ -330,7 +330,7 @@ mod tests {
             r#"{{"goal": "huge", "steps": [{}]}}"#,
             steps_json.join(", ")
         );
-        let planner = make_planner(Box::new(MockLlmCaller::new(&too_many)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(&too_many)));
         let error = planner
             .plan("do everything", make_entities())
             .expect_err("11 steps must be rejected");
@@ -348,7 +348,7 @@ mod tests {
             {"id": "s1", "description": "first"},
             {"id": "s1", "description": "duplicate"}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(dup)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(dup)));
         let error = planner
             .plan("test", make_entities())
             .expect_err("duplicate step ids must be rejected");
@@ -365,7 +365,7 @@ mod tests {
         let empty_goal = r#"{"goal": "   ", "steps": [
             {"id": "s1", "description": "first"}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(empty_goal)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(empty_goal)));
         let error = planner
             .plan("test", make_entities())
             .expect_err("whitespace-only goal must be rejected");
@@ -382,7 +382,7 @@ mod tests {
         let empty_id = r#"{"goal": "test", "steps": [
             {"id": "", "description": "bad step"}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(empty_id)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(empty_id)));
         let error = planner
             .plan("test", make_entities())
             .expect_err("empty step id must be rejected");
@@ -399,7 +399,7 @@ mod tests {
         let empty_desc = r#"{"goal": "test", "steps": [
             {"id": "s1", "description": "  "}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(empty_desc)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(empty_desc)));
         let error = planner
             .plan("test", make_entities())
             .expect_err("empty step description must be rejected");
@@ -417,7 +417,7 @@ mod tests {
             {"id": "s1", "description": "first"},
             {"id": "root", "description": "bad step"}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(root_id)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(root_id)));
         let error = planner
             .plan("test", make_entities())
             .expect_err("'root' as step id must be rejected");
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn planner_propagates_llm_error() {
         use crate::test_support::MockLlmCallerError;
-        let planner = make_planner(Box::new(MockLlmCallerError));
+        let planner = make_planner(Arc::new(MockLlmCallerError));
         let error = planner
             .plan("test", make_entities())
             .expect_err("LLM error must be propagated");
@@ -449,7 +449,7 @@ mod tests {
         let single = r#"{"goal": "build", "steps": [
             {"id": "s1", "description": "cargo build"}
         ]}"#;
-        let planner = make_planner(Box::new(MockLlmCaller::new(single)));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(single)));
         let plan = planner
             .plan("build", make_entities())
             .expect("single-step plan must be valid");
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn planner_two_step_plan_has_single_edge() {
-        let planner = make_planner(Box::new(MockLlmCaller::new(two_step_plan_json())));
+        let planner = make_planner(Arc::new(MockLlmCaller::new(two_step_plan_json())));
         let plan = planner
             .plan("hello", make_entities())
             .expect("two-step plan must be valid");

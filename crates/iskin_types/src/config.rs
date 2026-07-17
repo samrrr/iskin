@@ -30,6 +30,13 @@ fn default_max_plan_depth() -> usize {
     DEFAULT_MAX_PLAN_DEPTH
 }
 
+/// Default cap on concurrent Impl streams (plan-model.md — M2.9).
+const DEFAULT_MAX_PARALLEL_IMPLS: usize = 4;
+
+fn default_max_parallel_impls() -> usize {
+    DEFAULT_MAX_PARALLEL_IMPLS
+}
+
 /// Workspace paths — process-wide infrastructure. Identical for every
 /// layer and every reasoning stream, immutable for the process lifetime.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -118,6 +125,11 @@ pub struct Limits {
     /// further decomposition is allowed.
     #[serde(default = "default_max_plan_depth")]
     pub max_plan_depth: usize,
+    /// Maximum number of Impl streams running concurrently (M2.9).
+    /// Independent plan leaves spawn in parallel up to this cap.
+    /// A value of 1 forces sequential fallback behaviour.
+    #[serde(default = "default_max_parallel_impls")]
+    pub max_parallel_impls: usize,
 }
 
 impl Limits {
@@ -130,6 +142,7 @@ impl Limits {
             allow_shell_commands: false,
             max_group_children: DEFAULT_MAX_GROUP_CHILDREN,
             max_plan_depth: DEFAULT_MAX_PLAN_DEPTH,
+            max_parallel_impls: DEFAULT_MAX_PARALLEL_IMPLS,
         }
     }
 }

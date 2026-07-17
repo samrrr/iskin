@@ -5,6 +5,8 @@
 //! worker's and the Planner's) so the Conversation stream can decompose
 //! without borrowing any other stream's LLM.
 
+use std::sync::Arc;
+
 use iskin_prompts::render_intent_decomposition_prompt;
 use iskin_types::traits::{LlmCaller, LlmRequest};
 use iskin_types::DecomposedIntent;
@@ -37,12 +39,12 @@ struct RawDecompositionResponse {
 /// the LLM for intent decomposition, independently of the Impl worker and
 /// the Planner.
 pub struct IntentDecomposer {
-    llm: Box<dyn LlmCaller + Send + Sync>,
+    llm: Arc<dyn LlmCaller + Send + Sync>,
 }
 
 impl IntentDecomposer {
     /// Build an intent decomposer with its own LLM caller.
-    pub fn new(llm: Box<dyn LlmCaller + Send + Sync>) -> Self {
+    pub fn new(llm: Arc<dyn LlmCaller + Send + Sync>) -> Self {
         Self { llm }
     }
 
@@ -135,7 +137,7 @@ mod tests {
     use super::*;
     use crate::test_support::MockLlmCaller;
 
-    fn make_decomposer(llm: Box<dyn LlmCaller + Send + Sync>) -> IntentDecomposer {
+    fn make_decomposer(llm: Arc<dyn LlmCaller + Send + Sync>) -> IntentDecomposer {
         IntentDecomposer::new(llm)
     }
 
@@ -160,7 +162,7 @@ mod tests {
         let llm = MockLlmCaller::new(
             r#"{"status": "ready", "intent": "create a Rust crate called myapp with a hello world main.rs"}"#,
         );
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["create a hello world rust project".to_string()]);
         assert_eq!(
             result,
@@ -173,7 +175,7 @@ mod tests {
         let llm = MockLlmCaller::new(
             r#"{"status": "ready", "intent": "refactor the auth module", "constraints": ["use Rust", "keep backward compatibility", "add tests"]}"#,
         );
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer
             .decompose(&["refactor auth, use Rust, keep backward compat, add tests".to_string()]);
         assert_eq!(
@@ -190,7 +192,7 @@ mod tests {
         let llm = MockLlmCaller::new(
             r#"{"status": "clarify", "question": "What file or project should I fix?"}"#,
         );
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["fix it".to_string()]);
         assert_eq!(
             result,
@@ -206,7 +208,7 @@ mod tests {
             "\n```"
         );
         let llm = MockLlmCaller::new(fenced);
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["build".to_string()]);
         assert_eq!(result, intent("build the project with cargo"));
     }
@@ -214,7 +216,7 @@ mod tests {
     #[test]
     fn decomposer_falls_back_on_empty_intent() {
         let llm = MockLlmCaller::new(r#"{"status": "ready", "intent": ""}"#);
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["do something".to_string()]);
         assert_eq!(result, intent("do something"));
     }
@@ -222,7 +224,7 @@ mod tests {
     #[test]
     fn decomposer_falls_back_on_unknown_status() {
         let llm = MockLlmCaller::new(r#"{"status": "thinking", "intent": "maybe"}"#);
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["hello".to_string()]);
         assert_eq!(result, intent("hello"));
     }
@@ -232,7 +234,7 @@ mod tests {
         let llm = MockLlmCaller::new(
             r#"{"status": "ready", "intent": "fix the build error in crates/iskin_prompts/src/lib.rs"}"#,
         );
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let history = vec![
             "fix it".to_string(),
             "the build is failing".to_string(),
@@ -248,7 +250,7 @@ mod tests {
     #[test]
     fn decomposer_clarify_uses_default_question_when_empty() {
         let llm = MockLlmCaller::new(r#"{"status": "clarify", "question": ""}"#);
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["something vague".to_string()]);
         assert!(matches!(result, IntentResult::Clarify(_)));
         if let IntentResult::Clarify(question) = result {
@@ -259,7 +261,7 @@ mod tests {
     #[test]
     fn decomposer_falls_back_on_invalid_json() {
         let llm = MockLlmCaller::new("not json");
-        let decomposer = make_decomposer(Box::new(llm));
+        let decomposer = make_decomposer(Arc::new(llm));
         let result = decomposer.decompose(&["build".to_string()]);
         assert_eq!(result, intent("build"));
     }
@@ -267,7 +269,7 @@ mod tests {
     #[test]
     fn decomposer_falls_back_on_llm_error() {
         use crate::test_support::MockLlmCallerError;
-        let decomposer = make_decomposer(Box::new(MockLlmCallerError));
+        let decomposer = make_decomposer(Arc::new(MockLlmCallerError));
         let result = decomposer.decompose(&["build".to_string()]);
         assert_eq!(result, intent("build"));
     }
