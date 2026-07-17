@@ -17,6 +17,9 @@ pub enum IskinError {
     Storage(String),
     #[error("llm error: {0}")]
     Llm(String),
+    /// The LLM API is unavailable after exhausting all retries.
+    /// Carries a human-readable message; the system should halt
+    /// and wait for manual intervention.
     #[error("LLM unavailable: {0}")]
     Unavailable(String),
     #[error("environment error: {0}")]
