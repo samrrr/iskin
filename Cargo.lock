@@ -659,9 +659,12 @@ dependencies = [
 name = "iskin_core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "iskin_prompts",
  "iskin_types",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
