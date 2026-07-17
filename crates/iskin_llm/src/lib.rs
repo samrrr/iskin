@@ -131,51 +131,23 @@ impl DeepSeekClient {
 
         for attempt in 1..=MAX_RETRIES {
             match self.send_raw_request(&request_body) {
-                Ok(raw) => {
-                    let status = raw.status_code;
-                    if (200..300).contains(&status) {
-                        // 2xx — success
-                        return parse_chat_completion_response_body(&raw.body_text);
-                    } else if status >= 500 || status == 429 {
-                        // 5xx or rate limit — retryable. Log the body to stderr
-                        // for debugging; the error string is clean — no raw body
-                        // text must leak into facts or future prompts.
-                        eprintln!(
-                            "[iskin_llm] attempt {}/{}: HTTP {} body ({} bytes): {}",
-                            attempt,
-                            MAX_RETRIES,
-                            status,
-                            raw.body_text.len(),
-                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
-                        );
-                        last_error = Some(IskinError::Llm(format!(
-                            "attempt {}/{}: HTTP {}",
-                            attempt, MAX_RETRIES, status
-                        )));
-                    } else if status >= 400 {
-                        // 4xx (except 429) — NOT retryable
-                        eprintln!(
-                            "[iskin_llm] non-retryable HTTP {status} body ({} bytes): {}",
-                            raw.body_text.len(),
-                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
-                        );
-                        return Err(IskinError::Llm(format!("HTTP {status} (non-retryable)")));
-                    } else {
-                        // 1xx, 3xx — unexpected, treat as retryable
-                        eprintln!(
-                            "[iskin_llm] attempt {}/{}: unexpected HTTP {} body ({} bytes): {}",
-                            attempt,
-                            MAX_RETRIES,
-                            status,
-                            raw.body_text.len(),
-                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
-                        );
-                        last_error = Some(IskinError::Llm(format!(
-                            "attempt {}/{}: unexpected HTTP {}",
-                            attempt, MAX_RETRIES, status
-                        )));
+                Ok(raw) => match interpret_http_response(raw.status_code, &raw.body_text) {
+                    Ok(response) => return Ok(response),
+                    Err(error) if (200..300).contains(&raw.status_code) => {
+                        // 2xx with an unparseable body — not transport, fail now
+                        return Err(error);
                     }
-                }
+                    Err(error)
+                        if (400..500).contains(&raw.status_code) && raw.status_code != 429 =>
+                    {
+                        // 4xx (except 429) — NOT retryable
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        // 5xx, 429 — retryable; 1xx, 3xx — unexpected, retry too
+                        last_error = Some(error);
+                    }
+                },
                 Err(e) => {
                     // Network / transport error — retryable
                     eprintln!(
@@ -204,7 +176,31 @@ impl DeepSeekClient {
             last_error.unwrap_or_else(|| IskinError::Llm("unknown error".to_string()))
         )))
     }
+}
 
+/// Maps an HTTP status + body into a typed result. Non-2xx becomes an
+/// [`IskinError::Llm`] with a CLEAN message ("DeepSeek API returned HTTP N").
+/// The raw response body (HTML, JSON) is logged to stderr for debugging
+/// but NEVER appears in the error string — error strings flow into facts
+/// and future LLM prompts.
+fn interpret_http_response(
+    status_code: u16,
+    response_body_text: &str,
+) -> Result<LlmResponse, IskinError> {
+    if !(200..300).contains(&status_code) {
+        eprintln!(
+            "[iskin_llm] HTTP {status_code} response body ({} bytes): {}",
+            response_body_text.len(),
+            truncate_chars_for_log(response_body_text, ERROR_BODY_LOG_MAX_CHARS)
+        );
+        return Err(IskinError::Llm(format!(
+            "DeepSeek API returned HTTP {status_code}"
+        )));
+    }
+    parse_chat_completion_response_body(response_body_text)
+}
+
+impl DeepSeekClient {
     /// Performs a single raw HTTP request: serialises the body, sends the
     /// POST, reads the status and response text. Does not interpret the body.
     fn send_raw_request(
@@ -436,63 +432,74 @@ mod tests {
         // Must not panic on multi-byte UTF-8 (byte slicing would).
         let text = "\u{044d}\u{044f}".repeat(300);
         let truncated = truncate_chars_for_log(&text, 200);
-        assert!(truncated.ends_with("[truncated]"));
+        assert!(truncated.ends_with("… [truncated]"), "got: {truncated}");
         assert!(truncated.chars().count() < text.chars().count());
         // Short text passes through untouched.
         assert_eq!(truncate_chars_for_log("short", 200), "short");
+        // Exactly at the limit — unchanged, no truncation marker.
+        let exact = "д".repeat(10);
+        assert_eq!(truncate_chars_for_log(&exact, 10), exact);
+        // Cyrillic chars are 2 bytes each in UTF-8; truncation counts
+        // characters, not bytes, and never splits a code point.
+        let cyrillic = "привет".repeat(100);
+        let truncated_cyr = truncate_chars_for_log(&cyrillic, 10);
+        assert!(
+            truncated_cyr.starts_with("приветприв"),
+            "got: {truncated_cyr}"
+        );
     }
 
-    /// Mock caller that allows injecting a raw HTTP response for testing
-    /// error clean-up without a real server.
-    struct MockHttpDeepSeekClient {
-        settings: Arc<LayerSettings>,
-        raw_response: RawHttpResponse,
-    }
-
-    impl MockHttpDeepSeekClient {
-        fn new(status_code: u16, body_text: &str) -> Self {
-            Self {
-                settings: Arc::new(LayerSettings::test_default()),
-                raw_response: RawHttpResponse {
-                    status_code,
-                    body_text: body_text.to_string(),
-                },
+    #[test]
+    fn test_parse_error_response_is_clean() {
+        // 401 with a JSON error body: the error string must name the status
+        // but must NOT contain any part of the raw body.
+        let body = r#"{"error": {"message": "Invalid API key sk-secret-123", "type": "auth"}}"#;
+        let error = interpret_http_response(401, body).expect_err("401 must be an error");
+        match error {
+            IskinError::Llm(message) => {
+                assert!(message.contains("HTTP 401"), "got: {message}");
+                assert!(
+                    !message.contains("Invalid API key"),
+                    "raw body leaked into error string: {message}"
+                );
+                assert!(
+                    !message.contains("sk-secret-123"),
+                    "raw body leaked into error string: {message}"
+                );
             }
-        }
-
-        fn call_once(&self, prompt: &str) -> Result<LlmResponse, IskinError> {
-            if prompt.trim().is_empty() {
-                return Err(IskinError::Llm("prompt is empty".to_string()));
-            }
-            let request_body =
-                build_chat_completion_request_body(&self.settings, prompt, DEFAULT_MAX_TOKENS);
-            // Simulate the retry loop single-request path.
-            let raw = &self.raw_response;
-            let status = raw.status_code;
-            if (200..300).contains(&status) {
-                parse_chat_completion_response_body(&raw.body_text)
-            } else if status >= 500 || status == 429 {
-                Err(IskinError::Llm(format!("attempt 1/1: HTTP {status}")))
-            } else if status >= 400 {
-                // Non-retryable 4xx — the body must NOT leak.
-                Err(IskinError::Llm(format!("HTTP {status} (non-retryable)")))
-            } else {
-                Err(IskinError::Llm(format!(
-                    "attempt 1/1: unexpected HTTP {status}"
-                )))
-            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
         }
     }
 
     #[test]
+    fn test_html_error_body_does_not_leak() {
+        // 503 with an HTML body: the error string must be exactly the clean
+        // message — no HTML fragments anywhere.
+        let body = "<html><head><title>503 Service Unavailable</title></head>\
+                    <body><h1>Service Unavailable</h1></body></html>";
+        let error = interpret_http_response(503, body).expect_err("503 must be an error");
+        match error {
+            IskinError::Llm(message) => {
+                assert_eq!(message, "DeepSeek API returned HTTP 503");
+            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_interpret_http_response_2xx_parses_body() {
+        let body = r#"{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}"#;
+        let response = interpret_http_response(200, body).expect("2xx with valid body must parse");
+        assert_eq!(response.text, "ok");
+    }
+
+    #[test]
     fn test_non_retryable_error_body_does_not_leak() {
-        // 4xx responses (e.g. 401 Unauthorized with JSON error body) must
-        // never leak the raw body text into the error string.
-        let error_body = r#"{"error": {"message": "Invalid API key"}}"#;
-        let client = MockHttpDeepSeekClient::new(401, error_body);
-        let result = client.call_once("hello");
-        match result {
-            Err(IskinError::Llm(msg)) => {
+        // 4xx via interpret_http_response — error string must be clean.
+        let body = r#"{"error": {"message": "Invalid API key"}}"#;
+        let error = interpret_http_response(401, body).expect_err("401 must be an error");
+        match error {
+            IskinError::Llm(msg) => {
                 assert!(msg.contains("HTTP 401"), "got: {msg}");
                 assert!(
                     !msg.contains("Invalid API key"),
@@ -505,14 +512,13 @@ mod tests {
 
     #[test]
     fn test_retryable_error_body_does_not_leak() {
-        // 5xx responses often return HTML error pages from proxies.
-        // The error string must be clean.
-        let html_body = "<html><head><title>503 Service Unavailable</title></head><body><h1>Service Unavailable</h1></body></html>";
-        let client = MockHttpDeepSeekClient::new(503, html_body);
-        let result = client.call_once("hello");
-        match result {
-            Err(IskinError::Llm(msg)) => {
-                assert!(msg.contains("attempt 1/1: HTTP 503"), "got: {msg}");
+        // 5xx via interpret_http_response — the error string must be clean.
+        let html_body = "<html><head><title>503 Service Unavailable</title></head>\
+                        <body><h1>Service Unavailable</h1></body></html>";
+        let error = interpret_http_response(503, html_body).expect_err("503 must be an error");
+        match error {
+            IskinError::Llm(msg) => {
+                assert!(msg.contains("HTTP 503"), "got: {msg}");
                 assert!(!msg.contains('<'), "HTML leaked into error string: {msg}");
             }
             other => panic!("expected IskinError::Llm, got: {other:?}"),
@@ -520,7 +526,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // New tests: retry classification & jitter
+    // Retry classification & jitter
     // -----------------------------------------------------------------------
 
     #[test]
