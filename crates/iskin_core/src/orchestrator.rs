@@ -563,6 +563,7 @@ async fn execute_plan_leaves(
     let mut active: FuturesUnordered<LeafRx> = FuturesUnordered::new();
     let mut artifacts: Vec<String> = Vec::new();
     let mut first_failure: Option<String> = None;
+    let mut first_escalation: Option<String> = None;
     let mut completed_count = 0;
 
     loop {
@@ -628,14 +629,24 @@ async fn execute_plan_leaves(
             }
         };
 
-        let new_status = match &step_result {
+        let (new_status, leaf_result) = match &step_result {
             StepResult::Success {
                 artifacts: step_artifacts,
+                description,
                 ..
             } => {
                 artifacts.extend(step_artifacts.clone());
                 completed_count += 1;
-                LeafStatus::Done
+                (
+                    LeafStatus::Done,
+                    Some(iskin_types::LeafResult {
+                        summary: description.clone(),
+                        produced_facts: Vec::new(),
+                        outcome: iskin_types::LeafOutcome::Done,
+                        error_details: None,
+                        escalation_question: None,
+                    }),
+                )
             }
             StepResult::Failure {
                 description,
@@ -649,11 +660,45 @@ async fn execute_plan_leaves(
                     ));
                 }
                 completed_count += 1;
-                LeafStatus::Failed
+                (
+                    LeafStatus::Failed,
+                    Some(iskin_types::LeafResult {
+                        summary: description.clone(),
+                        produced_facts: Vec::new(),
+                        outcome: iskin_types::LeafOutcome::Failed,
+                        error_details: Some(reason.clone()),
+                        escalation_question: None,
+                    }),
+                )
+            }
+            StepResult::Escalated {
+                description,
+                question,
+                ..
+            } => {
+                if first_escalation.is_none() {
+                    first_escalation = Some(question.clone());
+                }
+                completed_count += 1;
+                (
+                    LeafStatus::Escalated {
+                        question: question.clone(),
+                    },
+                    Some(iskin_types::LeafResult {
+                        summary: description.clone(),
+                        produced_facts: Vec::new(),
+                        outcome: iskin_types::LeafOutcome::Escalated,
+                        error_details: None,
+                        escalation_question: Some(question.clone()),
+                    }),
+                )
             }
         };
 
         mark_leaf_status(&mut plan.nodes, &finished_id, new_status);
+        if let Some(result) = leaf_result {
+            set_leaf_result(&mut plan.nodes, &finished_id, result);
+        }
 
         // If all leaves are terminal, we are done.
         if completed_count >= total_leaves {
@@ -661,15 +706,87 @@ async fn execute_plan_leaves(
         }
     }
 
-    if let Some(failure_description) = first_failure {
+    // M2.7: produce a structured summary report from all leaf outcomes.
+    build_plan_summary(
+        &plan,
+        &root_children,
+        total_leaves,
+        artifacts,
+        first_failure,
+        first_escalation,
+    )
+}
+
+/// Build the summary [`StepResult`] by scanning all completed leaves in the
+/// root group (M2.7). Priority: escalation → failure → success.
+fn build_plan_summary(
+    plan: &Plan,
+    root_children: &[PlanNodeId],
+    total_leaves: usize,
+    artifacts: Vec<String>,
+    first_failure: Option<String>,
+    first_escalation: Option<String>,
+) -> Option<StepResult> {
+    // Collect outcomes from all leaf results in the root group.
+    let mut done_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut escalated_count = 0usize;
+    let mut failure_descriptions: Vec<String> = Vec::new();
+
+    for child_id in root_children {
+        if let Some(PlanNode::Leaf(leaf)) = plan.nodes.get(child_id) {
+            if let Some(ref result) = leaf.result {
+                match result.outcome {
+                    iskin_types::LeafOutcome::Done => done_count += 1,
+                    iskin_types::LeafOutcome::Failed => {
+                        failed_count += 1;
+                        failure_descriptions.push(format!(
+                            "Step '{}': {}",
+                            child_id.0,
+                            result.error_details.as_deref().unwrap_or("no details")
+                        ));
+                    }
+                    iskin_types::LeafOutcome::Escalated => escalated_count += 1,
+                }
+            }
+        }
+    }
+
+    if escalated_count > 0 {
+        let question = first_escalation.unwrap_or_else(|| "needs your input".to_string());
+        let description = if total_leaves == 1 {
+            format!("Plan needs your input: {question}")
+        } else {
+            format!(
+                "Plan partially completed ({}/{total_leaves} steps succeeded). Needs your input: {question}",
+                done_count + failed_count
+            )
+        };
+        Some(StepResult::Escalated {
+            description,
+            question,
+        })
+    } else if failed_count > 0 {
+        let failure_list = failure_descriptions.join("; ");
+        let description = if done_count == 0 {
+            format!("Plan failed: all {total_leaves} step(s) failed")
+        } else {
+            format!(
+                "Plan partially completed: {done_count}/{total_leaves} steps succeeded. Failures: {failure_list}"
+            )
+        };
         Some(StepResult::Failure {
-            description: failure_description,
-            reason: "one or more plan steps failed".to_string(),
+            description,
+            reason: if let Some(failure) = first_failure {
+                failure
+            } else {
+                "one or more plan steps failed".to_string()
+            },
             recoverable: true,
         })
     } else {
         Some(StepResult::Success {
-            description: format!("Plan '{}' complete after {total_leaves} step(s)", plan.goal),
+            description: format!("Plan completed: {total_leaves} step(s) succeeded"),
             artifacts,
         })
     }
@@ -700,6 +817,17 @@ fn mark_leaf_status(
 ) {
     if let Some(PlanNode::Leaf(leaf)) = nodes.get_mut(leaf_id) {
         leaf.status = status;
+    }
+}
+
+/// Set the [`iskin_types::LeafResult`] on a completed leaf node (M2.7).
+fn set_leaf_result(
+    nodes: &mut std::collections::HashMap<PlanNodeId, PlanNode>,
+    leaf_id: &PlanNodeId,
+    result: iskin_types::LeafResult,
+) {
+    if let Some(PlanNode::Leaf(leaf)) = nodes.get_mut(leaf_id) {
+        leaf.result = Some(result);
     }
 }
 
@@ -914,6 +1042,23 @@ fn execute_impl_job(
                 artifacts,
             };
         }
+
+        // M2.7: the tool executor blocked this action — escalate to Main.
+        if let ActionResult::ConfirmationRequired { ref reason, .. } = run_result.action_result {
+            let description = format!(
+                "Impl needs confirmation at step {step}: {}",
+                action_summary(&run_result.action)
+            );
+            let question = format!(
+                "IskIn wants to: {}. Reason: {reason}. Allow?",
+                action_summary(&run_result.action)
+            );
+            return StepResult::Escalated {
+                description,
+                question,
+            };
+        }
+
         if let Action::WriteFile { path, .. } = &run_result.action {
             artifacts.push(path.clone());
         }
@@ -961,6 +1106,11 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
             reason,
             ..
         } => format!("{description}: {reason}"),
+        StepResult::Escalated {
+            description,
+            question,
+            ..
+        } => format!("{description}\n\nQuestion: {question}"),
     };
     OutboundAgentMessage {
         id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
@@ -1595,9 +1745,7 @@ mod tests {
 
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
-            response
-                .text
-                .contains("Plan 'create hello world' complete after 2 step(s)"),
+            response.text.contains("2 step(s) succeeded"),
             "got: {}",
             response.text
         );
@@ -2158,7 +2306,7 @@ mod tests {
         );
         if let StepResult::Success { description, .. } = success {
             assert!(
-                description.contains("complete after 3 step(s)"),
+                description.contains("3 step(s) succeeded"),
                 "got: {description}"
             );
         }
@@ -2180,7 +2328,7 @@ mod tests {
         );
         if let StepResult::Success { description, .. } = success {
             assert!(
-                description.contains("complete after 3 step(s)"),
+                description.contains("3 step(s) succeeded"),
                 "got: {description}"
             );
         }
@@ -2202,7 +2350,7 @@ mod tests {
         );
         if let StepResult::Success { description, .. } = success {
             assert!(
-                description.contains("complete after 3 step(s)"),
+                description.contains("3 step(s) succeeded"),
                 "got: {description}"
             );
         }
@@ -2224,7 +2372,7 @@ mod tests {
         );
         if let StepResult::Success { description, .. } = success {
             assert!(
-                description.contains("complete after 3 step(s)"),
+                description.contains("3 step(s) succeeded"),
                 "got: {description}"
             );
         }
@@ -2275,13 +2423,11 @@ mod tests {
         } = failure
         {
             assert!(
-                description.contains("Plan step 'a' failed"),
+                description.contains("all 3 step(s) failed"),
                 "got: {description}"
             );
-            assert!(
-                reason.contains("one or more plan steps failed"),
-                "reason: {reason}"
-            );
+            assert!(reason.contains("Plan step '"), "reason: {reason}");
+            assert!(reason.contains("failed"), "reason: {reason}");
         }
     }
 
@@ -2300,9 +2446,290 @@ mod tests {
         );
         if let StepResult::Success { description, .. } = success {
             assert!(
-                description.contains("complete after 0 step(s)"),
+                description.contains("0 step(s) succeeded"),
                 "got: {description}"
             );
         }
+    }
+
+    // ── M2.7 failure & escalation tests ─────────────────────────────
+
+    /// An Impl LLM that always returns WriteFile (never NoOp), plus a
+    /// MockToolExecutor that returns ConfirmationRequired for RunCommand.
+    /// This simulates a leaf that escalates due to a blocked action.
+    struct EscalatingLlmCaller;
+
+    impl LlmCaller for EscalatingLlmCaller {
+        fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            // Emit a RunCommand that the mock executor will block.
+            Ok(LlmResponse {
+                text: r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#.to_string(),
+            })
+        }
+    }
+
+    /// Tool executor that returns ConfirmationRequired for RunCommand
+    /// and WriteFile to paths that escape the workspace.
+    struct ConfirmingToolExecutor;
+
+    impl ToolExecutor for ConfirmingToolExecutor {
+        fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
+            match action {
+                Action::RunCommand { .. } => Ok(ActionResult::ConfirmationRequired {
+                    action: action.clone(),
+                    reason: "shell command requires confirmation".to_string(),
+                }),
+                Action::WriteFile { path, .. } if path.contains("..") => {
+                    Ok(ActionResult::ConfirmationRequired {
+                        action: action.clone(),
+                        reason: "path escapes workspace".to_string(),
+                    })
+                }
+                _ => Ok(ActionResult::NoOp),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn leaf_escalation_surfaces_question_to_user() {
+        // One leaf that escalates — Main must produce an Escalated
+        // StepResult and Conversation must format it as a question.
+        let plan = make_test_plan("escalation", &["a"], &[]);
+        let limits = Arc::new(Limits {
+            max_parallel_impls: 1,
+            ..Limits::test_default()
+        });
+        let shared = SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(EscalatingLlmCaller),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
+            limits,
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 2,
+        };
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+        let escalated = result.expect("must return a result");
+        assert!(
+            matches!(escalated, StepResult::Escalated { .. }),
+            "must be Escalated, got: {escalated:?}"
+        );
+        if let StepResult::Escalated {
+            description,
+            question,
+            ..
+        } = escalated
+        {
+            assert!(
+                description.contains("needs your input"),
+                "description must explain escalation, got: {description}"
+            );
+            assert!(
+                question.contains("shell command requires confirmation"),
+                "question must include the reason, got: {question}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_escalated_and_done_produces_escalated_result() {
+        // Leaf A escalates, leaf B succeeds — result must be Escalated.
+        let plan = make_test_plan("mixed", &["a", "b"], &[]);
+        let limits = Arc::new(Limits {
+            max_parallel_impls: 2,
+            ..Limits::test_default()
+        });
+
+        // Escalating LLM for all leaves — a escalates, b also escalates
+        // (same LLM), but we want: a escalates, b somehow done.
+        // Use a shared counter: first leaf escalates, second succeeds.
+        let counter = Arc::new(Mutex::new(0u32));
+        struct SplitLlmCaller {
+            counter: Arc<Mutex<u32>>,
+        }
+        impl LlmCaller for SplitLlmCaller {
+            fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+                let mut count = self.counter.lock().expect("mutex poisoned");
+                *count += 1;
+                if *count == 1 {
+                    Ok(LlmResponse {
+                        text: r#"{"action": {"RunCommand": {"command": "rm -rf cache"}}, "expected_state": "cleared"}"#.to_string(),
+                    })
+                } else {
+                    Ok(LlmResponse {
+                        text: r#"{"action": "NoOp", "expected_state": "goal complete"}"#
+                            .to_string(),
+                    })
+                }
+            }
+        }
+
+        let shared = SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(SplitLlmCaller {
+                counter: Arc::clone(&counter),
+            }),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
+            limits,
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 2,
+        };
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+        let escalated = result.expect("must return a result");
+        assert!(
+            matches!(escalated, StepResult::Escalated { .. }),
+            "one escalation must produce Escalated, got: {escalated:?}"
+        );
+        if let StepResult::Escalated { description, .. } = escalated {
+            assert!(
+                description.contains("partially completed"),
+                "description must mention partial completion, got: {description}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn all_leaves_done_produces_success() {
+        // Three leaves, all succeed — must produce Success.
+        let plan = make_test_plan("all-done", &["a", "b", "c"], &[]);
+        let shared = make_test_shared(4);
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+        let success = result.expect("must return a result");
+        assert!(
+            matches!(success, StepResult::Success { .. }),
+            "got: {success:?}"
+        );
+        if let StepResult::Success { description, .. } = success {
+            assert!(
+                description.contains("3 step(s) succeeded"),
+                "got: {description}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_failure_produces_failure_with_count() {
+        // Pre-mark leaf "b" as Failed (so only leaf "a" runs and
+        // succeeds). The result must be Failure mentioning partial
+        // success: 1/2 steps succeeded.
+        let mut plan = make_test_plan("partial", &["a", "b"], &[]);
+        if let Some(PlanNode::Leaf(leaf)) = plan.nodes.get_mut(&PlanNodeId("b".into())) {
+            leaf.status = LeafStatus::Failed;
+            leaf.result = Some(iskin_types::LeafResult {
+                summary: "pre-marked failure".to_string(),
+                produced_facts: Vec::new(),
+                outcome: iskin_types::LeafOutcome::Failed,
+                error_details: Some("pre-marked for test".to_string()),
+                escalation_question: None,
+            });
+        }
+
+        let shared = SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
+            limits: Arc::new(Limits {
+                max_parallel_impls: 2,
+                ..Limits::test_default()
+            }),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 2,
+        };
+        let mut next_goal = 1;
+
+        let result = execute_plan_leaves(plan, &shared, &mut next_goal).await;
+        let failure = result.expect("must return a result");
+        assert!(
+            matches!(failure, StepResult::Failure { .. }),
+            "partial failure must produce Failure, got: {failure:?}"
+        );
+        if let StepResult::Failure { description, .. } = failure {
+            assert!(
+                description.contains("partially completed"),
+                "got: {description}"
+            );
+            assert!(
+                description.contains("1/2 steps succeeded"),
+                "got: {description}"
+            );
+        }
+    }
+
+    // ── M2.7 confirmation flow tests ──────────────────────────────────
+
+    #[test]
+    fn confirmation_required_propagates_through_impl_to_step_result() {
+        // A single step where ConfirmingToolExecutor blocks RunCommand.
+        // execute_impl_job must return StepResult::Escalated.
+        let mut agent_core = build_agent_core(&SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(EscalatingLlmCaller),
+            selector: Arc::new(MockSelector::new(Vec::new())),
+            entity_graph: Arc::new(MockEntityGraph),
+            tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 4,
+        });
+        let mut tool_executor = ConfirmingToolExecutor;
+
+        let job = ImplJob {
+            goal: Goal {
+                id: GoalId(100),
+                statement: "test confirmation".to_string(),
+                parent: None,
+            },
+            initial_facts: vec![user_intent_fact("test command", TEST_SESSION_ENTITY)],
+            pinned: None,
+        };
+
+        let result = execute_impl_job(
+            &mut agent_core,
+            &mut tool_executor,
+            job,
+            TEST_SESSION_ENTITY,
+            3,
+        );
+
+        assert!(
+            matches!(result, StepResult::Escalated { .. }),
+            "ConfirmationRequired must produce Escalated, got: {result:?}"
+        );
+        if let StepResult::Escalated { question, .. } = result {
+            assert!(
+                question.contains("shell command requires confirmation"),
+                "question must contain the reason, got: {question}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_outbound_response_formats_escalated_as_question() {
+        let escalated = StepResult::Escalated {
+            description: "Plan needs your input".to_string(),
+            question: "IskIn wants to run: rm -rf cache. Allow?".to_string(),
+        };
+        let response = build_outbound_response(&escalated);
+        assert!(
+            response.text.contains("Question:"),
+            "escalated response must contain 'Question:', got: {}",
+            response.text
+        );
+        assert!(
+            response.text.contains("IskIn wants to run"),
+            "got: {}",
+            response.text
+        );
     }
 }

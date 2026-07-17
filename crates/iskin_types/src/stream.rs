@@ -49,6 +49,12 @@ pub enum StepResult {
         reason: String,
         recoverable: bool,
     },
+    /// The plan or a leaf needs user input before proceeding (M2.7).
+    /// Conversation formats this as a question to the user.
+    Escalated {
+        description: String,
+        question: String,
+    },
 }
 
 /// A message from the user entering the system through the HTTP API.
@@ -142,7 +148,30 @@ mod tests {
                 assert_eq!(reason, "no clang");
                 assert!(recoverable);
             }
+            StepResult::Escalated { .. } => panic!("expected Failure variant"),
             StepResult::Success { .. } => panic!("expected Failure variant"),
+        }
+    }
+
+    #[test]
+    fn step_result_escalated_serde_roundtrip() {
+        let escalated = StepResult::Escalated {
+            description: "needs credentials".into(),
+            question: "Which API key should I use?".into(),
+        };
+        let json = serde_json::to_string(&escalated).unwrap();
+        assert!(json.contains("\"escalated\""), "got: {json}");
+        let back: StepResult = serde_json::from_str(&json).unwrap();
+        match back {
+            StepResult::Escalated {
+                description,
+                question,
+                ..
+            } => {
+                assert_eq!(description, "needs credentials");
+                assert_eq!(question, "Which API key should I use?");
+            }
+            other => panic!("expected Escalated variant, got {other:?}"),
         }
     }
 

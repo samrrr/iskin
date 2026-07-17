@@ -97,12 +97,31 @@ impl LeafStatus {
     }
 }
 
-/// Outcome of a successfully executed leaf. `summary` is the LLM's
-/// self-report — the plan layer does not verify it (Tribunal territory, M3).
+/// Final outcome of a leaf — terminal the same way [`LeafStatus::Done`] and
+/// [`LeafStatus::Failed`] are terminal. Used in [`LeafResult`] for the
+/// summary report the Main stream produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeafOutcome {
+    Done,
+    Failed,
+    Escalated,
+}
+
+/// Outcome of a leaf execution. `summary` is the LLM's self-report — the
+/// plan layer does not verify it (Tribunal territory, M3).
+///
+/// Every completed leaf populates this structure so the Main stream can
+/// produce a meaningful summary for the user (M2.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeafResult {
     pub summary: String,
     pub produced_facts: Vec<FactId>,
+    pub outcome: LeafOutcome,
+    /// Root cause if the leaf [`LeafOutcome::Failed`].
+    pub error_details: Option<String>,
+    /// The question to forward to the user if the leaf
+    /// [`LeafOutcome::Escalated`].
+    pub escalation_question: Option<String>,
 }
 
 /// Union of its children — has no content of its own. Group status is
@@ -464,6 +483,9 @@ mod tests {
             leaf.result = Some(LeafResult {
                 summary: "did the thing".to_string(),
                 produced_facts: vec![FactId(41), FactId(42)],
+                outcome: LeafOutcome::Done,
+                error_details: None,
+                escalation_question: None,
             });
         }
         let json = serde_json::to_string(&plan).expect("plan must serialize");
@@ -900,6 +922,73 @@ mod tests {
         assert!(violations.iter().any(|v| v.contains("root node 'ghost'")));
         assert!(violations.iter().any(|v| v.contains("11 children")));
         assert!(violations.iter().any(|v| v.contains("cycle in its edges")));
+    }
+
+    // --- LeafOutcome + enriched LeafResult (M2.7) ---
+
+    #[test]
+    fn leaf_outcome_serde_roundtrip_all_variants() {
+        let outcomes = [
+            LeafOutcome::Done,
+            LeafOutcome::Failed,
+            LeafOutcome::Escalated,
+        ];
+        for outcome in outcomes {
+            let json = serde_json::to_string(&outcome).unwrap();
+            let back: LeafOutcome = serde_json::from_str(&json).unwrap();
+            assert_eq!(outcome, back);
+        }
+    }
+
+    #[test]
+    fn leaf_result_carries_outcome_and_error_details() {
+        let failed = LeafResult {
+            summary: "could not write file".to_string(),
+            produced_facts: Vec::new(),
+            outcome: LeafOutcome::Failed,
+            error_details: Some("permission denied".to_string()),
+            escalation_question: None,
+        };
+        assert_eq!(failed.outcome, LeafOutcome::Failed);
+        assert_eq!(failed.error_details.as_deref(), Some("permission denied"));
+
+        let escalated = LeafResult {
+            summary: "need credentials".to_string(),
+            produced_facts: Vec::new(),
+            outcome: LeafOutcome::Escalated,
+            error_details: None,
+            escalation_question: Some("Which API key should I use?".to_string()),
+        };
+        assert_eq!(escalated.outcome, LeafOutcome::Escalated);
+        assert_eq!(
+            escalated.escalation_question.as_deref(),
+            Some("Which API key should I use?")
+        );
+
+        let done = LeafResult {
+            summary: "wrote config".to_string(),
+            produced_facts: vec![FactId(99)],
+            outcome: LeafOutcome::Done,
+            error_details: None,
+            escalation_question: None,
+        };
+        assert_eq!(done.outcome, LeafOutcome::Done);
+        assert!(done.error_details.is_none());
+        assert!(done.escalation_question.is_none());
+    }
+
+    #[test]
+    fn leaf_result_serde_roundtrip() {
+        let result = LeafResult {
+            summary: "built the crate".to_string(),
+            produced_facts: vec![FactId(101), FactId(102)],
+            outcome: LeafOutcome::Done,
+            error_details: None,
+            escalation_question: None,
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        let back: LeafResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(result, back);
     }
 
     #[test]

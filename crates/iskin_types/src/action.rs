@@ -16,6 +16,35 @@ pub enum Action {
     NoOp,
 }
 
+/// How destructive an action is — drives the two-level confirmation flow
+/// (plan-model.md: "Destructive Action Confirmation").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionTier {
+    /// Read-only operations — never ask for confirmation.
+    Safe,
+    /// Mutations inside the workspace (e.g. single WriteFile within
+    /// workspace root) — plan-level confirmation is enough.
+    DestructiveLocal,
+    /// Shell commands, bulk operations, writes outside workspace —
+    /// requires per-action confirmation at the Tools level.
+    DestructiveSuspicious,
+}
+
+impl Action {
+    /// Return the base tier of this action. The final tier may be upgraded
+    /// by the [`ToolExecutor`] (e.g. a `WriteFile` whose resolved path
+    /// escapes the workspace root becomes `DestructiveSuspicious`).
+    pub fn tier(&self) -> ActionTier {
+        match self {
+            Action::ReadFile { .. } | Action::ListDirectory { .. } | Action::NoOp => {
+                ActionTier::Safe
+            }
+            Action::WriteFile { .. } => ActionTier::DestructiveLocal,
+            Action::RunCommand { .. } => ActionTier::DestructiveSuspicious,
+        }
+    }
+}
+
 /// Result of executing an `Action`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ActionResult {
@@ -36,6 +65,16 @@ pub enum ActionResult {
     },
     /// The action completed with no side effects.
     NoOp,
+    /// The action was NOT executed — the [`ToolExecutor`] classified it as
+    /// `DestructiveSuspicious` and returned this instead. The Impl stream
+    /// escalates to Main, which shows the [`reason`] to the user and
+    /// waits for confirmation before retrying.
+    ConfirmationRequired {
+        /// The action that was blocked.
+        action: Action,
+        /// Human-readable reason for requiring confirmation.
+        reason: String,
+    },
 }
 
 impl ActionResult {
@@ -44,6 +83,7 @@ impl ActionResult {
         match self {
             Self::ReadFile(_) | Self::WriteFile(_) | Self::ListDirectory(_) | Self::NoOp => true,
             Self::CommandRun { exit_code, .. } => *exit_code == 0,
+            Self::ConfirmationRequired { .. } => false,
         }
     }
 
@@ -63,6 +103,9 @@ impl ActionResult {
                 }
             }
             Self::NoOp => String::new(),
+            Self::ConfirmationRequired { reason, .. } => {
+                format!("confirmation required: {reason}")
+            }
         }
     }
 }
@@ -74,4 +117,125 @@ pub struct Transition {
     pub action: Action,
     /// What the world should look like after the action succeeds.
     pub expected_state: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── ActionTier ────────────────────────────────────────────────────
+
+    #[test]
+    fn readfile_is_safe() {
+        let action = Action::ReadFile {
+            path: "src/main.rs".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn listdirectory_is_safe() {
+        let action = Action::ListDirectory { path: "src".into() };
+        assert_eq!(action.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn noop_is_safe() {
+        assert_eq!(Action::NoOp.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn writefile_is_destructive_local() {
+        let action = Action::WriteFile {
+            path: "src/main.rs".into(),
+            content: "fn main() {}".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::DestructiveLocal);
+    }
+
+    #[test]
+    fn runcommand_is_destructive_suspicious() {
+        let action = Action::RunCommand {
+            command: "rm -rf /".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::DestructiveSuspicious);
+    }
+
+    #[test]
+    fn action_tier_serde_roundtrip() {
+        let tiers = [
+            ActionTier::Safe,
+            ActionTier::DestructiveLocal,
+            ActionTier::DestructiveSuspicious,
+        ];
+        for tier in tiers {
+            let json = serde_json::to_string(&tier).unwrap();
+            let back: ActionTier = serde_json::from_str(&json).unwrap();
+            assert_eq!(tier, back);
+        }
+    }
+
+    // ── ConfirmationRequired ──────────────────────────────────────────
+
+    #[test]
+    fn confirmation_required_is_not_success() {
+        let result = ActionResult::ConfirmationRequired {
+            action: Action::RunCommand {
+                command: "rm file".into(),
+            },
+            reason: "destructive command".into(),
+        };
+        assert!(!result.is_success());
+    }
+
+    #[test]
+    fn confirmation_required_summary_includes_reason() {
+        let result = ActionResult::ConfirmationRequired {
+            action: Action::RunCommand {
+                command: "rm file".into(),
+            },
+            reason: "destructive command".into(),
+        };
+        let summary = result.summary();
+        assert!(summary.contains("confirmation required"));
+        assert!(summary.contains("destructive command"));
+    }
+
+    #[test]
+    fn confirmation_required_serde_roundtrip() {
+        let result = ActionResult::ConfirmationRequired {
+            action: Action::RunCommand {
+                command: "rm file".into(),
+            },
+            reason: "destructive command".into(),
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        let back: ActionResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(result, back);
+    }
+
+    // ── Action serde ─────────────────────────────────────────────────
+
+    #[test]
+    fn action_serde_roundtrip_all() {
+        let actions = [
+            Action::ReadFile {
+                path: "f.txt".into(),
+            },
+            Action::WriteFile {
+                path: "o.txt".into(),
+                content: "data".into(),
+            },
+            Action::ListDirectory { path: "dir".into() },
+            Action::RunCommand {
+                command: "echo ok".into(),
+            },
+            Action::NoOp,
+        ];
+        for action in actions {
+            let json = serde_json::to_string(&action).unwrap();
+            let back: Action = serde_json::from_str(&json).unwrap();
+            assert_eq!(action, back);
+        }
+    }
 }

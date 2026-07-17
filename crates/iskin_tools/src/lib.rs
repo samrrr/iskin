@@ -9,7 +9,7 @@
 use std::io::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iskin_types::action::Action;
+use iskin_types::action::{Action, ActionTier};
 use iskin_types::traits::{Environment, IskinError, ToolExecutor};
 use iskin_types::ActionResult;
 
@@ -56,6 +56,18 @@ fn sanitize_filename(cmd: &str) -> String {
         })
         .collect()
 }
+
+/// Human-readable name for an action, used in confirmation prompts (M2.7).
+fn action_name(action: &Action) -> String {
+    match action {
+        Action::ReadFile { path } => format!("ReadFile({path})"),
+        Action::WriteFile { path, .. } => format!("WriteFile({path})"),
+        Action::ListDirectory { path } => format!("ListDirectory({path})"),
+        Action::RunCommand { command } => format!("RunCommand({command})"),
+        Action::NoOp => "NoOp".to_string(),
+    }
+}
+
 /// Executes `Action` variants with sandboxed filesystem access.
 ///
 /// Reads go through the injected `Environment` (observation). Writes
@@ -65,6 +77,10 @@ pub struct ToolExecutorImpl {
     env: Box<dyn Environment>,
     /// Whether RunCommand is allowed. Defaults to `false` for safety.
     allow_shell_commands: bool,
+    /// When `true`, the destructive-action tier check (M2.7) is
+    /// skipped — every action executes immediately. Used in tests
+    /// that verify lower-level action behavior.
+    bypass_confirmation: bool,
 }
 
 impl ToolExecutorImpl {
@@ -78,6 +94,19 @@ impl ToolExecutorImpl {
         ToolExecutorImpl {
             env,
             allow_shell_commands,
+            bypass_confirmation: false,
+        }
+    }
+
+    /// Create a new tool executor that skips the destructive-action
+    /// confirmation gate (M2.7). Useful in tests that verify low-level
+    /// action execution.
+    #[cfg(test)]
+    pub fn new_with_bypass(env: Box<dyn Environment>, allow_shell_commands: bool) -> Self {
+        ToolExecutorImpl {
+            env,
+            allow_shell_commands,
+            bypass_confirmation: true,
         }
     }
 
@@ -127,15 +156,24 @@ impl ToolExecutorImpl {
         Ok(ActionResult::ListDirectory(entries))
     }
 
-    fn handle_run_command(&self, command: &str) -> Result<ActionResult, IskinError> {
-        if !self.allow_shell_commands {
-            return Err(IskinError::Tool(
-                "RunCommand is disabled (allow_shell_commands = false). \
-                 Set allow_shell_commands: true in config to enable shell access."
-                    .into(),
-            ));
+    /// Determine the effective tier for this action, upgrading the base
+    /// tier when the resolved path escapes the workspace boundary (M2.7).
+    fn classify_tier(&self, action: &Action) -> ActionTier {
+        match action {
+            Action::WriteFile { path, .. } => {
+                // DestructiveLocal by default, but if the resolved path
+                // escapes the workspace root, upgrade to Suspicious.
+                if self.env.resolve_safe(path).is_err() {
+                    ActionTier::DestructiveSuspicious
+                } else {
+                    ActionTier::DestructiveLocal
+                }
+            }
+            other => other.tier(),
         }
+    }
 
+    fn handle_run_command(&self, command: &str) -> Result<ActionResult, IskinError> {
         let mut cmd;
         if cfg!(target_os = "windows") {
             cmd = std::process::Command::new("cmd");
@@ -249,6 +287,32 @@ impl ToolExecutorImpl {
 
 impl ToolExecutor for ToolExecutorImpl {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
+        // Hard-disabled actions return an error regardless of the tier
+        // gate — RunCommand is fundamentally off, not just suspicious.
+        if let Action::RunCommand { .. } = action {
+            if !self.allow_shell_commands {
+                return Err(IskinError::Tool(
+                    "RunCommand is disabled (allow_shell_commands = false). \
+                     Set allow_shell_commands: true in config to enable shell access."
+                        .into(),
+                ));
+            }
+        }
+
+        // M2.7: classify the action and block DestructiveSuspicious actions.
+        if !self.bypass_confirmation {
+            let tier = self.classify_tier(action);
+            if tier == ActionTier::DestructiveSuspicious {
+                return Ok(ActionResult::ConfirmationRequired {
+                    action: action.clone(),
+                    reason: format!(
+                        "{} is a destructive action that requires explicit confirmation",
+                        action_name(action)
+                    ),
+                });
+            }
+        }
+
         match action {
             Action::ReadFile { path } => self.handle_read_file(path),
             Action::WriteFile { path, content } => self.handle_write_file(path, content),
@@ -349,7 +413,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
 
         let mock_env = MockEnvironment::new().with_file(path, content);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), true);
+        let executor = ToolExecutorImpl::new_with_bypass(Box::new(mock_env), true);
 
         (executor, temp_dir)
     }
@@ -364,7 +428,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
 
         let mock_env = MockEnvironment::new().with_directory(path, entries);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), true);
+        let executor = ToolExecutorImpl::new_with_bypass(Box::new(mock_env), true);
 
         (executor, temp_dir)
     }
@@ -404,7 +468,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -428,7 +492,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -481,7 +545,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -510,7 +574,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -593,7 +657,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -617,7 +681,7 @@ mod tests {
         let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, false);
+        let mut executor = ToolExecutorImpl::new_with_bypass(mock_env, false);
 
         let result = executor.execute(&Action::RunCommand {
             command: "echo hello".to_string(),
@@ -632,7 +696,7 @@ mod tests {
         let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(mock_env, true);
 
         let result = executor.execute(&Action::RunCommand {
             command: "echo hello".to_string(),
@@ -664,7 +728,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../etc/hosts".to_string(),
@@ -687,7 +751,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../../etc/hosts".to_string(),
@@ -713,7 +777,7 @@ mod tests {
         let file_path = root.join("overwrite.txt");
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         executor
             .execute(&Action::WriteFile {
@@ -740,7 +804,7 @@ mod tests {
         let file_path = root.join("empty.txt");
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -767,7 +831,7 @@ mod tests {
         let long_content = "0123456789".repeat(102_400); // 1,024,000 bytes
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -808,7 +872,7 @@ mod tests {
         let command = format!("echo '{}'", sentences.join(" "));
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::RunCommand { command })
@@ -849,7 +913,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
+        let mut executor = ToolExecutorImpl::new_with_bypass(Box::new(env), true);
 
         let result = executor
             .execute(&Action::RunCommand {
