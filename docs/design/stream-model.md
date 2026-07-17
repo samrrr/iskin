@@ -178,23 +178,6 @@ A separate pass that cleans the world model — deduplication, generalization, d
 | M4.4 | Temporal decay GC: facts below confidence threshold + expired TTL → archive or delete |
 | M4.5 | Fact compaction: merge related facts into summaries ("project structure at commit abc123") |
 
-## LLM Availability & Retry (decided 2026-07-17)
-
-IskIn is useless without an LLM. When the LLM API is unavailable, IskIn halts.
-
-**Retry strategy:**
-- 3 retries, base delay 10s + random 0-1s jitter
-- Jitter prevents thundering-herd when multiple streams retry simultaneously
-- After 3 failures → IskIn halts ALL processing (all streams pause)
-- Error goes to log (timestamp, attempt number, status code, error body)
-- User sees "LLM unavailable" in Web UI with a **Retry** button
-- User clicks Retry → IskIn resumes from where it stopped
-- No automatic resume — user decides when to try again
-
-**Rationale:** automatic infinite retry burns tokens, hits rate limits harder,
-and the user doesn't know the agent is stuck. Explicit user retry is honest —
-"I can't work right now, tell me when to try again."
-
 ## See also
 
 - [Interface](interface.md) — how users talk to IskIn (file-based M1, HTTP API M2+)

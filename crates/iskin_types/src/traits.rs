@@ -16,8 +16,6 @@ pub enum IskinError {
     Storage(String),
     #[error("llm error: {0}")]
     Llm(String),
-    #[error("LLM unavailable: {0}")]
-    Unavailable(String),
     #[error("environment error: {0}")]
     Env(String),
     #[error("tool error: {0}")]

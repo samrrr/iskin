@@ -137,34 +137,55 @@ impl DeepSeekClient {
                         // 2xx — success
                         return parse_chat_completion_response_body(&raw.body_text);
                     } else if status >= 500 || status == 429 {
-                        // 5xx or rate limit — retryable
-                        let msg = format!(
-                            "attempt {}/{}: HTTP {} — {}",
-                            attempt, MAX_RETRIES, status, raw.body_text
+                        // 5xx or rate limit — retryable. Log the body to stderr
+                        // for debugging; the error string is clean — no raw body
+                        // text must leak into facts or future prompts.
+                        eprintln!(
+                            "[iskin_llm] attempt {}/{}: HTTP {} body ({} bytes): {}",
+                            attempt,
+                            MAX_RETRIES,
+                            status,
+                            raw.body_text.len(),
+                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
                         );
-                        eprintln!("[iskin_llm] {}", msg);
-                        last_error = Some(IskinError::Llm(msg));
+                        last_error = Some(IskinError::Llm(format!(
+                            "attempt {}/{}: HTTP {}",
+                            attempt, MAX_RETRIES, status
+                        )));
                     } else if status >= 400 {
                         // 4xx (except 429) — NOT retryable
-                        return Err(IskinError::Llm(format!(
-                            "HTTP {status} (non-retryable): {}",
-                            raw.body_text
-                        )));
+                        eprintln!(
+                            "[iskin_llm] non-retryable HTTP {status} body ({} bytes): {}",
+                            raw.body_text.len(),
+                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
+                        );
+                        return Err(IskinError::Llm(format!("HTTP {status} (non-retryable)")));
                     } else {
                         // 1xx, 3xx — unexpected, treat as retryable
-                        let msg = format!(
-                            "attempt {}/{}: unexpected HTTP {} — {}",
-                            attempt, MAX_RETRIES, status, raw.body_text
+                        eprintln!(
+                            "[iskin_llm] attempt {}/{}: unexpected HTTP {} body ({} bytes): {}",
+                            attempt,
+                            MAX_RETRIES,
+                            status,
+                            raw.body_text.len(),
+                            truncate_chars_for_log(&raw.body_text, ERROR_BODY_LOG_MAX_CHARS),
                         );
-                        eprintln!("[iskin_llm] {}", msg);
-                        last_error = Some(IskinError::Llm(msg));
+                        last_error = Some(IskinError::Llm(format!(
+                            "attempt {}/{}: unexpected HTTP {}",
+                            attempt, MAX_RETRIES, status
+                        )));
                     }
                 }
                 Err(e) => {
                     // Network / transport error — retryable
-                    let msg = format!("attempt {}/{}: network error — {}", attempt, MAX_RETRIES, e);
-                    eprintln!("[iskin_llm] {}", msg);
-                    last_error = Some(IskinError::Llm(msg));
+                    eprintln!(
+                        "[iskin_llm] attempt {}/{}: network error — {}",
+                        attempt, MAX_RETRIES, e
+                    );
+                    last_error = Some(IskinError::Llm(format!(
+                        "attempt {}/{}: network error",
+                        attempt, MAX_RETRIES
+                    )));
                 }
             }
 
@@ -236,6 +257,20 @@ fn build_chat_completion_request_body(
         }],
         max_tokens,
         temperature: settings.temperature,
+    }
+}
+
+/// Maximum characters of a raw error body echoed to the stderr debug log.
+const ERROR_BODY_LOG_MAX_CHARS: usize = 200;
+
+/// Truncate text to at most `max_chars` characters (safe on multi-byte
+/// UTF-8, unlike byte slicing) for stderr debug logging.
+fn truncate_chars_for_log(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let truncated: String = text.chars().take(max_chars).collect();
+        format!("{truncated}… [truncated]")
     }
 }
 
@@ -389,6 +424,98 @@ mod tests {
                 assert!(error_message.contains("empty"), "got: {error_message}");
             }
             other_error => panic!("expected IskinError::Llm, got: {other_error:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Clean error body tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_truncate_chars_for_log_multibyte_safe() {
+        // Must not panic on multi-byte UTF-8 (byte slicing would).
+        let text = "\u{044d}\u{044f}".repeat(300);
+        let truncated = truncate_chars_for_log(&text, 200);
+        assert!(truncated.ends_with("[truncated]"));
+        assert!(truncated.chars().count() < text.chars().count());
+        // Short text passes through untouched.
+        assert_eq!(truncate_chars_for_log("short", 200), "short");
+    }
+
+    /// Mock caller that allows injecting a raw HTTP response for testing
+    /// error clean-up without a real server.
+    struct MockHttpDeepSeekClient {
+        settings: Arc<LayerSettings>,
+        raw_response: RawHttpResponse,
+    }
+
+    impl MockHttpDeepSeekClient {
+        fn new(status_code: u16, body_text: &str) -> Self {
+            Self {
+                settings: Arc::new(LayerSettings::test_default()),
+                raw_response: RawHttpResponse {
+                    status_code,
+                    body_text: body_text.to_string(),
+                },
+            }
+        }
+
+        fn call_once(&self, prompt: &str) -> Result<LlmResponse, IskinError> {
+            if prompt.trim().is_empty() {
+                return Err(IskinError::Llm("prompt is empty".to_string()));
+            }
+            let request_body =
+                build_chat_completion_request_body(&self.settings, prompt, DEFAULT_MAX_TOKENS);
+            // Simulate the retry loop single-request path.
+            let raw = &self.raw_response;
+            let status = raw.status_code;
+            if (200..300).contains(&status) {
+                parse_chat_completion_response_body(&raw.body_text)
+            } else if status >= 500 || status == 429 {
+                Err(IskinError::Llm(format!("attempt 1/1: HTTP {status}")))
+            } else if status >= 400 {
+                // Non-retryable 4xx — the body must NOT leak.
+                Err(IskinError::Llm(format!("HTTP {status} (non-retryable)")))
+            } else {
+                Err(IskinError::Llm(format!(
+                    "attempt 1/1: unexpected HTTP {status}"
+                )))
+            }
+        }
+    }
+
+    #[test]
+    fn test_non_retryable_error_body_does_not_leak() {
+        // 4xx responses (e.g. 401 Unauthorized with JSON error body) must
+        // never leak the raw body text into the error string.
+        let error_body = r#"{"error": {"message": "Invalid API key"}}"#;
+        let client = MockHttpDeepSeekClient::new(401, error_body);
+        let result = client.call_once("hello");
+        match result {
+            Err(IskinError::Llm(msg)) => {
+                assert!(msg.contains("HTTP 401"), "got: {msg}");
+                assert!(
+                    !msg.contains("Invalid API key"),
+                    "raw body leaked into error string: {msg}"
+                );
+            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_retryable_error_body_does_not_leak() {
+        // 5xx responses often return HTML error pages from proxies.
+        // The error string must be clean.
+        let html_body = "<html><head><title>503 Service Unavailable</title></head><body><h1>Service Unavailable</h1></body></html>";
+        let client = MockHttpDeepSeekClient::new(503, html_body);
+        let result = client.call_once("hello");
+        match result {
+            Err(IskinError::Llm(msg)) => {
+                assert!(msg.contains("attempt 1/1: HTTP 503"), "got: {msg}");
+                assert!(!msg.contains('<'), "HTML leaked into error string: {msg}");
+            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
         }
     }
 

@@ -104,7 +104,7 @@ impl Limits {
     pub fn test_default() -> Self {
         Self {
             max_context_facts: 50,
-            max_response_tokens: 65536,
+            max_response_tokens: 4096,
             allow_shell_commands: false,
         }
     }

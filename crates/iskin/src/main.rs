@@ -131,19 +131,16 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
 
     // ── wiring ─────────────────────────────────────────────────────────
     let settings = Arc::new(LayerSettings::test_default());
-    let limits = Arc::new(Limits::test_default());
 
     // World model doubles as the fact store. Facts must be bound to an
     // existing entity (P25), so a session entity is registered up front.
     let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
     let session_entity = world_model.add_entity("session:demo", "session")?;
 
-    let ingress_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?
-        .with_max_tokens(limits.max_response_tokens as u32);
+    let ingress_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
     let ingress = IngressEngine::new(Box::new(ingress_llm), vec![session_entity]);
 
-    let core_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?
-        .with_max_tokens(limits.max_response_tokens as u32);
+    let core_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
     let selector = PushSelector {
         max_facts: SELECTOR_MAX_FACTS,
     };
@@ -152,7 +149,7 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
         Box::new(core_llm),
         Box::new(selector),
         Box::new(EmptyEntityGraph),
-        Arc::clone(&limits),
+        Arc::new(Limits::test_default()),
     );
 
     let env = Env::new(workspace.clone());

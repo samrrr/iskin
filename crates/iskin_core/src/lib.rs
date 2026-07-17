@@ -101,7 +101,18 @@ impl AgentCore {
 
         // 5. Call LLM — typed state transition
         let request = LlmRequest { prompt };
-        let response = self.llm_caller.call(request)?;
+        let response = match self.llm_caller.call(request) {
+            Ok(response) => response,
+            Err(IskinError::Llm(msg)) => {
+                // The LLM caller is a trait boundary — we cannot trust that
+                // its error string is clean. Log the full details to stderr
+                // for debugging and return a sanitized error that never
+                // leaks raw HTTP bodies, HTML, or JSON into facts.
+                eprintln!("[iskin_core] LLM call failed: {msg}");
+                return Err(IskinError::Llm("LLM API call failed".to_string()));
+            }
+            Err(other) => return Err(other),
+        };
         eprintln!("  [debug] LLM response: {}", response.text);
 
         // 6. Parse LLM response into typed Transition
@@ -156,9 +167,10 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
         .map_err(|error| IskinError::Llm(format!("invalid transition response JSON: {error}")))?;
 
     let action_value = value.get("action").ok_or_else(|| {
-        IskinError::Llm(format!(
-            "transition response missing \"action\" field: {raw_text}"
-        ))
+        // The raw LLM response is already logged to stderr via the
+        // main loop's debug line. Do not embed it in the error string
+        // — error strings flow into facts and future prompts.
+        IskinError::Llm("transition response missing \"action\" field".to_string())
     })?;
 
     let action_value = normalize_action_value(action_value.clone());
@@ -174,9 +186,7 @@ fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
         .and_then(|value| value.as_str())
         .map(|statement| statement.to_string())
         .ok_or_else(|| {
-            IskinError::Llm(format!(
-                "transition response missing \"expected_state\" field: {raw_text}"
-            ))
+            IskinError::Llm("transition response missing \"expected_state\" field".to_string())
         })?;
 
     Ok(Transition {
@@ -747,7 +757,10 @@ mod tests {
     }
 
     #[test]
-    fn test_run_once_llm_error_propagated() {
+    fn test_run_once_llm_error_sanitized() {
+        // The LLM caller's raw error message must NOT propagate through.
+        // iskin_core sanitizes it to a generic string so the leaky transport
+        // string never reaches facts.
         let goal = make_goal();
         let input_facts = vec![make_fact(0, "something")];
         let context_facts = vec![make_fact(1, "context")];
@@ -770,7 +783,8 @@ mod tests {
 
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
-        assert!(error_message.contains("mock LLM failure"));
+        // Sanitized: generic message, NOT the mock's "mock LLM failure".
+        assert_eq!(error_message, "llm error: LLM API call failed");
     }
 
     #[test]
