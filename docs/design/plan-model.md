@@ -62,6 +62,11 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
 
 - **Leaf failure → escalate to Main.** No automatic policy for successors in code;
   Main receives the failure and decides (replan the group, drop successors, ask the user).
+- **Destructive plan detected → Main shows plan summary to user for confirmation.**
+  Not an escalation, not a failure — a mandatory gate. Main MUST confirm understanding
+  before spawning any Impl stream that carries destructive actions. See "Destructive Action
+  Confirmation" below.
+  Main receives the failure and decides (replan the group, drop successors, ask the user).
 - **Insufficient data or unclear what to do → escalate to Main.** An Impl stream does not
   improvise or guess past ambiguity — anything it cannot resolve goes up.
 - Implication for types: escalation is a distinct leaf outcome, not just `Failed`.
@@ -109,8 +114,24 @@ Impl stream: "Next action is RunCommand('del /s /q project/')"
 ActionResult = CommandRun { .. } | FileWritten { .. } | ... | ConfirmationRequired { action: Action, reason: String }
 ```
 
-**Rule:** confirmation is per-action, not per-plan. A plan with 5 destructive steps asks 5 times —
-user can approve each individually. Future optimization: "approve all in this plan".
+**Two-level confirmation:**
+
+1. **Plan-level** — Main stream, BEFORE spawning any Impl:
+   Main receives a plan containing destructive actions → shows the plan summary to the user:
+   *"I understood your order as: delete X, Y, Z. Proceed?"*
+   This is about UNDERSTANDING, not execution. Does Main correctly understand the user's intent?
+
+2. **Action-level** — Tools, BEFORE executing each destructive action:
+   *"About to run: del /s /q C:\\project. Confirm?"*
+   This is about EXECUTION — the last gate before the shell.
+
+**Rule:** confirmation is per-action at the Tools level. A plan with 5 destructive steps
+may get plan-level approval once, then action-level confirmation for each step.
+Future optimization: "approve all actions in this plan".
+
+**User direct commands vs LLM-generated actions — no difference.**
+The gate doesn't care who originated the action. Destructive is destructive.
+Confirmation is required regardless of source.
 
 ## Open Questions
 
