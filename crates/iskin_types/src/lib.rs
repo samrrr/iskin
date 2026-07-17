@@ -18,8 +18,9 @@ pub use env::{FileEntry, FileMetadata};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};
 pub use relation::Relation;
-pub use traits::IskinError;
+pub use stream::{PinnedContext, Plan, PlanStep, StepResult, StreamId, StreamKind, StreamMessage};
+pub use traits::{IskinError, Stream};
 
-/// Unix timestamp, seconds. Kept as a plain integer to avoid a chrono
-/// dependency at the vocabulary level.
+/// Unix timestamp, seconds. Facts keep this compact integer form; richer
+/// `chrono` timestamps are reserved for the stream model (`stream.rs`).
 pub type Timestamp = i64;

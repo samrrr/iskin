@@ -4,6 +4,7 @@ use crate::action::{Action, ActionResult};
 use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact, FactId};
 use crate::goal::Goal;
+use crate::stream::{StreamId, StreamKind, StreamMessage};
 
 /// Errors shared by the trait boundaries.
 /// TODO: split into per-boundary error types once the shapes are clear.
@@ -83,6 +84,26 @@ pub trait Selector {
         fact_store: &dyn FactStore,
         entity_graph: &dyn EntityGraph,
     ) -> Result<Vec<Fact>, IskinError>;
+}
+
+/// A stream — a running component of the IskIn architecture.
+/// See `docs/design/stream-model.md`: Conversation, Main, and Impl streams.
+pub trait Stream: Send {
+    /// Returns the stream's unique id.
+    fn id(&self) -> StreamId;
+
+    /// Returns the kind (Conversation, Main, Impl).
+    fn kind(&self) -> StreamKind;
+
+    /// Send a message to this stream.
+    fn send(&mut self, message: StreamMessage) -> Result<(), IskinError>;
+
+    /// Try to receive an outgoing message (non-blocking).
+    fn try_recv(&mut self) -> Option<StreamMessage>;
+
+    /// Run one tick of the stream's main loop.
+    /// Returns true if the stream has more work to do.
+    fn tick(&mut self) -> Result<bool, IskinError>;
 }
 
 /// Entity-graph traversal. Implemented by `iskin_memory`.
