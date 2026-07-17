@@ -32,6 +32,10 @@ use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, Timestamp,
 };
 
+/// Log file for the process-wide iskin_logger, relative to the startup
+/// working directory.
+const LOG_FILE_PATH: &str = "iskin.log";
+
 /// Maximum pipeline iterations before giving up on the goal.
 const MAX_STEPS: usize = 8;
 
@@ -106,6 +110,8 @@ struct UserConfig {
 
 #[tokio::main]
 async fn main() {
+    iskin_logger::init(LOG_FILE_PATH);
+
     let cli = Cli::parse();
 
     if cli.demo {

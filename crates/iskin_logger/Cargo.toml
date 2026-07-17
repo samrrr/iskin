@@ -1,0 +1,6 @@
+[package]
+name = "iskin_logger"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

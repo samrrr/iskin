@@ -12,6 +12,7 @@ iskin_core.workspace = true
 iskin_env.workspace = true
 iskin_ingress.workspace = true
 iskin_llm.workspace = true
+iskin_logger.workspace = true
 iskin_memory.workspace = true
 iskin_selector.workspace = true
 iskin_tools.workspace = true
