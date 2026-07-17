@@ -84,6 +84,34 @@ Status flow: `Escalated → (new data) → Running`. Terminal statuses are only 
 No machine-checkable done-criterion at the leaf level; the plan layer does not verify
 reports. Catching false "success" is not the plan's job (Tribunal territory, M3).
 
+## Destructive Action Confirmation (decided 2026-07-17)
+
+Any action that mutates outside the workspace boundary requires explicit user confirmation.
+
+**Classification:** actions are tagged as `safe` or `destructive` in `iskin_types::Action`:
+- **Safe:** ReadFile, ListDirectory — no confirmation needed
+- **Case-by-case:** WriteFile — safe inside workspace, destructive if path escapes workspace
+- **Destructive:** RunCommand (with `allow_shell_commands: true`), future: DeleteFile, HttpPost, SendEmail
+
+**Flow:**
+```text
+Impl stream: "Next action is RunCommand('del /s /q project/')"
+  → Tools: check action classification → DESTRUCTIVE
+  → Tools does NOT execute. Returns ActionResult::ConfirmationRequired { action, reason }
+  → Impl suspends, escalates to Main: "I need to do X. Confirm?"
+  → Main → Conversation → User: "IskIn wants to run: del /s /q project/. Allow?"
+  → User: "yes" or "no"
+  → Main → Impl → Tools: execute (or cancel)
+```
+
+**Types sketch:**
+```rust
+ActionResult = CommandRun { .. } | FileWritten { .. } | ... | ConfirmationRequired { action: Action, reason: String }
+```
+
+**Rule:** confirmation is per-action, not per-plan. A plan with 5 destructive steps asks 5 times —
+user can approve each individually. Future optimization: "approve all in this plan".
+
 ## Open Questions
 
 - Replan mechanics: who rewrites the graph when a group is unrecoverable — Main stream
