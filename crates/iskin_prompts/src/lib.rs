@@ -168,6 +168,81 @@ pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
     INTENT_DECOMPOSITION.replace("{message}", conversation)
 }
 
+// ===== CONVERSATION: Two-stage decomposer (M3) =====
+
+/// System prompt for the Stage 1 assessment LLM call.
+///
+/// The LLM rates the latest user message on five axes — clarity,
+/// completeness, correctness, consistency, and actionability — then
+/// returns a JSON [`AssessmentResult`](iskin_types::AssessmentResult).
+pub const DECOMPOSER_ASSESSMENT: &str = r#"You are an intent analysis agent. Given a conversation history and the latest user message, assess the message on 5 axes: clarity, completeness, correctness, consistency, and actionability.
+
+For each axis, rate the current message as "none", "low", "medium", or "high":
+
+| Axis | What it measures |
+|------|-----------------|
+| clarity | How unambiguously the intent is expressed. "high" = perfectly clear. |
+| completeness | Whether all necessary details are present (files, paths, constraints). "high" = complete. |
+| correctness | Whether there are factual errors in the message. "high" = no errors at all. |
+| consistency | Whether this message conflicts with previous messages in the history. "high" = fully consistent. |
+| actionability | Whether a concrete plan can be built from this request. "high" = fully actionable. |
+
+Rating guide:
+- "none" — the axis does not apply or no issues are detected.
+- "low" — significant problems on this axis.
+- "medium" — minor issues on this axis.
+- "high" — fully satisfactory on this axis.
+
+Provide an optional comment for each axis explaining your rating. Output ONLY valid JSON — no markdown fences, no commentary, no text outside the object:
+
+{
+  "assessment": {
+    "clarity":       { "level": "low",   "comment": "missing file name" },
+    "completeness":  { "level": "medium", "comment": "goal is clear but file path unspecified" },
+    "correctness":   { "level": "none",  "comment": null },
+    "consistency":   { "level": "none",  "comment": null },
+    "actionability": { "level": "low",   "comment": "cannot build steps without knowing which crate" }
+  },
+  "overall": "unclear",
+  "restated_goal": "Fix the build error in the project"
+}
+
+Set "overall" to "clear" when the message is actionable without clarification, or "unclear" when it is not."#;
+
+/// Render the Stage 1 assessment user prompt from conversation history and
+/// the current user message.
+///
+/// `history` is newline-joined conversation; `current_message` is the
+/// latest message, marked clearly so the LLM knows what to assess.
+pub fn render_assessment_prompt(history: &str, current_message: &str) -> String {
+    format!(
+        "Conversation history:\n{history}\n\n\
+         CURRENT MESSAGE: {current_message}\n\n\
+         Assess this message. Output ONLY valid JSON."
+    )
+}
+
+/// System prompt for the Stage 2 clarification LLM call.
+///
+/// When Stage 1 found the message unclear, this prompt asks the LLM to
+/// produce exactly one specific follow-up question.
+pub const DECOMPOSER_CLARIFY: &str = "You are clarifying a user's intent. \
+    The user said something ambiguous. Ask ONE specific question to \
+    resolve the ambiguity. Do NOT apologize or explain. Do NOT provide \
+    any other text. Just the question.";
+
+/// Render the Stage 2 clarification user prompt.
+///
+/// `original_message` is what the user said; `unclear_summary` is a
+/// summary of the axes that scored poorly.
+pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> String {
+    format!(
+        "User said: {original_message}\n\n\
+         What is unclear: {unclear_summary}\n\n\
+         Ask ONE question:"
+    )
+}
+
 // ===== RECORDER: Decision prompt (for future LLM-based classification) =====
 
 /// Template for deciding what an action + result taught the agent.
@@ -209,6 +284,12 @@ mod tests {
         "{intent}",
         "{action_description}",
         "{result_description}",
+    ];
+
+    // Templates without placeholders that must still be non-empty.
+    const STATIC_TEMPLATES: &[(&str, &str)] = &[
+        ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT),
+        ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
     ];
 
     #[test]
@@ -294,6 +375,52 @@ mod tests {
                     "stray placeholder {placeholder_key} left in rendered prompt:\n{prompt}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_decomposer_assessment_is_not_empty() {
+        assert!(!DECOMPOSER_ASSESSMENT.is_empty());
+        assert!(DECOMPOSER_ASSESSMENT.contains("clarity"));
+        assert!(DECOMPOSER_ASSESSMENT.contains("actionability"));
+        assert!(DECOMPOSER_ASSESSMENT.contains("JSON"));
+    }
+
+    #[test]
+    fn test_render_assessment_prompt() {
+        let prompt = render_assessment_prompt("history line 1\nhistory line 2", "fix the bug");
+        assert!(prompt.contains("Conversation history:"));
+        assert!(prompt.contains("history line 1"));
+        assert!(prompt.contains("history line 2"));
+        assert!(prompt.contains("CURRENT MESSAGE: fix the bug"));
+        assert!(prompt.contains("Output ONLY valid JSON"));
+    }
+
+    #[test]
+    fn test_decomposer_clarify_is_not_empty() {
+        assert!(!DECOMPOSER_CLARIFY.is_empty());
+        assert!(DECOMPOSER_CLARIFY.contains("ONE specific question"));
+    }
+
+    #[test]
+    fn test_render_clarify_prompt() {
+        let prompt = render_clarify_prompt("fix it", "clarity: missing what to fix");
+        assert!(prompt.contains("User said: fix it"));
+        assert!(prompt.contains("What is unclear: clarity: missing what to fix"));
+        assert!(prompt.contains("Ask ONE question:"));
+    }
+
+    #[test]
+    fn test_static_templates_are_not_empty() {
+        for (name, template) in STATIC_TEMPLATES {
+            assert!(
+                !template.is_empty(),
+                "static template {name} must not be empty"
+            );
+            assert!(
+                !template.trim().is_empty(),
+                "static template {name} must contain non-whitespace content"
+            );
         }
     }
 }

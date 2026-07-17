@@ -306,6 +306,7 @@ fn build_orchestrator_components(
         max_impl_steps: MAX_STEPS,
         planner: Some(planner),
         intent_decomposer: Some(intent_decomposer),
+        two_stage_decomposer: None,
     })
 }
 

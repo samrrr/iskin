@@ -50,7 +50,7 @@ use iskin_types::{
     RankedFacts, StepResult, Timestamp,
 };
 
-use crate::intent::{IntentDecomposer, IntentResult};
+use crate::intent::{DecomposerDecision, IntentDecomposer, IntentResult, TwoStageDecomposer};
 use crate::planner::Planner;
 use crate::AgentCore;
 
@@ -198,6 +198,12 @@ pub struct OrchestratorComponents {
     /// is passed straight through to Main (M2.3 behavior). When `Some`,
     /// the Conversation stream decomposes the request before Main sees it.
     pub intent_decomposer: Option<IntentDecomposer>,
+    /// Optional two-stage decomposer for M3. When `Some`, takes precedence
+    /// over `intent_decomposer`: Stage 1 assesses the message, Stage 2
+    /// decides (deterministically) whether to clarify or forward.
+    /// When `None`, the orchestrator falls back to `intent_decomposer`
+    /// (M2.6) or raw text passthrough (M2.3).
+    pub two_stage_decomposer: Option<TwoStageDecomposer>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -267,6 +273,7 @@ impl Orchestrator {
 
         let planner = self.components.planner.take().map(Arc::new);
         let intent_decomposer = self.components.intent_decomposer.take().map(Arc::new);
+        let two_stage_decomposer = self.components.two_stage_decomposer.take().map(Arc::new);
         let session_entity = self.components.session_entity;
 
         // Shared components: Arc so each Impl worker can clone cheaply (M2.9).
@@ -287,6 +294,7 @@ impl Orchestrator {
             intent_sender,
             outcome_receiver,
             intent_decomposer,
+            two_stage_decomposer,
         );
         let main = run_main_stream(
             intent_receiver,
@@ -310,6 +318,7 @@ async fn run_conversation_stream(
     intent_sender: mpsc::Sender<IntentRequest>,
     mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
     intent_decomposer: Option<Arc<IntentDecomposer>>,
+    two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
 ) {
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
@@ -340,8 +349,60 @@ async fn run_conversation_stream(
             },
         };
 
-        // M2.6: decompose the user request before forwarding to Main.
-        let (intent_text, entities) = if let Some(ref decomposer) = intent_decomposer {
+        // M3/M2.6: decompose the user request before forwarding to Main.
+        // Precedence: M3 two-stage > M2.6 single-call > raw text.
+        let (intent_text, entities) = if let Some(ref decomposer) = two_stage_decomposer {
+            history.push(user_message.text.clone());
+            let decomposer = Arc::clone(decomposer);
+            let current_history = history.clone();
+            let current_message = user_message.text.clone();
+            let decision = tokio::task::spawn_blocking(move || {
+                decomposer.decompose(&current_history, &current_message)
+            })
+            .await
+            .expect("two-stage decomposer thread panicked");
+
+            match decision {
+                Ok(DecomposerDecision::Forward(decomposed)) => {
+                    history.clear();
+                    clarification_rounds = 0;
+                    let text = format_decomposed_intent(&decomposed);
+                    (text, decomposed.entities)
+                }
+                Ok(DecomposerDecision::Clarify(question)) => {
+                    clarification_rounds += 1;
+                    if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
+                        eprintln!(
+                            "[two_stage_decomposer] clarification cap ({}) reached; \
+                             forwarding raw message to Main",
+                            MAX_CLARIFICATION_ROUNDS
+                        );
+                        history.clear();
+                        clarification_rounds = 0;
+                        (user_message.text.clone(), Vec::new())
+                    } else {
+                        history.push(format!("Agent: {question}"));
+                        let response = build_clarification_response(&question);
+                        if outbound.send(response).await.is_err() {
+                            eprintln!(
+                                "[orchestrator::conversation] outbound channel closed while \
+                                 sending clarification; shutting down"
+                            );
+                            return;
+                        }
+                        continue;
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[two_stage_decomposer] decompose error: {error}; forwarding raw message"
+                    );
+                    history.clear();
+                    clarification_rounds = 0;
+                    (user_message.text.clone(), Vec::new())
+                }
+            }
+        } else if let Some(ref decomposer) = intent_decomposer {
             history.push(user_message.text.clone());
             // Run the synchronous decompose call on a blocking thread so it
             // doesn't stall the async executor (same pattern as the planner).
@@ -1315,6 +1376,7 @@ mod tests {
             max_impl_steps,
             planner: None,
             intent_decomposer: None,
+            two_stage_decomposer: None,
         })
     }
 
@@ -1577,6 +1639,7 @@ mod tests {
             max_impl_steps,
             planner: None,
             intent_decomposer: None,
+            two_stage_decomposer: None,
         })
     }
 
@@ -1721,6 +1784,7 @@ mod tests {
             max_impl_steps,
             planner: Some(Planner::new(planner_llm, test_limits())),
             intent_decomposer: None,
+            two_stage_decomposer: None,
         })
     }
 
@@ -1978,6 +2042,7 @@ mod tests {
             max_impl_steps,
             planner: None,
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
+            two_stage_decomposer: None,
         })
     }
 

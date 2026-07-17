@@ -71,9 +71,64 @@ pub struct InboundUserMessage {
     pub timestamp: DateTime<Utc>,
 }
 
+// ===== M3 Two-Stage Decomposer types =====
+
+/// Rating on a single assessment axis: clarity, completeness, correctness,
+/// consistency, or actionability.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssessmentAxis {
+    pub level: AssessmentLevel,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nullable_string"
+    )]
+    pub comment: Option<String>,
+}
+
+/// Gradation for a single assessment axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssessmentLevel {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+/// Five-axis assessment of a user message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Assessment {
+    pub clarity: AssessmentAxis,
+    pub completeness: AssessmentAxis,
+    pub correctness: AssessmentAxis,
+    pub consistency: AssessmentAxis,
+    pub actionability: AssessmentAxis,
+}
+
+/// Full output of Stage 1: the five-axis assessment plus an overall verdict
+/// and a restated goal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssessmentResult {
+    pub assessment: Assessment,
+    pub overall: String,
+    pub restated_goal: String,
+}
+
+/// Deserializes nullable JSON values into `Option<String>`.
+/// The LLM may emit `"comment": null` or omit the field; both become `None`.
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+}
+
+// ===== Intent decomposition =====
+
 /// A structured intent extracted from a raw user message by the
-/// IntentDecomposer (M2.6). Carries the cleaned-up goal, explicit
-/// constraints, and any entity references.
+/// IntentDecomposer (M2.6) or TwoStageDecomposer (M3). Carries the
+/// cleaned-up goal, explicit constraints, and any entity references.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecomposedIntent {
     /// Clear restated goal, suitable for the planner.
@@ -83,6 +138,11 @@ pub struct DecomposedIntent {
     /// Entities referenced in the user message (P25).
     /// M2.6: populated by the caller; the LLM only extracts text-level intent.
     pub entities: Vec<crate::EntityId>,
+    /// When `Some`, the decomposer could not resolve an ambiguity but
+    /// forwarded anyway (e.g., after hitting the clarification cap).
+    /// The string describes what remains unclear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification_needed: Option<String>,
 }
 
 /// A response from the system to the user, leaving through the HTTP API.
@@ -173,6 +233,75 @@ mod tests {
             }
             other => panic!("expected Escalated variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn assessment_level_serde_roundtrip() {
+        let levels = [
+            (AssessmentLevel::None, "none"),
+            (AssessmentLevel::Low, "low"),
+            (AssessmentLevel::Medium, "medium"),
+            (AssessmentLevel::High, "high"),
+        ];
+        for (level, expected_json) in levels {
+            let json = serde_json::to_string(&level).unwrap();
+            assert_eq!(json, format!("\"{expected_json}\""));
+            let back: AssessmentLevel = serde_json::from_str(&json).unwrap();
+            assert_eq!(level, back);
+        }
+    }
+
+    #[test]
+    fn assessment_result_serde_roundtrip() {
+        let json = r#"{
+            "assessment": {
+                "clarity": { "level": "medium", "comment": "mostly clear" },
+                "completeness": { "level": "low", "comment": "missing file name" },
+                "correctness": { "level": "none" },
+                "consistency": { "level": "none" },
+                "actionability": { "level": "medium", "comment": "needs more detail" }
+            },
+            "overall": "unclear",
+            "restated_goal": "Fix the build error"
+        }"#;
+
+        let result: AssessmentResult = serde_json::from_str(json).unwrap();
+        assert_eq!(result.overall, "unclear");
+        assert_eq!(result.restated_goal, "Fix the build error");
+        assert_eq!(result.assessment.clarity.level, AssessmentLevel::Medium);
+        assert_eq!(
+            result.assessment.clarity.comment.as_deref(),
+            Some("mostly clear")
+        );
+        assert_eq!(result.assessment.completeness.level, AssessmentLevel::Low);
+        assert_eq!(result.assessment.correctness.level, AssessmentLevel::None);
+        assert!(result.assessment.correctness.comment.is_none());
+        assert_eq!(result.assessment.consistency.level, AssessmentLevel::None);
+        assert_eq!(
+            result.assessment.actionability.level,
+            AssessmentLevel::Medium
+        );
+
+        let back_json = serde_json::to_string(&result).unwrap();
+        let back: AssessmentResult = serde_json::from_str(&back_json).unwrap();
+        assert_eq!(back.overall, "unclear");
+        assert_eq!(back.assessment.clarity.level, AssessmentLevel::Medium);
+    }
+
+    #[test]
+    fn assessment_axis_null_comment_deserialized_as_none() {
+        let json = r#"{"level": "high", "comment": null}"#;
+        let axis: AssessmentAxis = serde_json::from_str(json).unwrap();
+        assert_eq!(axis.level, AssessmentLevel::High);
+        assert!(axis.comment.is_none());
+    }
+
+    #[test]
+    fn decomposed_intent_clarification_needed_defaults_to_none() {
+        let json = r#"{"goal": "do something", "constraints": [], "entities": []}"#;
+        let intent: DecomposedIntent = serde_json::from_str(json).unwrap();
+        assert_eq!(intent.goal, "do something");
+        assert!(intent.clarification_needed.is_none());
     }
 
     #[test]

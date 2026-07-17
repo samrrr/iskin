@@ -271,6 +271,7 @@ fn make_components(
         max_impl_steps: TEST_MAX_IMPL_STEPS,
         planner: Some(Planner::new(planner_llm, test_limits())),
         intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
+        two_stage_decomposer: None,
     }
 }
 
