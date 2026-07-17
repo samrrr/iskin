@@ -164,7 +164,7 @@ impl DeepSeekClient {
                     // Network / transport error — retryable
                     let msg = format!("attempt {}/{}: network error — {}", attempt, MAX_RETRIES, e);
                     eprintln!("[iskin_llm] {}", msg);
-                    last_error = Some(e);
+                    last_error = Some(IskinError::Llm(msg));
                 }
             }
 
