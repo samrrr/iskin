@@ -141,6 +141,7 @@ mod tests {
             *self.last_prompt.borrow_mut() = Some(request.prompt);
             Ok(LlmResponse {
                 text: self.response_text.clone(),
+                thinking: None,
             })
         }
     }

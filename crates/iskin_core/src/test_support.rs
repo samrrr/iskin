@@ -116,6 +116,7 @@ impl LlmCaller for MockLlmCaller {
     fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
         Ok(LlmResponse {
             text: self.response.clone(),
+            thinking: None,
         })
     }
 }

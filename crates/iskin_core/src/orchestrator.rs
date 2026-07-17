@@ -37,11 +37,13 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
 use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
-use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage};
+use iskin_types::stream::{
+    InboundUserMessage, OutboundAgentMessage, StreamEvent, StreamEventStatus,
+};
 use iskin_types::traits::{
     EntityGraph, FactStore, LlmCaller, LlmRequest, LlmResponse, Selector, ToolExecutor,
 };
@@ -204,6 +206,9 @@ pub struct OrchestratorComponents {
     /// When `None`, the orchestrator falls back to `intent_decomposer`
     /// (M2.6) or raw text passthrough (M2.3).
     pub two_stage_decomposer: Option<TwoStageDecomposer>,
+    /// Optional fan-out of live stream lifecycle/thinking events to WS
+    /// clients (Web UI). `None` disables emission (tests, CLI mode).
+    pub stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -238,6 +243,18 @@ struct ImplJob {
     /// re-injected on every `run_once` step and its instructions/files are
     /// pinned at the top of every prompt — they survive compaction.
     pinned: Option<iskin_types::pinned::PinnedContext>,
+    /// Stream id used for Web UI stream events (`impl_<leaf>`); `None`
+    /// disables per-step event emission for this job.
+    stream_id: Option<String>,
+}
+
+/// Emit a stream event if a sender is wired. A send error only means no
+/// WS client is currently subscribed — never a failure (events are
+/// best-effort UI telemetry, not control flow).
+fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: StreamEvent) {
+    if let Some(sender) = sender {
+        let _ = sender.send(event);
+    }
 }
 
 impl Orchestrator {
@@ -271,6 +288,30 @@ impl Orchestrator {
         let (intent_sender, intent_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
         let (outcome_sender, outcome_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
 
+        let stream_event_tx = self.components.stream_event_tx.take();
+        emit_stream_event(
+            stream_event_tx.as_ref(),
+            StreamEvent::StreamCreated {
+                stream_id: "conversation".to_string(),
+                label: "User Conversation".to_string(),
+                stream_type: "conversation".to_string(),
+            },
+        );
+        emit_stream_event(
+            stream_event_tx.as_ref(),
+            StreamEvent::StreamStatus {
+                stream_id: "conversation".to_string(),
+                status: StreamEventStatus::Running,
+            },
+        );
+        emit_stream_event(
+            stream_event_tx.as_ref(),
+            StreamEvent::StreamCreated {
+                stream_id: "main".to_string(),
+                label: "Planning".to_string(),
+                stream_type: "main".to_string(),
+            },
+        );
         let planner = self.components.planner.take().map(Arc::new);
         let intent_decomposer = self.components.intent_decomposer.take().map(Arc::new);
         let two_stage_decomposer = self.components.two_stage_decomposer.take().map(Arc::new);
@@ -286,6 +327,7 @@ impl Orchestrator {
             limits: self.components.limits,
             session_entity,
             max_impl_steps: self.components.max_impl_steps,
+            stream_event_tx,
         });
 
         let conversation = run_conversation_stream(
@@ -543,6 +585,21 @@ async fn run_main_stream(
         };
 
         let step_result = if let Some(ref planner) = planner {
+            emit_stream_event(
+                shared.stream_event_tx.as_ref(),
+                StreamEvent::StreamStatus {
+                    stream_id: "main".to_string(),
+                    status: StreamEventStatus::Running,
+                },
+            );
+            emit_stream_event(
+                shared.stream_event_tx.as_ref(),
+                StreamEvent::Thinking {
+                    stream_id: "main".to_string(),
+                    content: format!("Planning for intent: {}", intent.intent_text),
+                    step: None,
+                },
+            );
             let planner = Arc::clone(planner);
             let intent_text = intent.intent_text.clone();
             let mut entities = intent.entities;
@@ -618,6 +675,15 @@ async fn execute_plan_leaves(
         }
     };
     let total_leaves = root_children.len();
+    emit_stream_event(
+        shared.stream_event_tx.as_ref(),
+        StreamEvent::Action {
+            stream_id: "main".to_string(),
+            step: 0,
+            action_type: "PlanCreated".to_string(),
+            detail: format!("{total_leaves} step(s)"),
+        },
+    );
     let max_parallel = shared.limits.max_parallel_impls.max(1);
 
     type LeafRx = tokio::sync::oneshot::Receiver<(PlanNodeId, StepResult)>;
@@ -639,6 +705,22 @@ async fn execute_plan_leaves(
             mark_leaf_status(&mut plan.nodes, &leaf_id, LeafStatus::Running);
 
             let leaf_goal = leaf_goal_text(&plan.nodes, &leaf_id);
+            let leaf_stream_id = format!("impl_{}", leaf_id.0);
+            emit_stream_event(
+                shared.stream_event_tx.as_ref(),
+                StreamEvent::StreamCreated {
+                    stream_id: leaf_stream_id.clone(),
+                    label: leaf_goal.clone(),
+                    stream_type: "impl".to_string(),
+                },
+            );
+            emit_stream_event(
+                shared.stream_event_tx.as_ref(),
+                StreamEvent::StreamStatus {
+                    stream_id: leaf_stream_id.clone(),
+                    status: StreamEventStatus::Running,
+                },
+            );
             let step_goal = format!("{} — {}", plan.goal, leaf_goal);
             let current_goal_number = *next_goal_number;
             *next_goal_number += 1;
@@ -660,6 +742,7 @@ async fn execute_plan_leaves(
                         shared.session_entity,
                     )],
                     pinned: None,
+                    stream_id: Some(leaf_stream_id),
                 };
                 let step_result = execute_shared_impl_job(&shared, job);
                 // If the oneshot receiver was dropped, the orchestrator shut
@@ -689,6 +772,24 @@ async fn execute_plan_leaves(
                 break;
             }
         };
+
+        emit_stream_event(
+            shared.stream_event_tx.as_ref(),
+            StreamEvent::StreamStatus {
+                stream_id: format!("impl_{}", finished_id.0),
+                status: match &step_result {
+                    StepResult::Success { description, .. } => StreamEventStatus::Completed {
+                        summary: description.clone(),
+                    },
+                    StepResult::Failure { reason, .. } => StreamEventStatus::Failed {
+                        reason: reason.clone(),
+                    },
+                    StepResult::Escalated { question, .. } => StreamEventStatus::Escalated {
+                        question: question.clone(),
+                    },
+                },
+            },
+        );
 
         let (new_status, leaf_result) = match &step_result {
             StepResult::Success {
@@ -923,6 +1024,8 @@ struct SharedComponents {
     limits: Arc<Limits>,
     session_entity: EntityId,
     max_impl_steps: usize,
+    /// Live stream event fan-out (Web UI); `None` disables emission.
+    stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
 }
 
 impl SharedComponents {
@@ -940,6 +1043,7 @@ impl SharedComponents {
             limits: Arc::clone(&self.limits),
             session_entity: self.session_entity,
             max_impl_steps: self.max_impl_steps,
+            stream_event_tx: self.stream_event_tx.clone(),
         })
     }
 }
@@ -984,6 +1088,7 @@ async fn pursue_dummy_intent(
         goal,
         initial_facts: vec![user_intent_fact(intent_text, session_entity)],
         pinned: None,
+        stream_id: None,
     };
 
     let handle = tokio::task::spawn_blocking({
@@ -1008,6 +1113,7 @@ fn execute_shared_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResul
         job,
         shared.session_entity,
         shared.max_impl_steps,
+        shared.stream_event_tx.as_ref(),
     )
 }
 
@@ -1024,6 +1130,7 @@ fn execute_impl_job(
     job: ImplJob,
     session_entity: EntityId,
     max_impl_steps: usize,
+    stream_events: Option<&broadcast::Sender<StreamEvent>>,
 ) -> StepResult {
     // Pinned facts as `Fact`s, rebuilt once and cloned into every step.
     let pinned_facts: Vec<Fact> = job
@@ -1096,6 +1203,33 @@ fn execute_impl_job(
                     continue;
                 }
             };
+
+        // Surface the LLM's reasoning and the chosen action to the Web UI.
+        if let Some(stream_id) = job.stream_id.as_deref() {
+            if let Some(thinking) = run_result
+                .thinking
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+            {
+                emit_stream_event(
+                    stream_events,
+                    StreamEvent::Thinking {
+                        stream_id: stream_id.to_string(),
+                        content: thinking.to_string(),
+                        step: Some(step),
+                    },
+                );
+            }
+            emit_stream_event(
+                stream_events,
+                StreamEvent::Action {
+                    stream_id: stream_id.to_string(),
+                    step,
+                    action_type: action_type_name(&run_result.action).to_string(),
+                    detail: action_summary(&run_result.action),
+                },
+            );
+        }
 
         match &run_result.action {
             Action::TaskSolved { summary } => {
@@ -1277,6 +1411,19 @@ fn observation_fact(
     }
 }
 
+/// Variant name of an action, for the Web UI `action_type` field.
+fn action_type_name(action: &Action) -> &'static str {
+    match action {
+        Action::ReadFile { .. } => "ReadFile",
+        Action::WriteFile { .. } => "WriteFile",
+        Action::ListDirectory { .. } => "ListDirectory",
+        Action::RunCommand { .. } => "RunCommand",
+        Action::TaskSolved { .. } => "TaskSolved",
+        Action::InsufficientData { .. } => "InsufficientData",
+        Action::TaskFailed { .. } => "TaskFailed",
+    }
+}
+
 /// Human-readable one-line summary of an action.
 fn action_summary(action: &Action) -> String {
     match action {
@@ -1370,10 +1517,14 @@ mod tests {
                 .lock()
                 .expect("scripted LLM mutex poisoned — a previous call panicked");
             match queue.pop_front() {
-                Some(Ok(text)) => Ok(LlmResponse { text }),
+                Some(Ok(text)) => Ok(LlmResponse {
+                    text,
+                    thinking: None,
+                }),
                 Some(Err(error)) => Err(error),
                 None => Ok(LlmResponse {
                     text: self.final_response.clone(),
+                    thinking: None,
                 }),
             }
         }
@@ -1395,6 +1546,7 @@ mod tests {
             planner: None,
             intent_decomposer: None,
             two_stage_decomposer: None,
+            stream_event_tx: None,
         })
     }
 
@@ -1658,6 +1810,7 @@ mod tests {
             planner: None,
             intent_decomposer: None,
             two_stage_decomposer: None,
+            stream_event_tx: None,
         })
     }
 
@@ -1803,6 +1956,7 @@ mod tests {
             planner: Some(Planner::new(planner_llm, test_limits())),
             intent_decomposer: None,
             two_stage_decomposer: None,
+            stream_event_tx: None,
         })
     }
 
@@ -1838,6 +1992,152 @@ mod tests {
             .expect("orchestrator must shut down after the inbound channel closes")
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn stream_events_cover_full_plan_lifecycle() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (stream_event_tx, mut stream_event_rx) = broadcast::channel::<StreamEvent>(64);
+
+        let mut orchestrator = make_orchestrator_with_planner(
+            Arc::new(MockLlmCaller::new(TWO_STEP_PLAN_JSON)),
+            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        orchestrator.components.stream_event_tx = Some(stream_event_tx);
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("create hello world"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        // Wait for the pipeline to finish, then drain the event channel.
+        let _response = receive_response(&mut outbound_receiver).await;
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+
+        let mut events = Vec::new();
+        while let Ok(event) = stream_event_rx.try_recv() {
+            events.push(event);
+        }
+
+        let created_ids: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::StreamCreated { stream_id, .. } => Some(stream_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            created_ids.contains(&"conversation"),
+            "got: {created_ids:?}"
+        );
+        assert!(created_ids.contains(&"main"), "got: {created_ids:?}");
+        assert!(created_ids.contains(&"impl_s1"), "got: {created_ids:?}");
+        assert!(created_ids.contains(&"impl_s2"), "got: {created_ids:?}");
+
+        // The Main stream reported planning + plan creation.
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                StreamEvent::Thinking { stream_id, .. } if stream_id == "main"
+            )),
+            "main stream must emit a planning Thinking event"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                StreamEvent::Action { stream_id, action_type, .. }
+                    if stream_id == "main" && action_type == "PlanCreated"
+            )),
+            "main stream must emit a PlanCreated action"
+        );
+
+        // Each Impl leaf reported an action and a completed status.
+        for leaf in ["impl_s1", "impl_s2"] {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    StreamEvent::Action { stream_id, action_type, .. }
+                        if stream_id == leaf && action_type == "TaskSolved"
+                )),
+                "{leaf} must emit a TaskSolved action"
+            );
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    StreamEvent::StreamStatus {
+                        stream_id,
+                        status: StreamEventStatus::Completed { .. },
+                    } if stream_id == leaf
+                )),
+                "{leaf} must emit a Completed status"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_tokens_are_forwarded_as_thinking_events() {
+        // An LLM that returns reasoning tokens alongside the answer.
+        struct ThinkingLlmCaller;
+        impl LlmCaller for ThinkingLlmCaller {
+            fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+                Ok(LlmResponse {
+                    text: TASKSOLVED_TRANSITION_JSON.to_string(),
+                    thinking: Some("I should mark the task solved".to_string()),
+                })
+            }
+        }
+
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (stream_event_tx, mut stream_event_rx) = broadcast::channel::<StreamEvent>(64);
+
+        let mut orchestrator = make_orchestrator_with_planner(
+            Arc::new(MockLlmCaller::new(TWO_STEP_PLAN_JSON)),
+            Arc::new(ThinkingLlmCaller),
+            TEST_MAX_IMPL_STEPS,
+        );
+        orchestrator.components.stream_event_tx = Some(stream_event_tx);
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("create hello world"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+        let _response = receive_response(&mut outbound_receiver).await;
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+
+        let mut impl_thinking = Vec::new();
+        while let Ok(event) = stream_event_rx.try_recv() {
+            if let StreamEvent::Thinking {
+                stream_id,
+                content,
+                step,
+            } = event
+            {
+                if stream_id.starts_with("impl_") {
+                    impl_thinking.push((stream_id, content, step));
+                }
+            }
+        }
+        assert!(
+            !impl_thinking.is_empty(),
+            "impl streams must forward LLM reasoning as Thinking events"
+        );
+        assert_eq!(impl_thinking[0].1, "I should mark the task solved");
+        assert_eq!(impl_thinking[0].2, Some(1));
     }
 
     #[tokio::test]
@@ -1922,6 +2222,7 @@ mod tests {
                 TEST_SESSION_ENTITY,
             )],
             pinned,
+            stream_id: None,
         }
     }
 
@@ -1961,6 +2262,7 @@ mod tests {
             make_pinned_job(Some(pinned)),
             TEST_SESSION_ENTITY,
             TEST_MAX_IMPL_STEPS,
+            None,
         );
 
         assert!(
@@ -1993,6 +2295,7 @@ mod tests {
             make_pinned_job(Some(pinned)),
             TEST_SESSION_ENTITY,
             TEST_MAX_IMPL_STEPS,
+            None,
         );
 
         assert!(
@@ -2025,6 +2328,7 @@ mod tests {
             make_pinned_job(None),
             TEST_SESSION_ENTITY,
             TEST_MAX_IMPL_STEPS,
+            None,
         );
 
         assert!(
@@ -2061,6 +2365,7 @@ mod tests {
             planner: None,
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
+            stream_event_tx: None,
         })
     }
 
@@ -2292,6 +2597,7 @@ mod tests {
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
+            stream_event_tx: None,
         }
     }
 
@@ -2469,6 +2775,7 @@ mod tests {
         fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
             Ok(LlmResponse {
                 text: VALID_WRITE_FILE_JSON.to_string(),
+                thinking: None,
             })
         }
     }
@@ -2489,6 +2796,7 @@ mod tests {
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
+            stream_event_tx: None,
         };
         let mut next_goal = 1;
 
@@ -2547,6 +2855,7 @@ mod tests {
             // Emit a RunCommand that the mock executor will block.
             Ok(LlmResponse {
                 text: r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#.to_string(),
+                thinking: None,
             })
         }
     }
@@ -2591,6 +2900,7 @@ mod tests {
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
+            stream_event_tx: None,
         };
         let mut next_goal = 1;
 
@@ -2640,11 +2950,13 @@ mod tests {
                 if *count == 1 {
                     Ok(LlmResponse {
                         text: r#"{"action": {"RunCommand": {"command": "rm -rf cache"}}, "expected_state": "cleared"}"#.to_string(),
+                        thinking: None,
                     })
                 } else {
                     Ok(LlmResponse {
                         text: r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#
                             .to_string(),
+                        thinking: None,
                     })
                 }
             }
@@ -2661,6 +2973,7 @@ mod tests {
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
+            stream_event_tx: None,
         };
         let mut next_goal = 1;
 
@@ -2728,6 +3041,7 @@ mod tests {
             }),
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
+            stream_event_tx: None,
         };
         let mut next_goal = 1;
 
@@ -2764,6 +3078,7 @@ mod tests {
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 4,
+            stream_event_tx: None,
         });
         let mut tool_executor = ConfirmingToolExecutor;
 
@@ -2775,6 +3090,7 @@ mod tests {
             },
             initial_facts: vec![user_intent_fact("test command", TEST_SESSION_ENTITY)],
             pinned: None,
+            stream_id: None,
         };
 
         let result = execute_impl_job(
@@ -2783,6 +3099,7 @@ mod tests {
             job,
             TEST_SESSION_ENTITY,
             3,
+            None,
         );
 
         assert!(

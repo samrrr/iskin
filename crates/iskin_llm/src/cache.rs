@@ -224,7 +224,11 @@ impl LlmCaller for CacheLayer {
 
         // Cache hit — return immediately, zero tokens.
         if let Some(cached) = self.lookup(&key) {
-            return Ok(LlmResponse { text: cached });
+            return Ok(LlmResponse {
+                text: cached,
+                // Reasoning tokens are not cached; replay has none.
+                thinking: None,
+            });
         }
 
         // Cache miss — call inner, then persist.
@@ -272,6 +276,7 @@ mod tests {
             self.call_count.fetch_add(1, Ordering::SeqCst);
             Ok(LlmResponse {
                 text: self.response.clone(),
+                thinking: None,
             })
         }
     }

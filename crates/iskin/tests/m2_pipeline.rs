@@ -61,6 +61,7 @@ impl LlmCaller for FixedLlmCaller {
     fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
         Ok(LlmResponse {
             text: self.response.clone(),
+            thinking: None,
         })
     }
 }
@@ -96,6 +97,7 @@ impl LlmCaller for CountingLlmCaller {
         *self.counter.lock().expect("counting LLM mutex poisoned") += 1;
         Ok(LlmResponse {
             text: self.response.clone(),
+            thinking: None,
         })
     }
 }
@@ -127,6 +129,7 @@ impl LlmCaller for CapturingLlmCaller {
             .push(request);
         Ok(LlmResponse {
             text: self.response.clone(),
+            thinking: None,
         })
     }
 }
@@ -277,6 +280,7 @@ fn make_components(
         planner: Some(Planner::new(planner_llm, test_limits())),
         intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
         two_stage_decomposer: None,
+        stream_event_tx: None,
     }
 }
 
@@ -823,9 +827,13 @@ impl LlmCaller for ScriptedLlmCaller {
             .lock()
             .expect("scripted LLM mutex poisoned — a previous call panicked");
         match queue.pop_front() {
-            Some(text) => Ok(LlmResponse { text }),
+            Some(text) => Ok(LlmResponse {
+                text,
+                thinking: None,
+            }),
             None => Ok(LlmResponse {
                 text: self.final_response.clone(),
+                thinking: None,
             }),
         }
     }

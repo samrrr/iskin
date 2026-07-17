@@ -17,6 +17,7 @@
     --green: #4ade80;
     --yellow: #facc15;
     --red: #f87171;
+    --thinking-bg: #1a1d24;
   }
   * { box-sizing: border-box; }
   body {
@@ -76,14 +77,86 @@
     padding: 2px 8px;
     cursor: pointer;
   }
-  #messages {
+
+  /* ── Two-panel layout: stream list + active stream content ── */
+  #layout {
     flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  #stream-list {
+    width: 250px;
+    flex-shrink: 0;
     overflow-y: auto;
-    padding: 12px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 6px 0;
+  }
+  .stream-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 13px;
+    border-left: 2px solid transparent;
+  }
+  .stream-row:hover { background: var(--bg); }
+  .stream-row.selected {
+    background: var(--bg);
+    border-left-color: var(--accent);
+  }
+  .stream-row.completed { opacity: 0.55; }
+  .stream-row .stream-icon {
+    width: 12px;
+    flex-shrink: 0;
+    text-align: center;
+  }
+  .stream-row .stream-icon.running {
+    color: var(--green);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  .stream-row .stream-icon.done { color: var(--green); }
+  .stream-row .stream-icon.failed { color: var(--red); }
+  .stream-row .stream-icon.escalated { color: var(--yellow); }
+  .stream-row .stream-icon.pending { color: var(--muted); }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+  .stream-badge {
+    font-size: 10px;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--border);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .stream-label {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #content-area {
+    flex: 1;
+    min-width: 0;
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 8px;
   }
+  .stream-content {
+    flex: 1;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    padding: 12px;
+  }
+  .stream-content.selected { display: flex; }
+
   .message {
     max-width: 72%;
     padding: 8px 12px;
@@ -109,16 +182,46 @@
     font-size: 11px;
     opacity: 0.6;
   }
-  #thinking-indicator {
-    display: none;
-    align-self: flex-start;
+
+  .thinking-block {
+    background: var(--thinking-bg);
+    border-left: 2px solid #555;
     padding: 8px 12px;
-    border-radius: 10px;
-    font-size: 14px;
-    color: var(--muted);
     font-style: italic;
+    color: var(--muted);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-radius: 0 6px 6px 0;
   }
-  #thinking-indicator.visible { display: block; }
+  .thinking-block .thinking-step {
+    font-style: normal;
+    font-size: 11px;
+    opacity: 0.7;
+    display: block;
+    margin-bottom: 2px;
+  }
+  .action-block {
+    font-family: ui-monospace, monospace;
+    font-size: 13px;
+    padding: 6px 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    align-self: flex-start;
+    overflow-wrap: anywhere;
+  }
+  .action-block .action-type { color: var(--accent); font-weight: 600; }
+  .status-block {
+    font-size: 13px;
+    padding: 6px 12px;
+    color: var(--muted);
+    align-self: flex-start;
+  }
+  .status-block.completed { color: var(--green); }
+  .status-block.failed { color: var(--red); }
+  .status-block.escalated { color: var(--yellow); }
+
   footer {
     display: flex;
     gap: 8px;
@@ -158,8 +261,9 @@
     <span id="status-text"></span>
     <button id="status-dismiss" type="button">Dismiss</button>
   </div>
-  <div id="messages">
-    <div id="thinking-indicator">thinking…</div>
+  <div id="layout">
+    <nav id="stream-list" aria-label="Streams"></nav>
+    <div id="content-area"></div>
   </div>
   <footer>
     <input id="message-input" type="text" placeholder="Type a message…" autocomplete="off" autofocus />

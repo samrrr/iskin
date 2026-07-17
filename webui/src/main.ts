@@ -1,5 +1,9 @@
-// IskIn chat UI — typed WebSocket client for the M2.2 WS protocol
+// IskIn chat UI — typed WebSocket client for the WS protocol
 // (docs/design/interface.md). No frameworks, no bundlers, no polling.
+//
+// M-thinking: renders ALL streams (Conversation, Main, Impl) in a two-panel
+// layout — a stream list on the left, the selected stream's live content
+// (chat messages, thinking blocks, actions, status changes) on the right.
 
 // --- Protocol types (mirror docs/design/interface.md) ---
 
@@ -51,7 +55,61 @@ interface WsStatusFrame {
   text: string;
 }
 
-type ServerFrame = WsMessageFrame | WsHistoryFrame | WsErrorFrame | WsStatusFrame;
+/** Server -> Client: a new stream (Conversation / Main / Impl) exists. */
+interface WsStreamCreatedFrame {
+  type: "stream_created";
+  stream_id: string;
+  label: string;
+  stream_type: string;
+}
+
+/** Server -> Client: a stream changed lifecycle status. */
+interface WsStreamStatusFrame {
+  type: "stream_status";
+  stream_id: string;
+  status: "created" | "running" | "completed" | "failed" | "escalated";
+  summary?: string;
+  reason?: string;
+  question?: string;
+}
+
+/** Server -> Client: reasoning/thinking text produced within a stream. */
+interface WsThinkingFrame {
+  type: "thinking";
+  stream_id: string;
+  content: string;
+  step?: number;
+}
+
+/** Server -> Client: an executed action within a stream. */
+interface WsActionFrame {
+  type: "action";
+  stream_id: string;
+  step: number;
+  action_type: string;
+  detail: string;
+}
+
+type ServerFrame =
+  | WsMessageFrame
+  | WsHistoryFrame
+  | WsErrorFrame
+  | WsStatusFrame
+  | WsStreamCreatedFrame
+  | WsStreamStatusFrame
+  | WsThinkingFrame
+  | WsActionFrame;
+
+const KNOWN_FRAME_TYPES = new Set<string>([
+  "message",
+  "history",
+  "error",
+  "status",
+  "stream_created",
+  "stream_status",
+  "thinking",
+  "action",
+]);
 
 // --- Constants ---
 
@@ -60,6 +118,8 @@ const API_BASE_STORAGE_KEY = "iskin-api-base";
 const HISTORY_LIMIT = 50;
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
+const CONVERSATION_STREAM_ID = "conversation";
+const MAIN_STREAM_ID = "main";
 
 // --- DOM handles ---
 
@@ -71,7 +131,8 @@ function requireElement<T extends HTMLElement>(id: string): T {
   return element as T;
 }
 
-const messagesContainer = requireElement<HTMLDivElement>("messages");
+const streamListContainer = requireElement<HTMLElement>("stream-list");
+const contentArea = requireElement<HTMLDivElement>("content-area");
 const messageInput = requireElement<HTMLInputElement>("message-input");
 const sendButton = requireElement<HTMLButtonElement>("send-button");
 const apiBaseInput = requireElement<HTMLInputElement>("api-base");
@@ -116,6 +177,130 @@ function wsUrl(): string {
   return `${wsBase}/ws`;
 }
 
+// --- Stream registry ---
+
+type StreamLifecycle = "pending" | "running" | "completed" | "failed" | "escalated";
+
+interface StreamView {
+  id: string;
+  label: string;
+  streamType: string;
+  lifecycle: StreamLifecycle;
+  row: HTMLDivElement;
+  icon: HTMLSpanElement;
+  labelEl: HTMLSpanElement;
+  content: HTMLDivElement;
+}
+
+const streams = new Map<string, StreamView>();
+let selectedStreamId: string = CONVERSATION_STREAM_ID;
+
+const LIFECYCLE_ICONS: Record<StreamLifecycle, string> = {
+  pending: "○",
+  running: "●",
+  completed: "✓",
+  failed: "✗",
+  escalated: "?",
+};
+
+function ensureStream(id: string, label: string, streamType: string): StreamView {
+  const existing = streams.get(id);
+  if (existing !== undefined) {
+    // A stream_created frame may carry a better label than the placeholder.
+    if (label !== "" && existing.labelEl.textContent !== label) {
+      existing.label = label;
+      existing.labelEl.textContent = label;
+      existing.row.title = label;
+    }
+    return existing;
+  }
+
+  const row = document.createElement("div");
+  row.className = "stream-row";
+  row.title = label;
+
+  const icon = document.createElement("span");
+  icon.className = "stream-icon pending";
+  icon.textContent = LIFECYCLE_ICONS.pending;
+  row.appendChild(icon);
+
+  const badge = document.createElement("span");
+  badge.className = "stream-badge";
+  badge.textContent = streamType;
+  row.appendChild(badge);
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "stream-label";
+  labelEl.textContent = label;
+  row.appendChild(labelEl);
+
+  const content = document.createElement("div");
+  content.className = "stream-content";
+  content.dataset.streamId = id;
+
+  const view: StreamView = {
+    id,
+    label,
+    streamType,
+    lifecycle: "pending",
+    row,
+    icon,
+    labelEl,
+    content,
+  };
+  row.addEventListener("click", () => selectStream(id));
+  streams.set(id, view);
+  streamListContainer.appendChild(row);
+  contentArea.appendChild(content);
+
+  if (id === selectedStreamId) {
+    row.classList.add("selected");
+    content.classList.add("selected");
+  }
+  return view;
+}
+
+function selectStream(id: string): void {
+  const target = streams.get(id);
+  if (target === undefined) {
+    return;
+  }
+  selectedStreamId = id;
+  for (const view of streams.values()) {
+    const isSelected = view.id === id;
+    view.row.classList.toggle("selected", isSelected);
+    view.content.classList.toggle("selected", isSelected);
+  }
+  target.content.scrollTop = target.content.scrollHeight;
+}
+
+function setStreamLifecycle(view: StreamView, lifecycle: StreamLifecycle): void {
+  view.lifecycle = lifecycle;
+  view.icon.textContent = LIFECYCLE_ICONS[lifecycle];
+  view.icon.className = `stream-icon ${lifecycle === "completed" ? "done" : lifecycle}`;
+  view.row.classList.toggle("completed", lifecycle === "completed");
+}
+
+/** Resolve a stream for an event, auto-creating a placeholder when the
+ * `stream_created` frame was missed (e.g. client connected mid-run). */
+function streamForEvent(streamId: string): StreamView {
+  const streamType = streamId.startsWith("impl_")
+    ? "impl"
+    : streamId === MAIN_STREAM_ID
+      ? "main"
+      : streamId === CONVERSATION_STREAM_ID
+        ? "conversation"
+        : "stream";
+  return ensureStream(streamId, streamId, streamType);
+}
+
+function appendToStream(view: StreamView, element: HTMLElement): void {
+  view.content.appendChild(element);
+  if (view.id === selectedStreamId) {
+    view.content.scrollTop = view.content.scrollHeight;
+  }
+}
+
 // --- Rendering ---
 
 // Guards against double-render: a message can arrive both in the initial
@@ -151,8 +336,75 @@ function renderMessage(message: WsChatMessage): void {
   time.textContent = formatTimestamp(message.ts);
   bubble.appendChild(time);
 
-  messagesContainer.appendChild(bubble);
-  messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  const conversation = ensureStream(
+    CONVERSATION_STREAM_ID,
+    "User Conversation",
+    "conversation",
+  );
+  appendToStream(conversation, bubble);
+}
+
+function renderThinking(frame: WsThinkingFrame): void {
+  const view = streamForEvent(frame.stream_id);
+  const block = document.createElement("div");
+  block.className = "thinking-block";
+  if (frame.step !== undefined && frame.step !== null) {
+    const step = document.createElement("span");
+    step.className = "thinking-step";
+    step.textContent = `step ${frame.step} — thinking`;
+    block.appendChild(step);
+  }
+  block.appendChild(document.createTextNode(frame.content));
+  appendToStream(view, block);
+}
+
+function renderAction(frame: WsActionFrame): void {
+  const view = streamForEvent(frame.stream_id);
+  const block = document.createElement("div");
+  block.className = "action-block";
+  const type = document.createElement("span");
+  type.className = "action-type";
+  type.textContent = frame.action_type;
+  block.appendChild(type);
+  block.appendChild(document.createTextNode(` ${frame.detail}`));
+  appendToStream(view, block);
+}
+
+function renderStreamStatus(frame: WsStreamStatusFrame): void {
+  const view = streamForEvent(frame.stream_id);
+  let lifecycle: StreamLifecycle;
+  let text: string;
+  switch (frame.status) {
+    case "running":
+      lifecycle = "running";
+      text = "running…";
+      break;
+    case "completed":
+      lifecycle = "completed";
+      text = `completed: ${frame.summary ?? ""}`;
+      break;
+    case "failed":
+      lifecycle = "failed";
+      text = `failed: ${frame.reason ?? ""}`;
+      break;
+    case "escalated":
+      lifecycle = "escalated";
+      text = `needs input: ${frame.question ?? ""}`;
+      break;
+    default:
+      lifecycle = "pending";
+      text = "created";
+      break;
+  }
+  setStreamLifecycle(view, lifecycle);
+  // "running…" markers for every step would spam the panel; only terminal
+  // states leave a visible trace in the content.
+  if (lifecycle !== "running" && lifecycle !== "pending") {
+    const block = document.createElement("div");
+    block.className = `status-block ${lifecycle}`;
+    block.textContent = text;
+    appendToStream(view, block);
+  }
 }
 
 // --- WebSocket connection with exponential-backoff reconnect ---
@@ -203,6 +455,18 @@ function handleServerFrame(frame: ServerFrame): void {
     case "status":
       showStatus(`IskIn: ${frame.text}`);
       break;
+    case "stream_created":
+      ensureStream(frame.stream_id, frame.label, frame.stream_type);
+      break;
+    case "stream_status":
+      renderStreamStatus(frame);
+      break;
+    case "thinking":
+      renderThinking(frame);
+      break;
+    case "action":
+      renderAction(frame);
+      break;
   }
 }
 
@@ -249,15 +513,11 @@ function connect(): void {
       showStatus("Received malformed frame from server (missing type)");
       return;
     }
-    if (
-      parsed.type === "message" ||
-      parsed.type === "history" ||
-      parsed.type === "error" ||
-      parsed.type === "status"
-    ) {
+    if (KNOWN_FRAME_TYPES.has(parsed.type)) {
       handleServerFrame(parsed as ServerFrame);
     } else {
-      showStatus(`Received unknown frame type: ${parsed.type}`);
+      // Forward-compat: silently ignore frame types added by newer servers.
+      console.warn(`Ignoring unknown frame type: ${parsed.type}`);
     }
   });
 
@@ -327,6 +587,8 @@ function sendMessage(): void {
   // The server echoes the user message back as a `message` frame, which is
   // what renders it — no optimistic append, no id bookkeeping needed.
   messageInput.value = "";
+  // Sending always concerns the conversation — bring it into view.
+  selectStream(CONVERSATION_STREAM_ID);
 }
 
 sendButton.addEventListener("click", sendMessage);
@@ -354,6 +616,13 @@ function describeError(error: unknown): string {
 }
 
 // --- Boot ---
+
+// Pre-seed the two long-lived streams: their `stream_created` events fire at
+// server start, typically before any client connects. Impl streams appear
+// dynamically as `stream_created` frames arrive.
+ensureStream(CONVERSATION_STREAM_ID, "User Conversation", "conversation");
+ensureStream(MAIN_STREAM_ID, "Planning", "main");
+selectStream(CONVERSATION_STREAM_ID);
 
 connect();
 

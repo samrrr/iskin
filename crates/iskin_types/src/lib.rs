@@ -27,7 +27,8 @@ pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
 pub use stream::{
     Assessment, AssessmentAxis, AssessmentLevel, AssessmentResult, DecomposedIntent,
-    InboundUserMessage, OutboundAgentMessage, StepResult, StreamId, StreamKind, StreamMessage,
+    InboundUserMessage, OutboundAgentMessage, StepResult, StreamEvent, StreamEventStatus, StreamId,
+    StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
 

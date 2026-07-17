@@ -370,6 +370,7 @@ fn build_orchestrator_components(
         planner: Some(planner),
         intent_decomposer: Some(intent_decomposer),
         two_stage_decomposer: None,
+        stream_event_tx: None,
     })
 }
 

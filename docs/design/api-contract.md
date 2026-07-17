@@ -62,6 +62,50 @@ Error notification (invalid input, internal failure, etc.).
 
 Optional streaming status. IskIn is processing; more messages will follow.
 
+### Server → Client: stream events (M-thinking)
+
+Live lifecycle/progress events for the three-stream architecture. Fanned out
+to every connected client alongside chat messages. Fire-and-forget: they are
+not stored, so clients that connect later miss earlier events. Old clients
+that only speak the chat protocol simply ignore these frame types.
+
+```
+{ "type": "stream_created", "stream_id": "impl_s1", "label": "Write main.rs", "stream_type": "impl" }
+```
+
+A new stream exists. `stream_type` is `"conversation"`, `"main"`, or
+`"impl"`. Long-lived streams (`conversation`, `main`) are created at server
+start; Impl streams (`impl_<leaf-id>`) appear per plan leaf.
+
+```
+{ "type": "stream_status", "stream_id": "impl_s1", "status": "completed", "summary": "3 tests pass" }
+```
+
+A stream changed lifecycle status. `status` is `"created"`, `"running"`,
+`"completed"` (+ `summary`), `"failed"` (+ `reason`), or `"escalated"`
+(+ `question`). The status payload is flattened into the envelope.
+
+```
+{ "type": "thinking", "stream_id": "impl_s1", "content": "I should create a test", "step": 2 }
+```
+
+Reasoning/thinking tokens the LLM produced before an answer. `step` is the
+step number within an Impl stream; omitted for Main-stream planning thoughts.
+Requires a model that exposes reasoning output (DeepSeek `reasoning_content`);
+absent otherwise.
+
+```
+{ "type": "action", "stream_id": "impl_s1", "step": 1, "action_type": "WriteFile", "detail": "WriteFile src/test.rs" }
+```
+
+An executed action within a stream. `action_type` is the action variant name
+(`ReadFile`, `WriteFile`, `ListDirectory`, `RunCommand`, `TaskSolved`,
+`InsufficientData`, `TaskFailed`) or `PlanCreated` for the Main stream.
+
+Rust source of truth: `StreamEvent` / `StreamEventStatus` in
+`iskin_types::stream`. Emission points live in `iskin_core::orchestrator`;
+the WS fan-out is a dedicated `broadcast` channel in `crates/iskin/src/api.rs`.
+
 ### Conversation loop
 
 ```

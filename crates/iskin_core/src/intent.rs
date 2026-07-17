@@ -515,6 +515,7 @@ mod tests {
             *self.last_prompt.lock().unwrap() = request.prompt.clone();
             Ok(iskin_types::traits::LlmResponse {
                 text: self.response.clone(),
+                thinking: None,
             })
         }
     }

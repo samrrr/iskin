@@ -37,7 +37,7 @@ use tower_http::services::ServeDir;
 use uuid::Uuid;
 
 use iskin_core::orchestrator::OrchestratorComponents;
-use iskin_types::{InboundUserMessage, OutboundAgentMessage};
+use iskin_types::{InboundUserMessage, OutboundAgentMessage, StreamEvent};
 
 /// Maximum number of pending inbound messages before backpressure kicks in.
 const CHANNEL_BUFFER: usize = 256;
@@ -107,6 +107,9 @@ pub struct AppState {
     store: Arc<Mutex<Vec<ChatMessage>>>,
     /// Fan-out of new messages to every connected WS client.
     broadcast_tx: broadcast::Sender<ChatMessage>,
+    /// Fan-out of live stream lifecycle/thinking events (Web UI). Events
+    /// are fire-and-forget: clients that connect later miss earlier ones.
+    stream_event_tx: broadcast::Sender<StreamEvent>,
 }
 
 /// Append a message to the store, assigning the next sequential id.
@@ -226,6 +229,7 @@ fn spawn_state_with_responder<ResponderFuture>(
     responder: impl FnOnce(
         mpsc::Receiver<InboundUserMessage>,
         mpsc::Sender<OutboundAgentMessage>,
+        broadcast::Sender<StreamEvent>,
     ) -> ResponderFuture,
 ) -> AppState
 where
@@ -234,9 +238,10 @@ where
     let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(CHANNEL_BUFFER);
     let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
     let (broadcast_tx, _initial_rx) = broadcast::channel::<ChatMessage>(BROADCAST_BUFFER);
+    let (stream_event_tx, _initial_stream_rx) = broadcast::channel::<StreamEvent>(BROADCAST_BUFFER);
     let store = Arc::new(Mutex::new(Vec::new()));
 
-    tokio::spawn(responder(inbound_rx, outbound_tx));
+    tokio::spawn(responder(inbound_rx, outbound_tx, stream_event_tx.clone()));
     tokio::spawn(pump_outbound(
         outbound_rx,
         Arc::clone(&store),
@@ -247,6 +252,7 @@ where
         inbound: inbound_tx,
         store,
         broadcast_tx,
+        stream_event_tx,
     }
 }
 
@@ -255,14 +261,18 @@ where
 /// server mode of the binary (M2.3b).
 #[allow(dead_code)]
 pub fn spawn_conversation_stream() -> AppState {
-    spawn_state_with_responder(run_conversation_stream)
+    spawn_state_with_responder(|inbound_rx, outbound_tx, _stream_events| {
+        run_conversation_stream(inbound_rx, outbound_tx)
+    })
 }
 
 /// Test-only counterpart of [`spawn_conversation_stream`] wired to the echo
 /// responder, kept for WS handler tests.
 #[cfg(test)]
 pub fn spawn_echo_placeholder() -> AppState {
-    spawn_state_with_responder(run_echo_responder)
+    spawn_state_with_responder(|inbound_rx, outbound_tx, _stream_events| {
+        run_echo_responder(inbound_rx, outbound_tx)
+    })
 }
 
 // ── Orchestrated stream (M2) ────────────────────────────────────────────
@@ -272,8 +282,9 @@ pub fn spawn_echo_placeholder() -> AppState {
 ///
 /// This replaces [`spawn_conversation_stream`] as the production wiring —
 /// the simple echo loop is kept only for tests.
-pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
-    spawn_state_with_responder(|inbound_rx, outbound_tx| async move {
+pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppState {
+    spawn_state_with_responder(|inbound_rx, outbound_tx, stream_events| async move {
+        components.stream_event_tx = Some(stream_events);
         let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
         if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
             eprintln!("iskin orchestrator stopped: {e}");
@@ -313,6 +324,7 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 /// one socket. Runs until the client disconnects or the transport fails.
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let mut broadcast_rx = state.broadcast_tx.subscribe();
+    let mut stream_event_rx = state.stream_event_tx.subscribe();
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
@@ -327,6 +339,24 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 }
                 // Client disconnected.
                 None => return,
+            },
+            stream_event = stream_event_rx.recv() => match stream_event {
+                Ok(event) => {
+                    if send_stream_event(&mut socket, &event).await.is_break() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped_count)) => {
+                    // Stream events are best-effort telemetry — losing some
+                    // under load is acceptable; log and keep the connection.
+                    eprintln!("ws handler: stream events lagged, {skipped_count} skipped");
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    // Unreachable while `state` holds the sender, but never
+                    // exit silently (TR2).
+                    eprintln!("ws handler: stream event channel closed");
+                    return;
+                }
             },
             fanned_out = broadcast_rx.recv() => match fanned_out {
                 Ok(message) => {
@@ -450,6 +480,21 @@ async fn send_or_break(socket: &mut WebSocket, envelope: &ServerEnvelope) -> Con
     match send_envelope(socket, envelope).await {
         Ok(()) => ControlFlow::Continue(()),
         Err(_) => ControlFlow::Break(()),
+    }
+}
+
+/// Serialize a stream event and send it as one text frame. Stream events
+/// carry their own `type` tag (`stream_created`, `stream_status`,
+/// `thinking`, `action`) — clients that don't know these types ignore them.
+async fn send_stream_event(socket: &mut WebSocket, event: &StreamEvent) -> ControlFlow<()> {
+    let json = serde_json::to_string(event)
+        .expect("StreamEvent contains only strings and integers; serialization cannot fail");
+    match socket.send(WsMessage::Text(json.into())).await {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(send_error) => {
+            eprintln!("ws handler: failed to send stream event to client: {send_error}");
+            ControlFlow::Break(())
+        }
     }
 }
 
@@ -735,6 +780,98 @@ mod tests {
         assert_eq!(user_message.text, "to everyone");
         let echo_message = recv_message(&mut sender_client).await;
         assert_eq!(echo_message.text, "echo: to everyone");
+    }
+
+    // ── Stream event fan-out tests (M-thinking) ───────────────────────
+
+    /// Receive the next text frame and parse it as raw JSON (for frames
+    /// outside the `ServerEnvelope` vocabulary, e.g. stream events).
+    async fn recv_json(socket: &mut ClientSocket) -> serde_json::Value {
+        loop {
+            let frame = tokio::time::timeout(RECV_TIMEOUT, socket.next())
+                .await
+                .expect("timed out waiting for a server frame")
+                .expect("connection closed while waiting for a frame")
+                .expect("ws transport error");
+            if let ClientFrame::Text(text) = frame {
+                return serde_json::from_str(text.as_str())
+                    .expect("server sent invalid JSON frame");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_events_are_fanned_out_to_ws_clients() {
+        let state = spawn_echo_placeholder();
+        let stream_event_tx = state.stream_event_tx.clone();
+        let url = start_test_server(state).await;
+        let mut client = connect_client(&url).await;
+
+        // A history round-trip proves the connection's server-side handler
+        // (and its stream-event subscription) is live.
+        send_text(&mut client, r#"{"type":"history"}"#).await;
+        let envelope = recv_envelope(&mut client).await;
+        assert!(matches!(envelope, ServerEnvelope::History { .. }));
+
+        stream_event_tx
+            .send(StreamEvent::StreamCreated {
+                stream_id: "impl_s1".to_string(),
+                label: "Write main.rs".to_string(),
+                stream_type: "impl".to_string(),
+            })
+            .expect("subscriber must be live");
+
+        let frame = recv_json(&mut client).await;
+        assert_eq!(frame["type"], "stream_created");
+        assert_eq!(frame["stream_id"], "impl_s1");
+        assert_eq!(frame["stream_type"], "impl");
+
+        stream_event_tx
+            .send(StreamEvent::Thinking {
+                stream_id: "impl_s1".to_string(),
+                content: "I should create a test".to_string(),
+                step: Some(1),
+            })
+            .expect("subscriber must be live");
+
+        let frame = recv_json(&mut client).await;
+        assert_eq!(frame["type"], "thinking");
+        assert_eq!(frame["content"], "I should create a test");
+        assert_eq!(frame["step"], 1);
+    }
+
+    #[tokio::test]
+    async fn chat_protocol_still_works_alongside_stream_events() {
+        // Backward compat (Part E): a client speaking only the old chat
+        // protocol keeps working — stream events are additional frames it
+        // may ignore.
+        let state = spawn_echo_placeholder();
+        let stream_event_tx = state.stream_event_tx.clone();
+        let url = start_test_server(state).await;
+        let mut client = connect_client(&url).await;
+
+        stream_event_tx
+            .send(StreamEvent::StreamStatus {
+                stream_id: "main".to_string(),
+                status: iskin_types::StreamEventStatus::Running,
+            })
+            .ok();
+
+        send_text(&mut client, r#"{"type":"send","text":"hello"}"#).await;
+
+        // Skip any interleaved stream-event frames; the chat messages must
+        // still arrive in order.
+        let mut chat_messages = Vec::new();
+        while chat_messages.len() < 2 {
+            let frame = recv_json(&mut client).await;
+            if frame["type"] == "message" {
+                chat_messages.push(frame);
+            }
+        }
+        assert_eq!(chat_messages[0]["role"], "user");
+        assert_eq!(chat_messages[0]["text"], "hello");
+        assert_eq!(chat_messages[1]["role"], "iskin");
+        assert_eq!(chat_messages[1]["text"], "echo: hello");
     }
 
     // ── Conversation stream tests (type 2 — M2.3b wiring, no LLM) ─────

@@ -90,9 +90,13 @@ impl LlmRequest {
 }
 
 /// Raw LLM response. Typed parsing (into `Transition` etc.) happens upstream.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LlmResponse {
     pub text: String,
+    /// Reasoning/thinking tokens the model produced before the answer
+    /// (DeepSeek `reasoning_content`). `None` when the model or transport
+    /// does not expose reasoning output.
+    pub thinking: Option<String>,
 }
 
 /// LLM transport. Implemented by `iskin_llm`.

@@ -57,6 +57,62 @@ pub enum StepResult {
     },
 }
 
+// ===== Stream lifecycle events (Web UI live view) =====
+
+/// Live stream lifecycle/progress event, fanned out to WS clients so the
+/// Web UI can show every stream (Conversation, Main, Impl) with thinking
+/// blocks and actions in real time.
+///
+/// Serialized with a `type` tag so it shares the WS envelope namespace
+/// with `message` / `history` / `error` frames; clients that do not know
+/// these types simply ignore them (backward compatible).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    /// A new stream came into existence.
+    StreamCreated {
+        stream_id: String,
+        label: String,
+        /// "conversation" | "main" | "impl".
+        stream_type: String,
+    },
+    /// A stream changed status (running, completed, failed, escalated).
+    StreamStatus {
+        stream_id: String,
+        #[serde(flatten)]
+        status: StreamEventStatus,
+    },
+    /// Reasoning/thinking text produced within a stream.
+    Thinking {
+        stream_id: String,
+        content: String,
+        /// Step number within an Impl stream, when applicable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<usize>,
+    },
+    /// An executed action within a stream.
+    Action {
+        stream_id: String,
+        step: usize,
+        /// "ReadFile", "WriteFile", "TaskSolved", "PlanCreated", etc.
+        action_type: String,
+        /// File path, command, summary, etc.
+        detail: String,
+    },
+}
+
+/// Status payload of a [`StreamEvent::StreamStatus`] frame. Flattened into
+/// the envelope: `{"type":"stream_status","stream_id":...,"status":"completed","summary":...}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum StreamEventStatus {
+    Created,
+    Running,
+    Completed { summary: String },
+    Failed { reason: String },
+    Escalated { question: String },
+}
+
 /// A message from the user entering the system through the HTTP API.
 ///
 /// Contract type on the boundary between the HTTP transport (`iskin`
@@ -302,6 +358,75 @@ mod tests {
         let intent: DecomposedIntent = serde_json::from_str(json).unwrap();
         assert_eq!(intent.goal, "do something");
         assert!(intent.clarification_needed.is_none());
+    }
+
+    #[test]
+    fn stream_event_created_serializes_with_type_tag() {
+        let event = StreamEvent::StreamCreated {
+            stream_id: "impl_s1".to_string(),
+            label: "Write main.rs".to_string(),
+            stream_type: "impl".to_string(),
+        };
+        let json: serde_json::Value = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "stream_created");
+        assert_eq!(json["stream_id"], "impl_s1");
+        assert_eq!(json["label"], "Write main.rs");
+        assert_eq!(json["stream_type"], "impl");
+    }
+
+    #[test]
+    fn stream_event_status_flattens_status_payload() {
+        let event = StreamEvent::StreamStatus {
+            stream_id: "impl_s1".to_string(),
+            status: StreamEventStatus::Completed {
+                summary: "3 tests pass".to_string(),
+            },
+        };
+        let json: serde_json::Value = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "stream_status");
+        assert_eq!(json["stream_id"], "impl_s1");
+        assert_eq!(json["status"], "completed");
+        assert_eq!(json["summary"], "3 tests pass");
+
+        let running = StreamEvent::StreamStatus {
+            stream_id: "main".to_string(),
+            status: StreamEventStatus::Running,
+        };
+        let json: serde_json::Value = serde_json::to_value(&running).unwrap();
+        assert_eq!(json["status"], "running");
+    }
+
+    #[test]
+    fn stream_event_thinking_omits_absent_step() {
+        let event = StreamEvent::Thinking {
+            stream_id: "main".to_string(),
+            content: "planning...".to_string(),
+            step: None,
+        };
+        let json: serde_json::Value = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "thinking");
+        assert!(json.get("step").is_none());
+
+        let with_step = StreamEvent::Thinking {
+            stream_id: "impl_s1".to_string(),
+            content: "I should create a test".to_string(),
+            step: Some(2),
+        };
+        let json: serde_json::Value = serde_json::to_value(&with_step).unwrap();
+        assert_eq!(json["step"], 2);
+    }
+
+    #[test]
+    fn stream_event_action_roundtrip() {
+        let event = StreamEvent::Action {
+            stream_id: "impl_s1".to_string(),
+            step: 1,
+            action_type: "WriteFile".to_string(),
+            detail: "src/test.rs".to_string(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: StreamEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(event, back);
     }
 
     #[test]

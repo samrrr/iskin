@@ -51,6 +51,10 @@ struct RawHttpResponse {
 struct ChatMessage {
     role: String,
     content: String,
+    /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only;
+    /// never serialized into requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
 }
 
 /// Request body for the DeepSeek `/v1/chat/completions` endpoint.
@@ -261,6 +265,7 @@ fn build_chat_completion_request_body(
         messages: vec![ChatMessage {
             role: ROLE_USER.to_string(),
             content: prompt.to_string(),
+            reasoning_content: None,
         }],
         max_tokens,
         temperature: settings.temperature,
@@ -294,6 +299,7 @@ fn parse_chat_completion_response_body(
         })?;
     Ok(LlmResponse {
         text: first_choice.message.content,
+        thinking: first_choice.message.reasoning_content,
     })
 }
 

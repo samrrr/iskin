@@ -37,6 +37,9 @@ pub struct RunResult {
     pub transition: Transition,
     /// Result of executing the action (ok + output, or failure).
     pub action_result: ActionResult,
+    /// Reasoning/thinking tokens the LLM produced before this action,
+    /// when the transport exposes them (M-thinking: surfaced to the Web UI).
+    pub thinking: Option<String>,
 }
 
 /// The main loop assembler. Connects all layers through `iskin_types` traits.
@@ -151,6 +154,7 @@ impl AgentCore {
             new_facts,
             transition,
             action_result,
+            thinking: response.thinking,
         })
     }
 }
@@ -444,6 +448,7 @@ mod tests {
             self.captured_prompt.replace(request.prompt);
             Ok(LlmResponse {
                 text: VALID_READ_FILE_JSON.to_string(),
+                thinking: None,
             })
         }
     }
@@ -865,6 +870,7 @@ mod tests {
             new_facts: facts.clone(),
             transition: transition.clone(),
             action_result: action_result.clone(),
+            thinking: None,
         };
 
         assert_eq!(result.new_facts, facts);
