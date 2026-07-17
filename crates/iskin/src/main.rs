@@ -7,7 +7,7 @@
 //! Pipeline per step: ingress facts → store → push-select context → LLM
 //! transition → execute action → feed the result back as a fact.
 //!
-//! Requires a `config.user` file in the project root with the DeepSeek API
+//! Requires a `config.user` file in the project root with an API
 //! key (see `config.user.example`).
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iskin_core::AgentCore;
 use iskin_env::Env;
 use iskin_ingress::IngressEngine;
-use iskin_llm::DeepSeekClient;
+use iskin_llm::make_llm_caller;
 use iskin_memory::WorldModel;
 use iskin_selector::PushSelector;
 use iskin_tools::ToolExecutorImpl;
@@ -70,7 +70,7 @@ fn main() {
     }
 }
 
-/// Load the DeepSeek API key from a `config.user` JSON file.
+/// Load the API key from a `config.user` JSON file.
 ///
 /// Looks in the current directory first, then walks up two levels so the
 /// binary also works when launched from inside `crates/iskin/`. The file is
@@ -92,7 +92,7 @@ fn load_api_key() -> Result<String, String> {
         if key.is_empty() || key.contains("your-") {
             return Err(format!(
                 "{path}: api_key is empty or a placeholder. \
-                 Edit config.user with your real DeepSeek API key."
+                 Edit config.user with your real API key."
             ));
         }
         return Ok(key.to_string());
@@ -137,14 +137,14 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
     let mut world_model = WorldModel::load_or_create(workspace.join("memory.json"))?;
     let session_entity = world_model.add_entity("session:demo", "session")?;
 
-    let ingress_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
-    let ingress = IngressEngine::new(Box::new(ingress_llm), vec![session_entity]);
+    let ingress_llm = make_llm_caller(api_key.to_string(), Arc::clone(&settings))?;
+    let ingress = IngressEngine::new(ingress_llm, vec![session_entity]);
 
-    let core_llm = DeepSeekClient::new(api_key.to_string(), Arc::clone(&settings))?;
+    let core_llm = make_llm_caller(api_key.to_string(), Arc::clone(&settings))?;
     let selector = PushSelector::new(SELECTOR_MAX_FACTS);
     let mut core = AgentCore::new(
         Box::new(world_model),
-        Box::new(core_llm),
+        core_llm,
         Box::new(selector),
         Box::new(EmptyEntityGraph),
         Arc::new(Limits::test_default()),

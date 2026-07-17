@@ -229,6 +229,15 @@ impl DeepSeekClient {
     }
 }
 
+/// Create a new LLM caller backed by DeepSeek.
+/// This is the ONLY place "DeepSeek" appears outside iskin_llm internals.
+pub fn make_llm_caller(
+    api_key: String,
+    settings: Arc<LayerSettings>,
+) -> Result<Box<dyn LlmCaller>, IskinError> {
+    DeepSeekClient::new(api_key, settings).map(|c| Box::new(c) as Box<dyn LlmCaller>)
+}
+
 impl LlmCaller for DeepSeekClient {
     fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         self.call_with_retry(request)
