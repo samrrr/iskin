@@ -144,7 +144,7 @@ impl Orchestrator {
         let (result_sender, result_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
 
         // Extract the planner before moving components into the blocking thread.
-        let planner = self.components.planner.take();
+        let planner = self.components.planner.take().map(Arc::new);
         let session_entity = self.components.session_entity;
         let impl_worker = tokio::task::spawn_blocking(move || {
             run_impl_worker(job_receiver, result_sender, self.components)
@@ -255,7 +255,7 @@ async fn run_main_stream(
     job_sender: mpsc::Sender<ImplJob>,
     mut result_receiver: mpsc::Receiver<StepResult>,
     session_entity: EntityId,
-    planner: Option<Planner>,
+    planner: Option<Arc<Planner>>,
 ) {
     let mut next_goal_number: u64 = 1;
     loop {
@@ -274,7 +274,16 @@ async fn run_main_stream(
         };
 
         let step_result = if let Some(ref planner) = planner {
-            match planner.plan(&intent.intent_text, vec![session_entity]) {
+            // P2: the LLM call inside plan() is synchronous — run it on a
+            // blocking thread so it doesn't stall the async executor (the
+            // Impl worker already does the same).
+            let planner = Arc::clone(planner);
+            let intent_text = intent.intent_text.clone();
+            let entities = vec![session_entity];
+            match tokio::task::spawn_blocking(move || planner.plan(&intent_text, entities))
+                .await
+                .expect("planner thread panicked")
+            {
                 Ok(plan) => {
                     execute_plan_leaves(
                         plan,
@@ -349,7 +358,7 @@ async fn run_main_stream(
 /// M2.4b: execute every leaf in a plan sequentially. Returns `None` when
 /// the Impl worker is gone.
 async fn execute_plan_leaves(
-    mut plan: iskin_types::plan::Plan,
+    plan: iskin_types::plan::Plan,
     session_entity: EntityId,
     next_goal_number: &mut u64,
     job_sender: &mpsc::Sender<ImplJob>,
@@ -374,10 +383,8 @@ async fn execute_plan_leaves(
     let mut artifacts: Vec<String> = Vec::new();
 
     for leaf_id in &leaf_ids {
-        let step_goal = match plan.nodes.get(leaf_id) {
-            Some(iskin_types::plan::PlanNode::Leaf(leaf)) => {
-                format!("{} — {}", plan.goal, leaf.goal)
-            }
+        let leaf_goal = match plan.nodes.get(leaf_id) {
+            Some(iskin_types::plan::PlanNode::Leaf(leaf)) => &leaf.goal,
             _ => {
                 eprintln!(
                     "[orchestrator::main] leaf '{}' not found in plan nodes; \
@@ -387,6 +394,7 @@ async fn execute_plan_leaves(
                 continue;
             }
         };
+        let step_goal = format!("{} — {}", plan.goal, leaf_goal);
 
         let current_goal_number = *next_goal_number;
         *next_goal_number += 1;
@@ -397,13 +405,10 @@ async fn execute_plan_leaves(
                 statement: step_goal,
                 parent: None,
             },
-            initial_facts: vec![plan_step_fact(leaf_id, &plan.goal, session_entity)],
+            initial_facts: vec![plan_step_fact(leaf_id, leaf_goal, session_entity)],
         };
 
         let step_result = dispatch_impl_job(job_sender, result_receiver, job).await?;
-
-        // Update leaf status in the plan.
-        update_leaf_status(&mut plan, leaf_id, &step_result);
 
         match step_result {
             StepResult::Success {
@@ -451,28 +456,6 @@ async fn pursue_dummy_intent(
     *next_goal_number += 1;
 
     dispatch_impl_job(job_sender, result_receiver, job).await
-}
-
-/// Update a leaf's status and result in the plan after execution.
-fn update_leaf_status(
-    plan: &mut iskin_types::plan::Plan,
-    leaf_id: &iskin_types::plan::PlanNodeId,
-    step_result: &StepResult,
-) {
-    if let Some(iskin_types::plan::PlanNode::Leaf(ref mut leaf)) = plan.nodes.get_mut(leaf_id) {
-        match step_result {
-            StepResult::Success { description, .. } => {
-                leaf.status = iskin_types::plan::LeafStatus::Done;
-                leaf.result = Some(iskin_types::plan::LeafResult {
-                    summary: description.clone(),
-                    produced_facts: Vec::new(),
-                });
-            }
-            StepResult::Failure { .. } => {
-                leaf.status = iskin_types::plan::LeafStatus::Failed;
-            }
-        }
-    }
 }
 
 /// Send one job to the Impl worker and await its result. `None` means the
@@ -656,11 +639,11 @@ fn user_intent_fact(intent_text: &str, session_entity: EntityId) -> Fact {
 /// intent into steps.
 fn plan_step_fact(
     leaf_id: &iskin_types::plan::PlanNodeId,
-    plan_goal: &str,
+    leaf_goal: &str,
     session_entity: EntityId,
 ) -> Fact {
     observation_fact(
-        format!("Plan step '{0}': {plan_goal} (leaf: {0})", leaf_id.0),
+        format!("Plan step '{}': {leaf_goal}", leaf_id.0),
         FactKind::Instruction,
         FactSource::LlmInferred,
         session_entity,
@@ -682,7 +665,7 @@ fn feedback_fact(step: usize, action: &Action, result: &ActionResult, entity: En
     let statement = format!(
         "Step {step}: action {} {status} with output: {}",
         action_summary(action),
-        truncate_chars(&result.summary(), RESULT_SUMMARY_MAX_CHARS),
+        crate::truncate_chars(&result.summary(), RESULT_SUMMARY_MAX_CHARS),
     );
     observation_fact(
         statement,
@@ -723,18 +706,6 @@ fn action_summary(action: &Action) -> String {
         Action::RunCommand { command } => format!("RunCommand `{command}`"),
         Action::NoOp => "NoOp".to_string(),
     }
-}
-
-/// Truncate text to at most `max_chars` characters (not bytes, so multi-byte
-/// code points are never split), appending a marker when truncated.
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let mut truncated: String = trimmed.chars().take(max_chars).collect();
-    truncated.push_str(" [...truncated]");
-    truncated
 }
 
 /// Current wall-clock time as a Unix timestamp in seconds.
@@ -1230,7 +1201,7 @@ mod tests {
     ]}"#;
 
     fn make_orchestrator_with_planner(
-        planner_llm: Box<dyn LlmCaller + Send>,
+        planner_llm: Box<dyn LlmCaller + Send + Sync>,
         impl_llm: Box<dyn LlmCaller + Send>,
         max_impl_steps: usize,
     ) -> Orchestrator {

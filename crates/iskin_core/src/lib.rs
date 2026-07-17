@@ -296,7 +296,7 @@ fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
 
 /// Extract a JSON object from text that may be wrapped in markdown fences or
 /// have surrounding commentary text.
-fn extract_json_block(text: &str) -> &str {
+pub(crate) fn extract_json_block(text: &str) -> &str {
     let text = text.trim();
 
     // Strip markdown code fences: ```json ... ``` or ``` ... ```
@@ -326,6 +326,18 @@ fn extract_json_block(text: &str) -> &str {
     }
 
     text
+}
+
+/// Truncate text to at most `max_chars` characters (not bytes, so multi-byte
+/// code points are never split), appending a marker when truncated.
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut truncated: String = trimmed.chars().take(max_chars).collect();
+    truncated.push_str(" [...truncated]");
+    truncated
 }
 
 #[cfg(test)]

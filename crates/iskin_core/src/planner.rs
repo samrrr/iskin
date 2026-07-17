@@ -51,13 +51,13 @@ struct RawStep {
 /// Carries its own `LlmCaller` — the main stream uses this to call the LLM
 /// for planning, independently of the Impl worker's pipeline.
 pub struct Planner {
-    llm: Box<dyn LlmCaller + Send>,
+    llm: Box<dyn LlmCaller + Send + Sync>,
     limits: Arc<Limits>,
 }
 
 impl Planner {
     /// Build a planner with its own LLM caller and the system-wide limits.
-    pub fn new(llm: Box<dyn LlmCaller + Send>, limits: Arc<Limits>) -> Self {
+    pub fn new(llm: Box<dyn LlmCaller + Send + Sync>, limits: Arc<Limits>) -> Self {
         Self { llm, limits }
     }
 
@@ -86,6 +86,11 @@ impl Planner {
         raw: RawPlanResponse,
         entities: Vec<EntityId>,
     ) -> Result<Plan, PlannerError> {
+        if raw.goal.trim().is_empty() {
+            return Err(PlannerError::InvalidPlan(
+                "plan goal must not be empty".to_string(),
+            ));
+        }
         if raw.steps.is_empty() {
             return Err(PlannerError::InvalidPlan("plan has no steps".to_string()));
         }
@@ -173,52 +178,13 @@ impl Planner {
 
 /// Parse the LLM's raw text into a [`RawPlanResponse`].
 fn parse_plan_response(text: &str) -> Result<RawPlanResponse, PlannerError> {
-    let json_block = extract_json_block(text);
+    let json_block = crate::extract_json_block(text);
     serde_json::from_str(json_block).map_err(|parse_error| {
         PlannerError::InvalidJson(format!(
             "failed to parse plan JSON: {parse_error}. Raw text (first 300 chars): {}",
-            truncate_chars_for_error(text, 300)
+            crate::truncate_chars(text, 300)
         ))
     })
-}
-
-/// Extract a JSON object from text that may be wrapped in markdown fences.
-/// Reused from the core transition parser.
-fn extract_json_block(text: &str) -> &str {
-    let text = text.trim();
-
-    if let Some(inner) = text
-        .strip_prefix("```json")
-        .and_then(|stripped| stripped.strip_suffix("```"))
-    {
-        return inner.trim();
-    }
-    if let Some(inner) = text
-        .strip_prefix("```")
-        .and_then(|stripped| stripped.strip_suffix("```"))
-    {
-        return inner.trim();
-    }
-
-    if let Some(start) = text.find('{') {
-        if let Some(end) = text.rfind('}') {
-            if start <= end {
-                return &text[start..=end];
-            }
-        }
-    }
-
-    text
-}
-
-fn truncate_chars_for_error(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let mut truncated: String = trimmed.chars().take(max_chars).collect();
-    truncated.push('…');
-    truncated
 }
 
 #[cfg(test)]
@@ -230,7 +196,7 @@ mod tests {
         vec![EntityId(1)]
     }
 
-    fn make_planner(llm: Box<dyn LlmCaller + Send>) -> Planner {
+    fn make_planner(llm: Box<dyn LlmCaller + Send + Sync>) -> Planner {
         Planner::new(llm, test_limits())
     }
 
@@ -389,6 +355,23 @@ mod tests {
         match error {
             PlannerError::InvalidPlan(msg) => {
                 assert!(msg.contains("duplicate step id"), "got: {msg}");
+            }
+            other => panic!("expected InvalidPlan, got: {other}"),
+        }
+    }
+
+    #[test]
+    fn planner_rejects_empty_goal() {
+        let empty_goal = r#"{"goal": "   ", "steps": [
+            {"id": "s1", "description": "first"}
+        ]}"#;
+        let planner = make_planner(Box::new(MockLlmCaller::new(empty_goal)));
+        let error = planner
+            .plan("test", make_entities())
+            .expect_err("whitespace-only goal must be rejected");
+        match error {
+            PlannerError::InvalidPlan(msg) => {
+                assert!(msg.contains("goal must not be empty"), "got: {msg}");
             }
             other => panic!("expected InvalidPlan, got: {other}"),
         }
