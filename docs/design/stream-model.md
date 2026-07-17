@@ -1,7 +1,7 @@
 # Stream Model — How IskIn Works
 
-Status: captured from Nikita, 2026-07-16. NOT implemented.
-Supersedes: the current `iskin_core::run_once()` single-loop model.
+Status: ✅ IMPLEMENTED (M2.3–M2.9, complete 2026-07-17). `iskin_core` is now a stream orchestrator.
+Supersedes: the old `iskin_core::run_once()` single-loop model (removed).
 
 ## Agent Identity
 
@@ -116,9 +116,9 @@ Main Stream:
   → tells user: "Refactored iskin_ingress and iskin_selector to use LayerSettings"
 ```
 
-## What Current Code Gets Wrong
+## What the Pre-M2 Code Got Wrong (historical, fixed)
 
-The current `iskin_core::run_once()` is a single loop:
+The old `iskin_core::run_once()` was a single loop:
 ```
 input → ingress → store → select → llm → action → record
 ```
