@@ -139,6 +139,33 @@ This is NOT the architecture. Nikita's design has:
 - How does the main stream decide parallel vs sequential?
 - How does the main stream handle partial Impl stream failures in a multi-step plan?
 
+## Milestone 3 — Tribunal (Monitor LLMs)
+
+A separate correction layer. LLMs should not hit the same errors repeatedly.
+The tribunal analyzes failures and injects corrective facts into memory.
+
+```text
+Impl stream fails ("clang not found") 
+  → Monitor LLM analyzes the failure log
+  → Produces CorrectiveFact: "clang is not installed on this machine"
+  → Fact stored in WorldModel with high weight + temporal decay
+  → Next time main stream sees "run clang" — checks corrective facts
+  → "clang absent" → don't even try, tell user immediately
+```
+
+Key difference from normal memory: corrective facts are **proactive**.
+Normal facts describe what happened. Corrective facts **block actions**
+before they're attempted.
+
+| # | What |
+|---|---|
+| M3.1 | Types: `MonitorVerdict`, `CorrectiveFact`, `FailureAnalysis`. `Monitor` trait |
+| M3.2 | Impl monitor: on failure, analyzes log, extracts root cause → corrective fact |
+| M3.3 | Corrective facts in WorldModel: high weight, temporal decay, proactive blocking |
+| M3.4 | Main integration: check corrective facts before spawning Impl. If blocked → tell user why |
+| M3.5 | Aggregation: N repeated same-class failures → escalate → max-weight corrective fact |
+| M3.6 | Cross-stream monitor: watches multiple Impl streams, finds common failure patterns, generalizes ("no compilers on this machine" vs 10 individual facts) |
+
 ## See also
 
 - [Interface](interface.md) — how users talk to IskIn (file-based M1, HTTP API M2+)
