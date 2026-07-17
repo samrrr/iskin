@@ -168,8 +168,15 @@ impl ToolExecutorImpl {
     }
 
     fn handle_run_command(&self, command: &str) -> Result<ActionResult, IskinError> {
-        let child = std::process::Command::new("sh")
-            .arg("-c")
+        let mut cmd;
+        if cfg!(target_os = "windows") {
+            cmd = std::process::Command::new("cmd");
+            cmd.arg("/c");
+        } else {
+            cmd = std::process::Command::new("sh");
+            cmd.arg("-c");
+        }
+        let child = cmd
             .arg(command)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -582,6 +589,85 @@ mod tests {
         );
     }
 
+    // ── WriteFile edge cases ───────────────────────────────────
+
+    #[test]
+    fn test_write_file_overwrites_existing() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+        let file_path = root.join("overwrite.txt");
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+
+        executor
+            .execute(&Action::WriteFile {
+                path: "overwrite.txt".to_string(),
+                content: "old".to_string(),
+            })
+            .expect("first write_file should succeed");
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "old");
+
+        executor
+            .execute(&Action::WriteFile {
+                path: "overwrite.txt".to_string(),
+                content: "new".to_string(),
+            })
+            .expect("second write_file should succeed");
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "new");
+    }
+
+    #[test]
+    fn test_write_file_empty_content() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+        let file_path = root.join("empty.txt");
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+
+        let result = executor
+            .execute(&Action::WriteFile {
+                path: "empty.txt".to_string(),
+                content: "".to_string(),
+            })
+            .expect("write_file with empty content should succeed");
+
+        assert_eq!(result, ActionResult::WriteFile(0));
+        assert!(file_path.exists());
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "");
+    }
+
+    #[test]
+    fn test_write_file_very_long_content() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+        let file_path = root.join("long.txt");
+
+        // 1 MB of repeating text — `write()` is not guaranteed to
+        // consume the entire buffer, so the production code must either
+        // call `write_all` or loop; this test verifies the contract.
+        let long_content = "0123456789".repeat(102_400); // 1,024,000 bytes
+
+        let mock_env = Box::new(MockEnvironment::new());
+        let mut executor = ToolExecutorImpl::new(mock_env, root.clone());
+
+        let result = executor
+            .execute(&Action::WriteFile {
+                path: "long.txt".to_string(),
+                content: long_content.clone(),
+            })
+            .expect("write_file of 1MB content should succeed");
+
+        assert_eq!(result, ActionResult::WriteFile(long_content.len()));
+        let on_disk = fs::read_to_string(&file_path).expect("file should exist");
+        assert_eq!(on_disk.len(), long_content.len());
+        assert_eq!(on_disk, long_content);
+    }
+
     // ── resolve_safe (non-existent paths) ────────────────────────
 
     #[test]
@@ -611,6 +697,60 @@ mod tests {
             .expect("resolve_safe should succeed for a non-existent nested path");
         let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
         assert_eq!(resolved, canonical_root.join("src/main.rs"));
+    }
+
+    #[test]
+    fn resolve_safe_new_file_in_existing_subdir() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let root = temp_dir.path().to_path_buf();
+        fs::create_dir(root.join("src")).expect("mkdir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let executor = ToolExecutorImpl::new(mock_env, root);
+        let resolved = executor
+            .resolve_safe("src/main.rs")
+            .expect("resolve_safe should succeed for new file in existing subdir");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert_eq!(resolved, canonical_root.join("src/main.rs"));
+    }
+
+    #[test]
+    fn resolve_safe_escape_through_nonexistent_dir_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let result = executor.resolve_safe("ghost/../../escape.txt");
+        assert!(result.is_err());
+        let error_message = result.unwrap_err().to_string();
+        assert!(
+            error_message.contains("escape") || error_message.contains("outside"),
+            "expected path escape error, got: {}",
+            error_message,
+        );
+    }
+
+    #[test]
+    fn resolve_safe_absolute_path_rejected() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let result = executor.resolve_safe("/etc/passwd");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn resolve_safe_empty_path_resolves_to_root() {
+        let temp_dir =
+            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
+        let mock_env = Box::new(MockEnvironment::new());
+        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf());
+        let resolved = executor
+            .resolve_safe("")
+            .expect("resolve_safe should succeed for empty path");
+        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
+        assert_eq!(resolved, canonical_root);
     }
 
     // ── unknown action (not supported by M1) ─────────────────────────
