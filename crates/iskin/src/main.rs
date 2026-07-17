@@ -247,6 +247,7 @@ fn observation_fact(statement: String, kind: FactKind, entity: EntityId) -> Fact
         valid_from: None,
         valid_until: None,
         recorded_at: current_unix_timestamp(),
+        access_count: 0,
     }
 }
 
