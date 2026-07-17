@@ -28,11 +28,12 @@ use std::sync::Arc;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, get_service};
 use axum::Router;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex};
+use tower_http::services::ServeDir;
 use uuid::Uuid;
 
 use iskin_core::orchestrator::OrchestratorComponents;
@@ -282,10 +283,24 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
 
 // ── Router / WS handler ─────────────────────────────────────────────────
 
-/// Build the axum `Router` with the single `/ws` route.
+/// Build the axum `Router` with the `/ws` endpoint and static file serving
+/// for the Web UI (`webui/` directory). The Web UI is a single-page app;
+/// requests to unknown paths fall back to `index.html`.
 pub fn build_router(state: AppState) -> Router {
+    // Determine webui path relative to Cargo workspace root.
+    let webui_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("webui");
+
+    let serve_dir = ServeDir::new(&webui_root)
+        .fallback(ServeDir::new(&webui_root).append_index_html_on_directories(true));
+
     Router::new()
         .route("/ws", get(websocket_upgrade))
+        .fallback_service(get_service(serve_dir))
         .with_state(state)
 }
 
