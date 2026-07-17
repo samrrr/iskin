@@ -1,3 +1,4 @@
 {
-  "api_key": "sk-your-deepseek-api-key-here"
+  "api_key": "sk-your-deepseek-api-key-here",
+  "allow_shell_commands": true
 }

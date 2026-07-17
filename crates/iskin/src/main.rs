@@ -13,6 +13,8 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
+
 use iskin_core::AgentCore;
 use iskin_env::Env;
 use iskin_ingress::IngressEngine;
@@ -55,27 +57,42 @@ impl EntityGraph for EmptyEntityGraph {
     }
 }
 
+/// User-provided settings loaded from `config.user` (JSON).
+///
+/// See `config.user.example` for the expected shape.
+#[derive(Deserialize)]
+struct UserConfig {
+    /// API key for the LLM provider.
+    api_key: String,
+    /// Whether RunCommand (shell) actions are allowed. Defaults to
+    /// `false` when the field is missing, matching the safe default of
+    /// `ToolExecutorImpl`.
+    #[serde(default)]
+    allow_shell_commands: bool,
+}
+
 fn main() {
-    let api_key = match load_api_key() {
-        Ok(key) => key,
+    let user_config = match load_user_config() {
+        Ok(config) => config,
         Err(message) => {
             eprintln!("iskin demo: {message}");
             std::process::exit(2);
         }
     };
 
-    if let Err(error) = run_demo(&api_key) {
+    if let Err(error) = run_demo(&user_config) {
         eprintln!("iskin demo failed: {error}");
         std::process::exit(1);
     }
 }
 
-/// Load the API key from a `config.user` JSON file.
+/// Load user settings from a `config.user` JSON file.
 ///
 /// Looks in the current directory first, then walks up two levels so the
 /// binary also works when launched from inside `crates/iskin/`. The file is
-/// expected to contain `{ "api_key": "sk-..." }` (see `config.user.example`).
-fn load_api_key() -> Result<String, String> {
+/// expected to contain at least `{ "api_key": "sk-..." }` (see
+/// `config.user.example`).
+fn load_user_config() -> Result<UserConfig, String> {
     const CANDIDATES: [&str; 3] = ["config.user", "../config.user", "../../config.user"];
 
     for path in CANDIDATES {
@@ -83,19 +100,17 @@ fn load_api_key() -> Result<String, String> {
             Ok(content) => content,
             Err(_) => continue,
         };
-        let config: serde_json::Value = serde_json::from_str(&content)
-            .map_err(|error| format!("{path}: invalid JSON: {error}"))?;
-        let key = config["api_key"]
-            .as_str()
-            .ok_or_else(|| format!("{path}: missing string field \"api_key\""))?
-            .trim();
+        let config: UserConfig = serde_json::from_str(&content)
+            .map_err(|error| format!("{path}: invalid config: {error}"))?;
+        let key = config.api_key.trim();
         if key.is_empty() || key.contains("your-") {
             return Err(format!(
                 "{path}: api_key is empty or a placeholder. \
                  Edit config.user with your real API key."
             ));
         }
-        return Ok(key.to_string());
+        let api_key = key.to_string();
+        return Ok(UserConfig { api_key, ..config });
     }
 
     Err(
@@ -107,7 +122,8 @@ fn load_api_key() -> Result<String, String> {
 
 /// Wire all crates together and loop the pipeline until the LLM reports the
 /// goal complete (NoOp) or `MAX_STEPS` is exhausted.
-fn run_demo(api_key: &str) -> Result<(), IskinError> {
+fn run_demo(user_config: &UserConfig) -> Result<(), IskinError> {
+    let api_key = &user_config.api_key;
     // Scratch workspace for the demo run inside the OS temp directory —
     // works on Linux (`/tmp/iskin_demo`) and Windows
     // (`C:\Users\...\AppData\Local\Temp\iskin_demo`). Demo only (see D5
@@ -151,7 +167,11 @@ fn run_demo(api_key: &str) -> Result<(), IskinError> {
     );
 
     let env = Env::new(workspace.clone());
-    let mut tools = ToolExecutorImpl::new(Box::new(env), workspace.clone(), true);
+    let mut tools = ToolExecutorImpl::new(
+        Box::new(env),
+        workspace.clone(),
+        user_config.allow_shell_commands,
+    );
 
     let goal = Goal {
         id: GoalId(1),
@@ -280,4 +300,24 @@ fn current_unix_timestamp() -> Timestamp {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is set before the Unix epoch")
         .as_secs() as Timestamp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UserConfig;
+
+    #[test]
+    fn user_config_parses_allow_shell() {
+        let json = r#"{"api_key": "test", "allow_shell_commands": true}"#;
+        let config: UserConfig = serde_json::from_str(json).unwrap();
+        assert!(config.allow_shell_commands);
+        assert_eq!(config.api_key, "test");
+    }
+
+    #[test]
+    fn user_config_defaults_shell_to_false() {
+        let json = r#"{"api_key": "test"}"#;
+        let config: UserConfig = serde_json::from_str(json).unwrap();
+        assert!(!config.allow_shell_commands);
+    }
 }

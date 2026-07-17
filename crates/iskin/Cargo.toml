@@ -12,4 +12,5 @@ iskin_memory.workspace = true
 iskin_selector.workspace = true
 iskin_tools.workspace = true
 iskin_types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
