@@ -167,11 +167,7 @@ fn run_demo(user_config: &UserConfig) -> Result<(), IskinError> {
     );
 
     let env = Env::new(workspace.clone());
-    let mut tools = ToolExecutorImpl::new(
-        Box::new(env),
-        workspace.clone(),
-        user_config.allow_shell_commands,
-    );
+    let mut tools = ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands);
 
     let goal = Goal {
         id: GoalId(1),

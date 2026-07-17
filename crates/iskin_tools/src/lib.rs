@@ -7,7 +7,6 @@
 //! `iskin_env::Environment`, not through raw `std::fs`.
 
 use std::io::Write;
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iskin_types::action::Action;
@@ -64,9 +63,6 @@ fn sanitize_filename(cmd: &str) -> String {
 /// root using the same path-validation logic as `iskin_env`.
 pub struct ToolExecutorImpl {
     env: Box<dyn Environment>,
-    workspace_root: PathBuf,
-    /// Canonical form of workspace_root for prefix-based escape checks.
-    resolved_root: PathBuf,
     /// Whether RunCommand is allowed. Defaults to `false` for safety.
     allow_shell_commands: bool,
 }
@@ -78,95 +74,11 @@ impl ToolExecutorImpl {
     /// The root is canonicalized eagerly. If canonicalization fails
     /// (e.g. the path does not exist yet), the raw path is kept as-is
     /// and individual operations will produce clear errors.
-    pub fn new(
-        env: Box<dyn Environment>,
-        workspace_root: PathBuf,
-        allow_shell_commands: bool,
-    ) -> Self {
-        let resolved_root = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.clone());
+    pub fn new(env: Box<dyn Environment>, allow_shell_commands: bool) -> Self {
         ToolExecutorImpl {
             env,
-            workspace_root,
-            resolved_root,
             allow_shell_commands,
         }
-    }
-
-    // ── path sandboxing ────────────────────────────────────────────────
-
-    /// Resolve a relative path against the workspace root and validate
-    /// that it stays within the root. Rejects directory-traversal
-    /// escapes (`../`, symlinks outside the root, etc.).
-    ///
-    /// Existing paths are canonicalized directly. Non-existent paths —
-    /// e.g. files about to be created by WriteFile — are resolved by
-    /// canonicalizing their deepest **existing** ancestor and re-appending
-    /// the non-existent remainder. `canonicalize()` fails on paths that do
-    /// not exist, so calling it on the full candidate would wrongly reject
-    /// every new file as an escape.
-    fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
-        let candidate = self.workspace_root.join(relative_path);
-
-        // Fast path: the full path exists — canonicalize it directly.
-        // This is the most reliable check (symlinks, `..`, drive prefixes).
-        let canonical_candidate = if let Ok(canonical) = candidate.canonicalize() {
-            canonical
-        } else {
-            // The path does not exist yet. Walk up to the deepest existing
-            // ancestor, canonicalize it, then re-append the remainder.
-            let mut existing = candidate.clone();
-            loop {
-                if existing.exists() {
-                    break;
-                }
-                existing = match existing.parent() {
-                    Some(parent) => parent.to_path_buf(),
-                    None => {
-                        return Err(IskinError::Tool(format!(
-                            "path escape rejected: '{}' has no existing ancestor",
-                            relative_path,
-                        )))
-                    }
-                };
-            }
-
-            let canonical_existing = existing.canonicalize().map_err(|error| {
-                IskinError::Tool(format!("cannot resolve '{}': {}", relative_path, error))
-            })?;
-
-            let remainder = candidate.strip_prefix(&existing).map_err(|_| {
-                IskinError::Tool(format!(
-                    "path escape rejected: '{}' resolves outside workspace root",
-                    relative_path,
-                ))
-            })?;
-
-            // The non-existent remainder cannot contain symlinks, but it
-            // could still contain `..` components — reject those outright.
-            if remainder
-                .components()
-                .any(|component| component == std::path::Component::ParentDir)
-            {
-                return Err(IskinError::Tool(format!(
-                    "path escape rejected: '{}' contains parent-dir components \
-                     in a non-existent path",
-                    relative_path,
-                )));
-            }
-
-            canonical_existing.join(remainder)
-        };
-
-        if !canonical_candidate.starts_with(&self.resolved_root) {
-            return Err(IskinError::Tool(format!(
-                "path escape rejected: '{}' resolves outside workspace root",
-                relative_path,
-            )));
-        }
-
-        Ok(canonical_candidate)
     }
 
     // ── action handlers ────────────────────────────────────────────────
@@ -177,7 +89,7 @@ impl ToolExecutorImpl {
     }
 
     fn handle_write_file(&self, path: &str, content: &str) -> Result<ActionResult, IskinError> {
-        let resolved = self.resolve_safe(path)?;
+        let resolved = self.env.resolve_safe(path)?;
 
         // Create parent directories if they do not exist. The path
         // has already passed sandbox validation, so this is safe.
@@ -352,6 +264,7 @@ impl ToolExecutor for ToolExecutorImpl {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use iskin_types::traits::Environment;
     use iskin_types::FileEntry;
@@ -434,10 +347,9 @@ mod tests {
     fn executor_with_file(path: &str, content: &str) -> (ToolExecutorImpl, tempfile::TempDir) {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
 
         let mock_env = MockEnvironment::new().with_file(path, content);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), root, true);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), true);
 
         (executor, temp_dir)
     }
@@ -450,10 +362,9 @@ mod tests {
     ) -> (ToolExecutorImpl, tempfile::TempDir) {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
 
         let mock_env = MockEnvironment::new().with_directory(path, entries);
-        let executor = ToolExecutorImpl::new(Box::new(mock_env), root, true);
+        let executor = ToolExecutorImpl::new(Box::new(mock_env), true);
 
         (executor, temp_dir)
     }
@@ -492,8 +403,8 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let root = temp_dir.path().to_path_buf();
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -516,8 +427,8 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let root = temp_dir.path().to_path_buf();
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -566,12 +477,11 @@ mod tests {
 
     #[test]
     fn test_run_command() {
-        let temp_dir =
+        let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
+        let mut executor = ToolExecutorImpl::new(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -596,12 +506,11 @@ mod tests {
 
     #[test]
     fn test_run_command_stderr() {
-        let temp_dir =
+        let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
+        let mut executor = ToolExecutorImpl::new(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -680,12 +589,11 @@ mod tests {
 
     #[test]
     fn test_run_command_nonzero_exit() {
-        let temp_dir =
+        let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
 
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
+        let mut executor = ToolExecutorImpl::new(mock_env, true);
 
         let result = executor
             .execute(&Action::RunCommand {
@@ -706,10 +614,10 @@ mod tests {
 
     #[test]
     fn run_command_disabled_when_flag_false() {
-        let temp_dir =
+        let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), false);
+        let mut executor = ToolExecutorImpl::new(mock_env, false);
 
         let result = executor.execute(&Action::RunCommand {
             command: "echo hello".to_string(),
@@ -721,10 +629,10 @@ mod tests {
 
     #[test]
     fn run_command_allowed_when_flag_true() {
-        let temp_dir =
+        let _temp_dir =
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
+        let mut executor = ToolExecutorImpl::new(mock_env, true);
 
         let result = executor.execute(&Action::RunCommand {
             command: "echo hello".to_string(),
@@ -755,8 +663,8 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let root = temp_dir.path().to_path_buf();
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../etc/hosts".to_string(),
@@ -778,8 +686,8 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
         let root = temp_dir.path().to_path_buf();
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root, true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor.execute(&Action::WriteFile {
             path: "../../../etc/hosts".to_string(),
@@ -804,8 +712,8 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
         let file_path = root.join("overwrite.txt");
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         executor
             .execute(&Action::WriteFile {
@@ -831,8 +739,8 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
         let file_path = root.join("empty.txt");
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -858,8 +766,8 @@ mod tests {
         // call `write_all` or loop; this test verifies the contract.
         let long_content = "0123456789".repeat(102_400); // 1,024,000 bytes
 
-        let mock_env = Box::new(MockEnvironment::new());
-        let mut executor = ToolExecutorImpl::new(mock_env, root.clone(), true);
+        let env = real_env(&root);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::WriteFile {
@@ -873,98 +781,6 @@ mod tests {
         assert_eq!(on_disk.len(), long_content.len());
         assert_eq!(on_disk, long_content);
     }
-
-    // ── resolve_safe (non-existent paths) ────────────────────────
-
-    #[test]
-    fn resolve_safe_nonexistent_file() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
-
-        let resolved = executor
-            .resolve_safe("Cargo.toml")
-            .expect("resolve_safe should succeed for a non-existent file");
-        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
-        assert!(resolved.starts_with(&canonical_root));
-        assert_eq!(resolved.file_name().unwrap(), "Cargo.toml");
-    }
-
-    #[test]
-    fn resolve_safe_nonexistent_nested_path() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
-
-        let resolved = executor
-            .resolve_safe("src/main.rs")
-            .expect("resolve_safe should succeed for a non-existent nested path");
-        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
-        assert_eq!(resolved, canonical_root.join("src/main.rs"));
-    }
-
-    #[test]
-    fn resolve_safe_new_file_in_existing_subdir() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let root = temp_dir.path().to_path_buf();
-        fs::create_dir(root.join("src")).expect("mkdir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, root, true);
-        let resolved = executor
-            .resolve_safe("src/main.rs")
-            .expect("resolve_safe should succeed for new file in existing subdir");
-        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
-        assert_eq!(resolved, canonical_root.join("src/main.rs"));
-    }
-
-    #[test]
-    fn resolve_safe_escape_through_nonexistent_dir_rejected() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
-        let result = executor.resolve_safe("ghost/../../escape.txt");
-        assert!(result.is_err());
-        let error_message = result.unwrap_err().to_string();
-        assert!(
-            error_message.contains("escape") || error_message.contains("outside"),
-            "expected path escape error, got: {}",
-            error_message,
-        );
-    }
-
-    #[test]
-    fn resolve_safe_absolute_path_rejected() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
-        let result = executor.resolve_safe("/etc/passwd");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn resolve_safe_empty_path_resolves_to_root() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_tools_test").expect("failed to create temp dir");
-        let mock_env = Box::new(MockEnvironment::new());
-        let executor = ToolExecutorImpl::new(mock_env, temp_dir.path().to_path_buf(), true);
-        let resolved = executor
-            .resolve_safe("")
-            .expect("resolve_safe should succeed for empty path");
-        let canonical_root = temp_dir.path().canonicalize().expect("canonicalize root");
-        assert_eq!(resolved, canonical_root);
-    }
-
-    // ── unknown action (not supported by M1) ─────────────────────────
-    // All Action variants are now handled exhaustively — the compiler
-    // enforces this. The "unsupported action" test verifies that
-    // adding a new variant without a handler is a compile error.
-    // Since Rust match exhaustiveness already provides this guarantee,
-    // this test is intentionally omitted (P23: no dead code).
 
     // ── sentence counting ────────────────────────────────────────────
 
@@ -992,7 +808,7 @@ mod tests {
         let command = format!("echo '{}'", sentences.join(" "));
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), root, true);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::RunCommand { command })
@@ -1033,7 +849,7 @@ mod tests {
         let root = temp_dir.path().to_path_buf();
 
         let env = real_env(&root);
-        let mut executor = ToolExecutorImpl::new(Box::new(env), root, true);
+        let mut executor = ToolExecutorImpl::new(Box::new(env), true);
 
         let result = executor
             .execute(&Action::RunCommand {
