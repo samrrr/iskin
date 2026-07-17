@@ -1,84 +1,91 @@
 # Communication Interface — How Users Talk to IskIn
 
-Status: captured from Nikita, 2026-07-16. NOT implemented.
+Status: designed with Nikita, 2026-07-17. NOT implemented.
 
 ## M1: File-Based Chat
 
 Simple, no server. Binary reads/writes `.md` files.
+See git history for details. Superseded by M2 WebSocket API.
+
+## M2+: WebSocket API + Web UI
+
+IskIn binary starts an HTTP server with one WebSocket endpoint: `ws://localhost:<port>/ws`.
+Single persistent connection handles send + receive. No polling, no separate POST endpoints.
+
+The API is consumed by:
+- **Web UI** — separate mini-project (TypeScript, runs in browser). Opens WS connection. One connection = everything.
+- **Integration tests** — WS client, same protocol, verify responses.
+
+### Protocol
+
+All messages are JSON. Both directions use the same `{ "type": "...", ... }` envelope.
+
+**Client → Server:**
 
 ```
-~/iskin-workspace/
-├── chat/
-│   ├── inbox/          # user drops .md messages here
-│   │   ├── msg_001.md
-│   │   └── msg_002.md
-│   └── outbox/         # IskIn writes responses here
-│       ├── resp_001.md
-│       └── resp_002.md
-├── memory/             # fact database (JSON)
-├── config/             # config.json + prompts/
-└── project/            # working files (what IskIn acts on)
+{ "type": "send", "text": "Создай хелло ворлд" }
+  → IskIn processes through stream model
+  → emits messages back as they're ready
+
+{ "type": "history", "limit": 20 }
+  → server responds with last N messages
 ```
 
-**Loop:** user creates `inbox/msg_N.md` → IskIn processes → writes `outbox/resp_N.md`
-**Atomicity:** write `.tmp`, rename to `.md` — user never sees partial writes.
-
-## M2+: HTTP API + Web UI
-
-IskIn binary starts an HTTP server. The API is consumed by:
-- **Web UI** — separate mini-project (TypeScript, runs in browser)
-- **Integration tests** — POST messages, poll for responses
-
-```text
-┌─────────────┐     HTTP      ┌──────────────┐     HTTP      ┌─────────────┐
-│  Web UI     │ ←──────────→  │  IskIn Core   │ ←──────────→  │  Int. Tests  │
-│  (browser)  │               │  (API server)  │               │  (test bin)  │
-└─────────────┘               └──────────────┘               └─────────────┘
-```
-
-### API (draft)
+**Server → Client:**
 
 ```
-POST /api/send          — user sends a message
-  body: { "text": "Создай хелло ворлд" }
-  → 200 { "id": "msg_001" }
+{ "type": "message", "id": 3, "text": "Привет", "role": "user", "ts": 1234567 }
+  — a message in the chat (user or iskin)
 
-GET  /api/poll          — check for new response
-  → 200 { "messages": [{ "id": "resp_001", "text": "Сделано..." }] }
+{ "type": "history", "messages": [ ... ] }
+  — response to history request
 
-GET  /api/history       — message history
-  → 200 { "messages": [...] }
+{ "type": "error", "text": "something went wrong" }
+  — error notification
+
+{ "type": "status", "text": "thinking..." }
+  — optional streaming status (iskin is processing)
 ```
 
 ### Conversation loop
 
-```text
-1. User sends message via Web UI → POST /api/send
-2. IskIn processes through stream model
-3. Web UI polls GET /api/poll → receives IskIn's response
-4. User reads response, sends next message
+```
+1. User opens page → WS connect ws://localhost:8080/ws
+2. Page sends { "type": "history", "limit": 20 }
+3. Server responds with previous messages → page renders chat
+4. User types "Создай хелло ворлд" → page sends { "type": "send", "text": "..." }
+5. Server processes through stream model
+6. Server sends { "type": "message", ... } for each new message
+7. Page updates in real-time
 ```
 
-### Integration test flow
+### Message store
 
-```text
-1. Start iskin binary (background process)
-2. POST /api/send with test message
-3. Poll GET /api/poll until response arrives
-4. Assert response content (type 3) or assert non-null (type 2)
-5. Stop iskin binary
-```
-
-No filesystem manipulation in tests — pure HTTP client.
+In-memory for M2.2 (`Arc<Mutex<Vec<Message>>>`).
+Later: JSON file on disk with atomic writes (write `.tmp` → rename to `.json`).
 
 ### API server location
 
-A module inside the `iskin` binary (or a separate `iskin_api` crate if it grows).
+A module inside the `iskin` binary: `crates/iskin/src/api.rs`.
+If it grows: separate `iskin_api` crate.
 
-### Atomicity
+### Tech
 
-API responses are atomic — either a full message or nothing. No partial writes visible.
+- `axum` + `axum::extract::ws` (tokio-tungstenite under the hood)
+- `tokio` runtime
+- CLI: `iskin --workspace <path> --config <path> --port <port>`
+
+### Integration test flow
+
+```
+1. Start iskin binary (background process)
+2. Open WS connection
+3. Send { "type": "send", "text": "..." }
+4. Wait for { "type": "message", "role": "iskin" }
+5. Assert response content (type 3) or assert non-null (type 2)
+6. Close connection, stop binary
+```
 
 ### Web UI
 
-Separate mini-project. TypeScript. Runs in browser. Calls the HTTP API. Not part of the Rust workspace.
+Separate mini-project. TypeScript. Runs in browser. Opens WS to iskin. Not part of the Rust workspace.

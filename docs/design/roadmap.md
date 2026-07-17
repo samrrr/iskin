@@ -7,11 +7,34 @@ Status: decomposed 2026-07-17. NOT implemented.
 `iskin_types`: `StreamKind`, `StreamId`, `StreamMessage`, `Plan`, `PlanStep`, `PinnedContext`, `StepResult`, `Stream` trait.
 ✅ DONE: `3ff3447`
 
-## M2.2 — HTTP API Transport
+## M2.2 — WebSocket API Transport
 
-`iskin` binary starts HTTP server: `POST /api/send`, `GET /api/poll`, `GET /api/history`.
+`iskin` binary starts HTTP server with one WebSocket endpoint at `/ws`.
+Single connection handles both send and receive — no polling, no separate POST endpoints.
+
+### Protocol
+
+```
+Client → Server:
+  { "type": "send", "text": "..." }
+  { "type": "history", "limit": 20 }
+
+Server → Client:
+  { "type": "message", "id": N, "text": "...", "role": "user"|"iskin", "ts": ... }
+  { "type": "history", "messages": [...] }
+  { "type": "error", "text": "..." }
+  { "type": "status", "text": "thinking..." }   // optional streaming status
+```
+
+### Tech
+
+`axum` + `axum::extract::ws` (tokio-tungstenite).
+Message store: in-memory `Arc<Mutex<Vec<Message>>>` (later: JSON file on disk).
 CLI flags: `--workspace`, `--config`, `--port`.
-Integration test calls the API.
+
+### Integration test
+
+Connect via WS client → send `{ "type": "send", ... }` → receive `{ "type": "message", ... }` → verify.
 
 ## M2.3 — Three Stream Skeletons
 
