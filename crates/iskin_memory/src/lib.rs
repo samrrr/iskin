@@ -183,7 +183,11 @@ pub struct WorldModel {
 
 impl WorldModel {
     /// Load the world model from `path` if it exists, otherwise create an
-    /// empty model.  All mutations are persisted to this path atomically.
+    /// empty model. All mutations are persisted to this path atomically.
+    ///
+    /// For production use without explicit paths, see [`load_or_default`],
+    /// which reads the memory file path from the global
+    /// `iskin_config::paths()` (D5).
     ///
     /// Validates that the path has a file name component — a path ending in
     /// `..` or a bare directory would cause panics during atomic save later.
@@ -223,6 +227,18 @@ impl WorldModel {
                 error
             ))),
         }
+    }
+
+    /// Production entry point. Reads the memory file path from the global
+    /// `iskin_config::paths().memory_dir` (D5). For tests, use
+    /// `load_or_create(explicit_path)` — tests never require `init_paths`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`iskin_config::init_paths`] has not been called yet.
+    pub fn load_or_default() -> Result<Self, IskinError> {
+        let path = iskin_config::paths().memory_dir.join("memory.json");
+        Self::load_or_create(path)
     }
 
     /// Create a new entity and return its id.

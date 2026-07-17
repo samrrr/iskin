@@ -790,6 +790,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "iskin_config",
  "iskin_core",
  "iskin_env",
  "iskin_ingress",
@@ -819,6 +820,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "futures",
+ "iskin_config",
  "iskin_prompts",
  "iskin_types",
  "serde",
@@ -832,6 +834,7 @@ dependencies = [
 name = "iskin_env"
 version = "0.1.0"
 dependencies = [
+ "iskin_config",
  "iskin_types",
  "libc",
  "tempfile",
@@ -863,6 +866,7 @@ dependencies = [
 name = "iskin_memory"
 version = "0.1.0"
 dependencies = [
+ "iskin_config",
  "iskin_types",
  "serde",
  "serde_json",

@@ -16,7 +16,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use serde::Deserialize;
 
-use iskin_config;
 use iskin_core::intent::IntentDecomposer;
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_core::planner::Planner;
@@ -215,7 +214,7 @@ fn parse_config_file(path: &str) -> Result<UserConfig, String> {
 /// The session workspace directory is created if it doesn't exist.
 fn build_orchestrator_components(
     user_config: &UserConfig,
-    _workspace_override: &str,
+    workspace_override: &str,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
     let workspace_root = if workspace_override == "." {
@@ -436,7 +435,10 @@ fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), Is
 
         if result.action == Action::NoOp {
             println!("\niskin demo: goal reported complete (NoOp) after {step} step(s)");
-            println!("check {} for the generated project", workspace_root.display());
+            println!(
+                "check {} for the generated project",
+                workspace_root.display()
+            );
             return Ok(());
         }
 

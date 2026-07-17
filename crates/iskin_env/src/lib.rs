@@ -26,6 +26,9 @@ pub struct Env {
 impl Env {
     /// Create a new environment observer with the given workspace root.
     ///
+    /// For production use without explicit paths, see [`new_default`],
+    /// which reads the root from the global `iskin_config::paths()` (D5).
+    ///
     /// The root is canonicalized eagerly. If canonicalization fails (e.g. the
     /// path does not exist yet), the raw path is kept as-is and individual
     /// operations will produce clear IO errors.
@@ -37,6 +40,18 @@ impl Env {
             workspace_root,
             resolved_root,
         }
+    }
+
+    /// Production entry point. Reads the workspace root from the global
+    /// `iskin_config::paths()` (D5). For tests, use `new(explicit_path)` —
+    /// tests never require `init_paths`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`iskin_config::init_paths`] has not been called yet.
+    pub fn new_default() -> Self {
+        let workspace_root = iskin_config::paths().workspace_root.clone();
+        Self::new(workspace_root)
     }
 }
 

@@ -92,14 +92,11 @@ fn find_command(name: &str) -> (String, io::Result<std::process::ExitStatus>) {
         Ok(s) => {
             return (
                 name.to_string(),
-                Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    format!(
-                        "{} --version exited with code {}",
-                        name,
-                        s.code().unwrap_or(-1)
-                    ),
-                )),
+                Err(io::Error::other(format!(
+                    "{} --version exited with code {}",
+                    name,
+                    s.code().unwrap_or(-1)
+                ))),
             );
         }
         Err(_) => {} // fall through to .cmd
@@ -110,14 +107,11 @@ fn find_command(name: &str) -> (String, io::Result<std::process::ExitStatus>) {
         Ok(s) if s.success() => (cmd_name, Ok(s)),
         Ok(s) => (
             cmd_name.clone(),
-            Err(io::Error::new(
-                io::ErrorKind::Other,
-                format!(
-                    "{} --version exited with code {}",
-                    cmd_name,
-                    s.code().unwrap_or(-1)
-                ),
-            )),
+            Err(io::Error::other(format!(
+                "{} --version exited with code {}",
+                cmd_name,
+                s.code().unwrap_or(-1)
+            ))),
         ),
         Err(e) => (name.to_string(), Err(e)),
     }

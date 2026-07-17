@@ -7,6 +7,7 @@ edition.workspace = true
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+iskin_config.workspace = true
 iskin_core.workspace = true
 iskin_env.workspace = true
 iskin_ingress.workspace = true
