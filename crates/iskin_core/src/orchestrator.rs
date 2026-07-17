@@ -42,6 +42,7 @@ use iskin_types::{
     StepResult, Timestamp,
 };
 
+use crate::planner::Planner;
 use crate::AgentCore;
 
 /// Capacity of each internal stream-to-stream channel. The M2.3 pipeline is
@@ -60,6 +61,10 @@ const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 /// same set `AgentCore` is wired from, plus the tool executor and the
 /// orchestrator's own knobs. All trait objects are `Send` because the Impl
 /// pipeline runs on a dedicated blocking thread.
+///
+/// `planner` is optional: when set the Main stream decomposes intents
+/// into [`Plan`]s (M2.4b); when `None` the M2.3 dummy path (one ImplJob
+/// per intent) is used.
 pub struct OrchestratorComponents {
     pub fact_store: Box<dyn FactStore + Send>,
     pub llm_caller: Box<dyn LlmCaller + Send>,
@@ -73,6 +78,9 @@ pub struct OrchestratorComponents {
     /// Hard cap on `run_once` iterations per Impl job. Comes from
     /// configuration via the binary (P13 — no magic numbers in logic).
     pub max_impl_steps: usize,
+    /// Optional planner for M2.4b. When `None`, the M2.3 dummy path
+    /// (one ImplJob per intent) is used.
+    pub planner: Option<Planner>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -126,7 +134,7 @@ impl Orchestrator {
     /// after the binary drops the `inbound` sender or the `outbound`
     /// receiver — or with an error if the Impl worker thread panicked.
     pub async fn run(
-        self,
+        mut self,
         inbound: mpsc::Receiver<InboundUserMessage>,
         outbound: mpsc::Sender<OutboundAgentMessage>,
     ) -> Result<(), IskinError> {
@@ -135,6 +143,8 @@ impl Orchestrator {
         let (job_sender, job_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
         let (result_sender, result_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
 
+        // Extract the planner before moving components into the blocking thread.
+        let planner = self.components.planner.take();
         let session_entity = self.components.session_entity;
         let impl_worker = tokio::task::spawn_blocking(move || {
             run_impl_worker(job_receiver, result_sender, self.components)
@@ -148,6 +158,7 @@ impl Orchestrator {
             job_sender,
             result_receiver,
             session_entity,
+            planner,
         );
 
         let ((), (), impl_join_result) = tokio::join!(conversation, main, impl_worker);
@@ -232,14 +243,19 @@ async fn run_conversation_stream(
 }
 
 /// Main stream: plans and delegates, never acts (it has no tool access —
-/// only the Impl worker holds the `ToolExecutor`). M2.3 dummy planning:
-/// every intent becomes exactly one Impl job.
+/// only the Impl worker holds the `ToolExecutor`).
+///
+/// When `planner` is `Some`, the M2.4b path decomposes each intent into a
+/// [`Plan`](iskin_types::plan::Plan) and executes its leaves sequentially.
+/// When `planner` is `None`, the M2.3 dummy path creates one ImplJob per
+/// intent.
 async fn run_main_stream(
     mut intent_receiver: mpsc::Receiver<IntentRequest>,
     outcome_sender: mpsc::Sender<IntentOutcome>,
     job_sender: mpsc::Sender<ImplJob>,
     mut result_receiver: mpsc::Receiver<StepResult>,
     session_entity: EntityId,
+    planner: Option<Planner>,
 ) {
     let mut next_goal_number: u64 = 1;
     loop {
@@ -257,17 +273,36 @@ async fn run_main_stream(
             }
         };
 
-        let job = ImplJob {
-            goal: Goal {
-                id: GoalId(next_goal_number),
-                statement: intent.intent_text.clone(),
-                parent: None,
-            },
-            initial_facts: vec![user_intent_fact(&intent.intent_text, session_entity)],
+        let step_result = if let Some(ref planner) = planner {
+            match planner.plan(&intent.intent_text, vec![session_entity]) {
+                Ok(plan) => {
+                    execute_plan_leaves(
+                        plan,
+                        session_entity,
+                        &mut next_goal_number,
+                        &job_sender,
+                        &mut result_receiver,
+                    )
+                    .await
+                }
+                Err(planner_error) => Some(StepResult::Failure {
+                    description: "Failed to build a plan for the request".to_string(),
+                    reason: planner_error.to_string(),
+                    recoverable: true,
+                }),
+            }
+        } else {
+            pursue_dummy_intent(
+                &intent.intent_text,
+                session_entity,
+                &mut next_goal_number,
+                &job_sender,
+                &mut result_receiver,
+            )
+            .await
         };
-        next_goal_number += 1;
 
-        let step_result = match dispatch_impl_job(&job_sender, &mut result_receiver, job).await {
+        let step_result = match step_result {
             Some(step_result) => step_result,
             None => {
                 // The Impl worker is gone (panicked or exited). Report the
@@ -311,6 +346,135 @@ async fn run_main_stream(
     }
 }
 
+/// M2.4b: execute every leaf in a plan sequentially. Returns `None` when
+/// the Impl worker is gone.
+async fn execute_plan_leaves(
+    mut plan: iskin_types::plan::Plan,
+    session_entity: EntityId,
+    next_goal_number: &mut u64,
+    job_sender: &mpsc::Sender<ImplJob>,
+    result_receiver: &mut mpsc::Receiver<StepResult>,
+) -> Option<StepResult> {
+    let leaf_ids: Vec<iskin_types::plan::PlanNodeId> = match plan.nodes.get(&plan.root) {
+        Some(iskin_types::plan::PlanNode::Group(group)) => group.children.clone(),
+        _ => {
+            eprintln!(
+                "[orchestrator::main] root is not a group in planner output; \
+                 this is a bug in Planner::plan"
+            );
+            return Some(StepResult::Failure {
+                description: "Planning failed: malformed plan graph".to_string(),
+                reason: "root node is not a group".to_string(),
+                recoverable: true,
+            });
+        }
+    };
+
+    let leaf_count = leaf_ids.len();
+    let mut artifacts: Vec<String> = Vec::new();
+
+    for leaf_id in &leaf_ids {
+        let step_goal = match plan.nodes.get(leaf_id) {
+            Some(iskin_types::plan::PlanNode::Leaf(leaf)) => {
+                format!("{} — {}", plan.goal, leaf.goal)
+            }
+            _ => {
+                eprintln!(
+                    "[orchestrator::main] leaf '{}' not found in plan nodes; \
+                     this is a bug in Planner::plan",
+                    leaf_id.0
+                );
+                continue;
+            }
+        };
+
+        let current_goal_number = *next_goal_number;
+        *next_goal_number += 1;
+
+        let job = ImplJob {
+            goal: Goal {
+                id: GoalId(current_goal_number),
+                statement: step_goal,
+                parent: None,
+            },
+            initial_facts: vec![plan_step_fact(leaf_id, &plan.goal, session_entity)],
+        };
+
+        let step_result = dispatch_impl_job(job_sender, result_receiver, job).await?;
+
+        // Update leaf status in the plan.
+        update_leaf_status(&mut plan, leaf_id, &step_result);
+
+        match step_result {
+            StepResult::Success {
+                description: _,
+                artifacts: step_artifacts,
+            } => {
+                artifacts.extend(step_artifacts);
+            }
+            StepResult::Failure {
+                description,
+                reason,
+                recoverable,
+            } => {
+                return Some(StepResult::Failure {
+                    description: format!("Plan step '{}' failed: {}", leaf_id.0, description),
+                    reason,
+                    recoverable,
+                });
+            }
+        }
+    }
+
+    Some(StepResult::Success {
+        description: format!("Plan '{}' complete after {leaf_count} step(s)", plan.goal),
+        artifacts,
+    })
+}
+
+/// M2.3 dummy path: one ImplJob per intent.
+async fn pursue_dummy_intent(
+    intent_text: &str,
+    session_entity: EntityId,
+    next_goal_number: &mut u64,
+    job_sender: &mpsc::Sender<ImplJob>,
+    result_receiver: &mut mpsc::Receiver<StepResult>,
+) -> Option<StepResult> {
+    let job = ImplJob {
+        goal: Goal {
+            id: GoalId(*next_goal_number),
+            statement: intent_text.to_string(),
+            parent: None,
+        },
+        initial_facts: vec![user_intent_fact(intent_text, session_entity)],
+    };
+    *next_goal_number += 1;
+
+    dispatch_impl_job(job_sender, result_receiver, job).await
+}
+
+/// Update a leaf's status and result in the plan after execution.
+fn update_leaf_status(
+    plan: &mut iskin_types::plan::Plan,
+    leaf_id: &iskin_types::plan::PlanNodeId,
+    step_result: &StepResult,
+) {
+    if let Some(iskin_types::plan::PlanNode::Leaf(ref mut leaf)) = plan.nodes.get_mut(leaf_id) {
+        match step_result {
+            StepResult::Success { description, .. } => {
+                leaf.status = iskin_types::plan::LeafStatus::Done;
+                leaf.result = Some(iskin_types::plan::LeafResult {
+                    summary: description.clone(),
+                    produced_facts: Vec::new(),
+                });
+            }
+            StepResult::Failure { .. } => {
+                leaf.status = iskin_types::plan::LeafStatus::Failed;
+            }
+        }
+    }
+}
+
 /// Send one job to the Impl worker and await its result. `None` means the
 /// worker is gone (its channel ends were dropped).
 async fn dispatch_impl_job(
@@ -339,6 +503,7 @@ fn run_impl_worker(
         limits,
         session_entity,
         max_impl_steps,
+        ..
     } = components;
     // `Box<dyn Trait + Send>` coerces to `Box<dyn Trait>` here; `AgentCore`
     // itself needs no `Send` bounds because it never leaves this thread.
@@ -482,6 +647,24 @@ fn user_intent_fact(intent_text: &str, session_entity: EntityId) -> Fact {
         recorded_at: current_unix_timestamp(),
         access_count: 0,
     }
+}
+
+/// A fact describing one leaf of a plan. Bound to the session entity so
+/// the selector can surface it (P25). Uses [`FactKind::Instruction`]
+/// because the leaf goal comes from the planner, not directly from the
+/// user, and [`FactSource::LlmInferred`] because the LLM decomposed the
+/// intent into steps.
+fn plan_step_fact(
+    leaf_id: &iskin_types::plan::PlanNodeId,
+    plan_goal: &str,
+    session_entity: EntityId,
+) -> Fact {
+    observation_fact(
+        format!("Plan step '{0}': {plan_goal} (leaf: {0})", leaf_id.0),
+        FactKind::Instruction,
+        FactSource::LlmInferred,
+        session_entity,
+    )
 }
 
 // TODO(M2.3b): the binary's demo loop (`crates/iskin/src/main.rs`) carries
@@ -656,6 +839,7 @@ mod tests {
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
+            planner: None,
         })
     }
 
@@ -916,6 +1100,7 @@ mod tests {
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
+            planner: None,
         })
     }
 
@@ -1036,5 +1221,100 @@ mod tests {
 
         // Inbound sender is still alive but irrelevant; drop it to be tidy.
         drop(inbound_sender);
+    }
+
+    /// Plan JSON the mock planner LLM returns for the planner-path tests.
+    const TWO_STEP_PLAN_JSON: &str = r#"{"goal": "create hello world", "steps": [
+        {"id": "s1", "description": "Write main.rs"},
+        {"id": "s2", "description": "Add Cargo.toml"}
+    ]}"#;
+
+    fn make_orchestrator_with_planner(
+        planner_llm: Box<dyn LlmCaller + Send>,
+        impl_llm: Box<dyn LlmCaller + Send>,
+        max_impl_steps: usize,
+    ) -> Orchestrator {
+        Orchestrator::new(OrchestratorComponents {
+            fact_store: Box::new(MockFactStore::new()),
+            llm_caller: impl_llm,
+            selector: Box::new(MockSelector::new(Vec::new())),
+            entity_graph: Box::new(MockEntityGraph),
+            tool_executor: Box::new(MockToolExecutor::new()),
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps,
+            planner: Some(Planner::new(planner_llm, test_limits())),
+        })
+    }
+
+    #[tokio::test]
+    async fn planner_path_splits_intent_into_multiple_impl_jobs() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // Planner returns a 2-step plan, the Impl LLM returns NoOp for
+        // every step — so both steps succeed and the plan completes.
+        let orchestrator = make_orchestrator_with_planner(
+            Box::new(MockLlmCaller::new(TWO_STEP_PLAN_JSON)),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("create hello world"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response
+                .text
+                .contains("Plan 'create hello world' complete after 2 step(s)"),
+            "got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn planner_error_is_reported_to_user() {
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+        // Planner LLM returns garbage — the planner rejects it.
+        let orchestrator = make_orchestrator_with_planner(
+            Box::new(MockLlmCaller::new("not json")),
+            Box::new(MockLlmCaller::new(NOOP_TRANSITION_JSON)),
+            TEST_MAX_IMPL_STEPS,
+        );
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("anything"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response
+                .text
+                .contains("Failed to build a plan for the request"),
+            "got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after the inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
     }
 }

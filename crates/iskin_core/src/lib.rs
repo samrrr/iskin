@@ -14,6 +14,7 @@
 //! the same [`AgentCore::run_once`] pipeline.
 
 pub mod orchestrator;
+pub mod planner;
 
 #[cfg(test)]
 pub(crate) mod test_support;

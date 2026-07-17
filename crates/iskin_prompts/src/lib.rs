@@ -102,6 +102,36 @@ ListDirectory { path: String } — list files and directories at the given path.
 RunCommand { command: String } — execute a shell command.
 NoOp — do nothing, succeed silently.";
 
+// ===== MAIN: Plan generation =====
+
+/// Template for turning a user intent into an ordered plan of steps.
+///
+/// Placeholder: `{intent}` — the user's intent, as forwarded by the
+/// Conversation stream. The LLM must answer with one JSON object:
+/// `{ "goal": "...", "steps": [{ "id": "s1", "description": "..." }] }`.
+/// M2.4b: a flat ordered list — no DAG edges yet (M2.9).
+pub const PLANNER_PLAN_GENERATION: &str = r#"You are the planning agent of a coding agent. Given a user's intent, produce an ordered list of steps as JSON.
+
+Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object:
+
+{ "goal": "<rephrased goal>", "steps": [{ "id": "s1", "description": "..." }] }
+
+Rules:
+- Steps must be in execution order.
+- Each step is atomic (single file creation, single command run, etc.).
+- Step ids are short and unique: "s1", "s2", "s3", ...
+- 3-7 steps typical; never exceed 10.
+- Be specific: name files, commands, crates.
+
+User intent: {intent}
+
+Produce a plan as JSON with an ordered list of steps."#;
+
+/// Render the plan generation prompt for one user intent.
+pub fn render_planner_prompt(intent: &str) -> String {
+    PLANNER_PLAN_GENERATION.replace("{intent}", intent)
+}
+
 // ===== RECORDER: Decision prompt (for future LLM-based classification) =====
 
 /// Template for deciding what an action + result taught the agent.
@@ -140,6 +170,7 @@ mod tests {
         "{goal}",
         "{context}",
         "{actions}",
+        "{intent}",
         "{action_description}",
         "{result_description}",
     ];
@@ -171,6 +202,17 @@ mod tests {
     }
 
     #[test]
+    fn test_render_planner_prompt() {
+        let prompt = render_planner_prompt("create a hello world crate");
+
+        assert!(prompt.contains("User intent: create a hello world crate"));
+        assert!(prompt.contains("\"goal\""));
+        assert!(prompt.contains("\"steps\""));
+        assert!(prompt.contains("never exceed 10"));
+        assert!(prompt.contains("execution order"));
+    }
+
+    #[test]
     fn test_render_recorder_prompt() {
         let prompt = render_recorder_prompt("ReadFile /etc/hosts", "file contained 3 host entries");
 
@@ -194,6 +236,7 @@ mod tests {
         let rendered_prompts = [
             render_ingress_prompt("some message"),
             render_core_prompt("some goal", "some context", "some actions"),
+            render_planner_prompt("some intent"),
             render_recorder_prompt("some action", "some result"),
         ];
 

@@ -7,6 +7,8 @@ edition.workspace = true
 chrono.workspace = true
 iskin_prompts.workspace = true
 iskin_types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 uuid.workspace = true

@@ -786,7 +786,9 @@ dependencies = [
  "chrono",
  "iskin_prompts",
  "iskin_types",
+ "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "uuid",
 ]
