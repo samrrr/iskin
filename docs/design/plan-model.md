@@ -58,10 +58,18 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
 - Derived things are NOT stored: group status, leaf readiness (all predecessors done),
   depth — all computed.
 
+## Escalation (decided 2026-07-17)
+
+- **Leaf failure → escalate to Main.** No automatic policy for successors in code;
+  Main receives the failure and decides (replan the group, drop successors, ask the user).
+- **Insufficient data or unclear what to do → escalate to Main.** An Impl stream does not
+  improvise or guess past ambiguity — anything it cannot resolve goes up.
+- Implication for types: escalation is a distinct leaf outcome, not just `Failed`.
+  The leaf can fail (tried and broke) or escalate (needs a decision/data). Sketch:
+  `LeafStatus = Pending | Running | Done | Failed | Escalated { question }` — exact shape TBD.
+
 ## Open Questions
 
-- Failure propagation: leaf fails → what happens to its successors inside the group?
-  (Blocked-forever, skipped, or replan of the enclosing group?)
 - Verification: `LeafResult.summary` is the Impl stream's self-report. Does a leaf need
   a machine-checkable done-criterion, or is verification the Tribunal's job (M3)?
 - Replan mechanics: who rewrites the graph when a group is unrecoverable — Main stream
