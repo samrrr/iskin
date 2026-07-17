@@ -991,7 +991,7 @@ mod tests {
         // Set max_context_facts to 3 — far below the 10 facts the selector returns.
         let limits = Arc::new(Limits {
             max_context_facts: 3,
-            max_response_tokens: 4096,
+            max_response_tokens: 65536,
             allow_shell_commands: false,
         });
 
