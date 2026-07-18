@@ -705,6 +705,9 @@ async fn run_conversation_stream(
             injected_fact_ids: vec![],
         });
 
+        // Track the current intent as the transcript goal.
+        transcript.goal = intent_text.clone();
+
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
             persist_transcript("conversation", &transcript);
@@ -821,6 +824,9 @@ async fn run_main_stream(
                 }
             },
         };
+
+        // Track the current intent as the transcript goal.
+        transcript.goal = intent.intent_text.clone();
 
         let step_result = if let Some(ref planner) = planner {
             emit_stream_event(
