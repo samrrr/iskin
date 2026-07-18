@@ -3762,4 +3762,173 @@ mod tests {
             "Impl transcript must contain tool action entries"
         );
     }
+
+    /// Integration test: full orchestrator through the dummy path persists
+    /// all three stream transcripts AND creates the output file.
+    ///
+    /// Transcript content is verified via the capture channel (no global
+    /// path races with other tests that set `iskin_config` paths).
+    /// The output file is verified on disk because the custom
+    /// `FileWritingToolExecutor` writes it directly to a temp directory.
+    #[tokio::test]
+    async fn full_orchestrator_persists_all_streams_and_creates_file() {
+        // ── Setup temp directories ──────────────────────────────────
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let project_dir = tmp.path().join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        // ── Custom tool executor that writes files to project_dir ──
+        struct FileWritingToolExecutor {
+            project_dir: std::path::PathBuf,
+        }
+        impl ToolExecutor for FileWritingToolExecutor {
+            fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
+                match action {
+                    Action::WriteFile { path, content } => {
+                        let target = self.project_dir.join(path);
+                        if let Some(parent) = target.parent() {
+                            std::fs::create_dir_all(parent).unwrap();
+                        }
+                        let bytes = content.len();
+                        std::fs::write(&target, content).unwrap();
+                        Ok(ActionResult::WriteFile(bytes))
+                    }
+                    _ => Ok(ActionResult::ReadFile(String::new())),
+                }
+            }
+        }
+
+        let file_writer = FileWritingToolExecutor {
+            project_dir: project_dir.clone(),
+        };
+
+        // ── Mock LLM: WriteFile → TaskSolved ───────────────────────
+        let cpp_code = "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, World!\" << std::endl;\n    return 0;\n}";
+        let write_hello_json = serde_json::json!({
+            "action": {
+                "WriteFile": {
+                    "path": "hello.cpp",
+                    "content": cpp_code
+                }
+            },
+            "expected_state": "hello.cpp created"
+        })
+        .to_string();
+
+        let scripted = ScriptedLlmCaller::new(&[&write_hello_json, TASKSOLVED_TRANSITION_JSON]);
+
+        // ── Transcript capture channel (avoids iskin_config race) ──
+        let (capture_tx, mut capture_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(String, Transcript)>();
+
+        let mut orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
+        orchestrator.components.tool_executor = Arc::new(Mutex::new(Box::new(file_writer)));
+        orchestrator.components.transcript_capture_tx = Some(capture_tx);
+
+        // ── Run orchestrator ───────────────────────────────────────
+        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+        inbound_sender
+            .send(make_inbound_message("сделай хелло ворлд на C++17"))
+            .await
+            .expect("orchestrator must accept inbound messages");
+
+        let response = receive_response(&mut outbound_receiver).await;
+        assert!(
+            response.text.contains("goal complete"),
+            "response must indicate success, got: {}",
+            response.text
+        );
+
+        drop(inbound_sender);
+        tokio::time::timeout(TEST_TIMEOUT, run_handle)
+            .await
+            .expect("orchestrator must shut down after inbound channel closes")
+            .expect("orchestrator task must not panic")
+            .expect("orchestrator must shut down cleanly");
+
+        // ── Collect captured transcripts ───────────────────────────
+        let mut transcripts: std::collections::HashMap<String, Transcript> =
+            std::collections::HashMap::new();
+        while let Ok((stream_id, t)) = capture_rx.try_recv() {
+            transcripts.insert(stream_id, t);
+        }
+
+        // ── Verify: all three transcripts captured ─────────────────
+        let conv = transcripts
+            .get("conversation")
+            .expect("Conversation transcript must be captured");
+        let main = transcripts
+            .get("main")
+            .expect("Main transcript must be captured");
+        let impl_key = transcripts
+            .keys()
+            .find(|k| k.starts_with("impl_"))
+            .expect("Impl transcript must be captured")
+            .clone();
+        let impl_transcript = &transcripts[&impl_key];
+
+        // ── Verify: Conversation transcript contents ───────────────
+        let has_user_msg = conv
+            .entries
+            .iter()
+            .any(|e| e.role == TranscriptRole::User && e.content.contains("C++17"));
+        let has_analysis = conv
+            .entries
+            .iter()
+            .any(|e| e.role == TranscriptRole::System && e.content.contains("Clarity"));
+        let has_tool_result = conv
+            .entries
+            .iter()
+            .any(|e| e.role == TranscriptRole::Tool && e.content.contains("Result:"));
+
+        assert!(
+            has_user_msg,
+            "Conversation: missing User message about C++17"
+        );
+        assert!(has_analysis, "Conversation: missing System analysis");
+        assert!(has_tool_result, "Conversation: missing Tool result entry");
+
+        // ── Verify: Main transcript has entries ────────────────────
+        assert!(
+            !main.entries.is_empty(),
+            "Main transcript should have entries"
+        );
+
+        // ── Verify: Impl transcript has Model + WriteFile action ───
+        let has_model = impl_transcript
+            .entries
+            .iter()
+            .any(|e| e.role == TranscriptRole::Model);
+        let has_writefile = impl_transcript
+            .entries
+            .iter()
+            .any(|e| e.role == TranscriptRole::Model && e.content.contains("WriteFile"));
+
+        assert!(has_model, "Impl: missing Model action entry");
+        assert!(has_writefile, "Impl: missing WriteFile action");
+
+        // ── Verify: hello.cpp was created in project_dir ───────────
+        let cpp_file = project_dir.join("hello.cpp");
+        assert!(
+            cpp_file.exists(),
+            "hello.cpp missing at {}",
+            cpp_file.display()
+        );
+        let cpp_contents = std::fs::read_to_string(&cpp_file).unwrap();
+        assert!(
+            cpp_contents.contains("#include <iostream>"),
+            "hello.cpp should include <iostream>"
+        );
+        assert!(
+            cpp_contents.contains("Hello, World!"),
+            "hello.cpp should contain Hello, World!"
+        );
+        assert!(
+            cpp_contents.contains("int main()"),
+            "hello.cpp should have a main function"
+        );
+    }
 }
