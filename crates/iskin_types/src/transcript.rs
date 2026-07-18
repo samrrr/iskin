@@ -100,7 +100,18 @@ impl Transcript {
         if full.len() <= bytes {
             full
         } else {
-            full[full.len() - bytes..].to_string()
+            let start = full.len() - bytes;
+            // Byte-slicing can split multi-byte UTF-8 characters; walk
+            // forward to the next valid char boundary if needed.
+            let mut idx = start;
+            while idx < full.len() && !full.is_char_boundary(idx) {
+                idx += 1;
+            }
+            if idx >= full.len() {
+                full[start..].to_string() // fallback: at end of string
+            } else {
+                full[idx..].to_string()
+            }
         }
     }
 

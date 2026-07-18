@@ -1540,6 +1540,14 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: vec![],
                 });
+                // Always capture the raw model output in the transcript
+                // so the saved file is a complete record.
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::Model,
+                    content: response.text.clone(),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
                 continue;
             }
         };
@@ -1562,6 +1570,13 @@ fn execute_impl_job_inner(
         transcript.push(TranscriptEntry {
             role: TranscriptRole::Model,
             content: format!("Action: {}", action_type_name(action)),
+            timestamp: now,
+            injected_fact_ids: vec![],
+        });
+        // Always capture the raw model output for a complete record.
+        transcript.push(TranscriptEntry {
+            role: TranscriptRole::Model,
+            content: response.text.clone(),
             timestamp: now,
             injected_fact_ids: vec![],
         });
