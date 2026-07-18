@@ -67,8 +67,9 @@ mod tests {
 
         // 2. First init installs the value.
         let expected = WorkspacePaths {
-            workspace_root: "/tmp/iskin-test".into(),
-            memory_dir: "/tmp/iskin-test/memory".into(),
+            config_dir: "/tmp/iskin-test".into(),
+            data_dir: "/tmp/iskin-test/data".into(),
+            project_dir: "/tmp/iskin-test/project".into(),
             prompts_dir: "/tmp/iskin-test/prompts".into(),
         };
         init_paths(expected.clone());

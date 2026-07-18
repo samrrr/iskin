@@ -230,14 +230,17 @@ impl WorldModel {
     }
 
     /// Production entry point. Reads the memory file path from the global
-    /// `iskin_config::paths().memory_dir` (D5). For tests, use
+    /// `iskin_config::paths().data_dir` (D5). For tests, use
     /// `load_or_create(explicit_path)` — tests never require `init_paths`.
     ///
     /// # Panics
     ///
     /// Panics if [`iskin_config::init_paths`] has not been called yet.
     pub fn load_or_default() -> Result<Self, IskinError> {
-        let path = iskin_config::paths().memory_dir.join("memory.json");
+        let path = iskin_config::paths()
+            .data_dir
+            .join("memory")
+            .join("memory.json");
         Self::load_or_create(path)
     }
 

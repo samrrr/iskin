@@ -12,8 +12,6 @@ use std::path::PathBuf;
 
 /// Directory name of the IskIn data root inside the user's home directory.
 const DEFAULT_ROOT_DIR_NAME: &str = ".iskin";
-/// Subdirectory of the data root holding the fact database snapshots.
-const MEMORY_DIR_NAME: &str = "memory";
 /// Subdirectory of the data root holding prompt templates.
 const PROMPTS_DIR_NAME: &str = "prompts";
 
@@ -58,15 +56,25 @@ fn default_max_context_tokens() -> usize {
 
 /// Workspace paths — process-wide infrastructure. Identical for every
 /// layer and every reasoning stream, immutable for the process lifetime.
+///
+/// Three-directory layout:
+/// - `config_dir` — where `config.user` and `prompts/` live.
+/// - `data_dir`   — runtime artifacts: log, memory/, cache/, sessions/.
+/// - `project_dir` — file operations target (read/write/run sandbox).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct WorkspacePaths {
-    pub workspace_root: PathBuf,
-    pub memory_dir: PathBuf,
+    /// Config directory — where config.user and prompts/ live.
+    pub config_dir: PathBuf,
+    /// Data directory — log file, memory/, cache/, sessions/.
+    pub data_dir: PathBuf,
+    /// Project directory — where file operations (read/write/run) happen.
+    pub project_dir: PathBuf,
+    /// Prompt templates directory (under config_dir).
     pub prompts_dir: PathBuf,
 }
 
 impl Default for WorkspacePaths {
-    /// Default layout: `~/.iskin/{memory,prompts}`.
+    /// Default layout: `~/.iskin/{data,project,prompts}`.
     fn default() -> Self {
         // Falling back to the current directory keeps the default usable in
         // environments without a home directory (e.g. bare containers); the
@@ -74,9 +82,10 @@ impl Default for WorkspacePaths {
         let home_directory = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let root = home_directory.join(DEFAULT_ROOT_DIR_NAME);
         Self {
-            memory_dir: root.join(MEMORY_DIR_NAME),
+            config_dir: root.clone(),
+            data_dir: root.join("data"),
+            project_dir: root.join("project"),
             prompts_dir: root.join(PROMPTS_DIR_NAME),
-            workspace_root: root,
         }
     }
 }
@@ -194,8 +203,9 @@ mod tests {
 
     const FULL_CONFIG_JSON: &str = r#"{
         "workspace": {
-            "workspace_root": "/home/user/.iskin",
-            "memory_dir": "/home/user/.iskin/memory",
+            "config_dir": "/home/user/.iskin",
+            "data_dir": "/home/user/.iskin/data",
+            "project_dir": "/home/user/.iskin/project",
             "prompts_dir": "/home/user/.iskin/prompts"
         },
         "layers": {
@@ -217,7 +227,7 @@ mod tests {
             serde_json::from_str(FULL_CONFIG_JSON).expect("full config JSON must deserialize");
 
         assert_eq!(
-            config.workspace.workspace_root,
+            config.workspace.config_dir,
             PathBuf::from("/home/user/.iskin")
         );
         assert_eq!(config.layers.ingress.thinking, ThinkingLevel::Auto);
@@ -268,7 +278,8 @@ mod tests {
         // "monitor" layer removed — deserialization must fail, not default.
         let incomplete_json = r#"{
             "workspace": {
-                "workspace_root": "/w", "memory_dir": "/w/m", "prompts_dir": "/w/p"
+                "config_dir": "/w", "data_dir": "/w/data",
+                "project_dir": "/w/project", "prompts_dir": "/w/p"
             },
             "layers": {
                 "ingress":  { "model": "m", "thinking": "off", "temperature": 0.0 },
@@ -285,9 +296,10 @@ mod tests {
     #[test]
     fn test_workspace_paths_default_layout() {
         let paths = WorkspacePaths::default();
-        assert!(paths.workspace_root.ends_with(".iskin"));
-        assert_eq!(paths.memory_dir, paths.workspace_root.join("memory"));
-        assert_eq!(paths.prompts_dir, paths.workspace_root.join("prompts"));
+        assert!(paths.config_dir.ends_with(".iskin"));
+        assert_eq!(paths.data_dir, paths.config_dir.join("data"));
+        assert_eq!(paths.project_dir, paths.config_dir.join("project"));
+        assert_eq!(paths.prompts_dir, paths.config_dir.join("prompts"));
     }
 
     #[test]

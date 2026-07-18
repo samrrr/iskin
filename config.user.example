@@ -1,4 +1,8 @@
 {
   "api_key": "sk-your-deepseek-api-key-here",
-  "allow_shell_commands": true
+  "allow_shell_commands": true,
+  "_comment_data_dir": "Runtime artifacts: log, memory, cache. Default: data/",
+  "data_dir": "data",
+  "_comment_project_dir": "File operations target directory. Default: project/",
+  "project_dir": "project"
 }

@@ -26,16 +26,16 @@ use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, WorkspacePaths};
 use iskin_types::traits::{FactStore, IskinError, LlmCaller, LlmRequest, ToolExecutor};
 
-/// Log file name for the process-wide iskin_logger. Resolved to an
-/// absolute path against the startup working directory at init time, so
-/// later `set_current_dir` calls (workspace entry) cannot displace it.
+/// Log file name for the process-wide iskin_logger. Resolved against
+/// the data directory at init time, so later `set_current_dir` calls
+/// (project-directory entry) cannot displace it.
 const LOG_FILE_NAME: &str = "iskin.log";
 /// Maximum pipeline iterations before giving up on the goal.
 const MAX_STEPS: usize = 8;
 
 /// Hardcoded demo goal.
 const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current directory. \
-     Write Cargo.toml and src/main.rs (paths relative to the workspace root, \
+     Write Cargo.toml and src/main.rs (paths relative to the project directory, \
      one WriteFile action per file). Then run `cargo build` with RunCommand \
      to verify it compiles. Once the build has succeeded, respond with TaskSolved.";
 
@@ -48,7 +48,8 @@ const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current d
     about = "Cognitive architecture agent"
 )]
 struct Cli {
-    /// Workspace directory for file operations (server mode or demo root).
+    /// Workspace (config) directory. Data and project directories
+    /// default relative to it, overridable in config.user.
     #[arg(long, default_value = ".")]
     workspace: String,
 
@@ -78,73 +79,102 @@ struct UserConfig {
     /// `false` when the field is missing.
     #[serde(default)]
     allow_shell_commands: bool,
+    /// Path to data directory (log, memory, cache). Relative to the
+    /// workspace (config) directory. Default: "data".
+    #[serde(default = "default_data_dir")]
+    data_dir: String,
+    /// Path to project/work directory (file operations). Relative to
+    /// the workspace (config) directory. Default: "project".
+    #[serde(default = "default_project_dir")]
+    project_dir: String,
+}
+
+fn default_data_dir() -> String {
+    "data".to_string()
+}
+
+fn default_project_dir() -> String {
+    "project".to_string()
 }
 
 // ── main ─────────────────────────────────────────────────────────────────
 
 #[tokio::main]
 async fn main() {
-    // Logger init is the VERY FIRST thing — even a CLI parse failure
-    // leaves a trace. Resolve to an absolute path so the file location
-    // does not silently move when the process later enters the workspace
-    // directory (`set_current_dir` in build_orchestrator_components).
-    let log_path = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join(LOG_FILE_NAME);
-    iskin_logger::init(log_path.to_str().unwrap_or(LOG_FILE_NAME));
+    let cli = Cli::parse();
+
+    // Load user config first so we know the resolved data directory
+    // before initialising the logger (the log file lives under data_dir).
+    let user_config = match load_user_config(cli.config.as_deref()) {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("iskin: {message}");
+            std::process::exit(2);
+        }
+    };
+
+    // Resolve directories from CLI --workspace and UserConfig overrides.
+    let config_dir = resolve_config_dir(cli.workspace.as_str());
+    let data_dir = config_dir.join(&user_config.data_dir);
+    let project_dir = config_dir.join(&user_config.project_dir);
+
+    // Create data_dir up front so the log file can be written.
+    if let Err(error) = std::fs::create_dir_all(&data_dir) {
+        eprintln!(
+            "iskin: cannot create data directory '{}': {error}",
+            data_dir.display()
+        );
+        std::process::exit(1);
+    }
+
+    // Logger init — log file resolves to an absolute path under data_dir
+    // so later `set_current_dir` calls (project-directory entry) cannot
+    // displace it.
+    let log_path = data_dir.join(LOG_FILE_NAME);
+    let log_path_abs = log_path.canonicalize().unwrap_or_else(|_| log_path.clone());
+    iskin_logger::init(log_path_abs.to_str().unwrap_or(LOG_FILE_NAME));
     iskin_logger::log!(
         iskin_logger::Level::Info,
         "log file opened: {}",
-        log_path.display()
+        log_path_abs.display()
     );
     iskin_logger::log!(
         iskin_logger::Level::Info,
-        "iskin v{} starting",
+        "iskin v{}",
         env!("CARGO_PKG_VERSION")
     );
-    println!("iskin log: {}", log_path.display());
-
-    let cli = Cli::parse();
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "config_dir={} data_dir={} project_dir={}",
+        config_dir.display(),
+        data_dir.display(),
+        project_dir.display(),
+    );
+    println!("iskin log: {}", log_path_abs.display());
 
     if cli.demo {
-        let user_config = match load_user_config(cli.config.as_deref()) {
-            Ok(config) => config,
-            Err(message) => {
-                eprintln!("iskin demo: {message} (see iskin.log for details)");
-                iskin_logger::log!(iskin_logger::Level::Error, "demo config error: {message}");
-                std::process::exit(2);
-            }
-        };
-
-        if let Err(error) = run_demo(&user_config, cli.workspace.as_str()).await {
+        if let Err(error) = run_demo(&user_config, &config_dir, &data_dir, &project_dir).await {
             eprintln!("iskin demo failed: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "demo failed: {error}");
             std::process::exit(1);
         }
     } else {
-        let user_config = match load_user_config(cli.config.as_deref()) {
-            Ok(config) => config,
-            Err(message) => {
-                eprintln!("iskin server: {message} (see iskin.log for details)");
-                iskin_logger::log!(iskin_logger::Level::Error, "config error: {message}");
-                std::process::exit(2);
-            }
-        };
-
-        let components = match build_orchestrator_components(&user_config, cli.workspace.as_str()) {
-            Ok(components) => components,
-            Err(error) => {
-                eprintln!(
-                    "iskin server: failed to build orchestrator: {error} \
+        let components =
+            match build_orchestrator_components(&user_config, &config_dir, &data_dir, &project_dir)
+            {
+                Ok(components) => components,
+                Err(error) => {
+                    eprintln!(
+                        "iskin server: failed to build orchestrator: {error} \
                      (see iskin.log for details)"
-                );
-                iskin_logger::log!(
-                    iskin_logger::Level::Error,
-                    "failed to build orchestrator: {error}"
-                );
-                std::process::exit(1);
-            }
-        };
+                    );
+                    iskin_logger::log!(
+                        iskin_logger::Level::Error,
+                        "failed to build orchestrator: {error}"
+                    );
+                    std::process::exit(1);
+                }
+            };
 
         let bind_address = format!("127.0.0.1:{}", cli.port);
         let state = api::spawn_orchestrated_stream(components);
@@ -178,6 +208,16 @@ async fn main() {
 }
 
 // ── Config loading ───────────────────────────────────────────────────────
+
+/// Resolve the config (workspace) directory from the CLI argument.
+fn resolve_config_dir(workspace_arg: &str) -> std::path::PathBuf {
+    if workspace_arg == "." {
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+    } else {
+        std::path::PathBuf::from(workspace_arg)
+    }
+}
+
 /// Load user settings from a config.user JSON file.
 ///
 /// If `path` is provided via `--config`, loads that exact file. Otherwise
@@ -197,7 +237,7 @@ fn load_user_config(path: Option<&str>) -> Result<UserConfig, String> {
     }
 
     Err(
-        "config.user not found. Copy config.user.example to config.user \
+        "config.user not found in workspace. Copy config.user.example to config.user \
          and add your API key."
             .to_string(),
     )
@@ -245,10 +285,10 @@ fn make_cached_llm(
         Some(cache_db.to_path_buf()),
     )
 }
-/// Resolve the shared LLM cache database path inside the workspace,
+/// Resolve the shared LLM cache database path inside the data directory,
 /// creating the `cache/` directory if needed.
-fn prepare_cache_db(workspace_root: &std::path::Path) -> Result<std::path::PathBuf, IskinError> {
-    let cache_db = workspace_root.join("cache").join("llm_cache.db");
+fn prepare_cache_db(data_dir: &std::path::Path) -> Result<std::path::PathBuf, IskinError> {
+    let cache_db = data_dir.join("cache").join("llm_cache.db");
     if let Some(parent) = cache_db.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             IskinError::Env(format!(
@@ -266,27 +306,20 @@ fn prepare_cache_db(workspace_root: &std::path::Path) -> Result<std::path::PathB
 /// Decomposer), PushSelector, ToolExecutorImpl, Planner,
 /// IntentDecomposer.
 ///
-/// The session workspace directory is created if it doesn't exist.
+/// Directories are created if they don't exist. Memory and cache live
+/// under `data_dir`; prompts under `config_dir`; file operations are
+/// sandboxed to `project_dir`.
 fn build_orchestrator_components(
     user_config: &UserConfig,
-    workspace_override: &str,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    project_dir: &std::path::Path,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
-    let workspace_root = if workspace_override == "." {
-        std::path::PathBuf::from(".")
-    } else {
-        std::path::PathBuf::from(workspace_override)
-    };
 
-    std::fs::create_dir_all(&workspace_root).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot create workspace '{}': {error}",
-            workspace_root.display()
-        ))
-    })?;
-
-    let memory_dir = workspace_root.join("memory");
-    let prompts_dir = workspace_root.join("prompts");
+    // Create required subdirectories.
+    let memory_dir = data_dir.join("memory");
+    let prompts_dir = config_dir.join("prompts");
 
     std::fs::create_dir_all(&memory_dir).map_err(|error| {
         IskinError::Env(format!(
@@ -300,10 +333,17 @@ fn build_orchestrator_components(
             prompts_dir.display()
         ))
     })?;
+    std::fs::create_dir_all(project_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create project dir '{}': {error}",
+            project_dir.display()
+        ))
+    })?;
 
     let paths = WorkspacePaths {
-        workspace_root: workspace_root.clone(),
-        memory_dir,
+        config_dir: config_dir.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
+        project_dir: project_dir.to_path_buf(),
         prompts_dir,
     };
     iskin_config::init_paths(paths);
@@ -319,7 +359,7 @@ fn build_orchestrator_components(
     let session_entity = world_model.add_entity("session:server", "session")?;
 
     // Shared SQLite LLM cache — one database, one connection per caller.
-    let cache_db = prepare_cache_db(&workspace_root)?;
+    let cache_db = prepare_cache_db(data_dir)?;
 
     // Impl stream LLM caller (the worker that drives AgentCore).
     let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
@@ -347,14 +387,14 @@ fn build_orchestrator_components(
 
     // Tool executor — all world-mutating code and its safety policy.
     // RunCommand executes in the process working directory; enter the
-    // workspace so shell commands (e.g. `cargo build`) operate there.
-    std::env::set_current_dir(&workspace_root).map_err(|error| {
+    // project directory so shell commands (e.g. `cargo build`) operate there.
+    std::env::set_current_dir(project_dir).map_err(|error| {
         IskinError::Env(format!(
-            "cannot enter workspace '{}': {error}",
-            workspace_root.display()
+            "cannot enter project directory '{}': {error}",
+            project_dir.display()
         ))
     })?;
-    // Path read from the global iskin_config (D5).
+    // Env observes the project directory (three-directory layout).
     let env = Env::new_default();
     let tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>> = Arc::new(Mutex::new(Box::new(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
@@ -380,56 +420,21 @@ fn build_orchestrator_components(
 // ── Demo pipeline ────────────────────────────────────────────────────────
 /// Wire all crates together and loop the pipeline until the LLM reports the
 /// goal complete (termination action) or `MAX_STEPS` is exhausted.
-async fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<(), IskinError> {
-    let workspace_root = if workspace_override == "." {
-        std::env::temp_dir().join("iskin_demo")
-    } else {
-        std::path::PathBuf::from(workspace_override)
-    };
-
-    std::fs::create_dir_all(&workspace_root).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot create workspace '{}': {error}",
-            workspace_root.display()
-        ))
-    })?;
-
-    let memory_dir = workspace_root.join("memory");
-    let prompts_dir = workspace_root.join("prompts");
-    std::fs::create_dir_all(&memory_dir).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot create memory dir '{}': {error}",
-            memory_dir.display()
-        ))
-    })?;
-    std::fs::create_dir_all(&prompts_dir).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot create prompts dir '{}': {error}",
-            prompts_dir.display()
-        ))
-    })?;
-
-    let paths = WorkspacePaths {
-        workspace_root: workspace_root.clone(),
-        memory_dir,
-        prompts_dir,
-    };
-    iskin_config::init_paths(paths);
-
-    // RunCommand executes in the process working directory.
-    std::env::set_current_dir(&workspace_root).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot enter workspace '{}': {error}",
-            workspace_root.display()
-        ))
-    })?;
-
+async fn run_demo(
+    user_config: &UserConfig,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> Result<(), IskinError> {
     // Build components the same way the server does.
-    let components =
-        build_orchestrator_components(user_config, workspace_root.to_str().unwrap_or("."))?;
+    let components = build_orchestrator_components(user_config, config_dir, data_dir, project_dir)?;
     let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
 
-    println!("iskin demo: workspace {}", workspace_root.display());
+    println!(
+        "iskin demo: config_dir={} project_dir={}",
+        config_dir.display(),
+        project_dir.display()
+    );
     println!("goal: {}", GOAL_STATEMENT);
 
     let (inbound_sender, inbound_receiver) = tokio::sync::mpsc::channel(1);
@@ -466,7 +471,7 @@ async fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<
     println!(
         "
 iskin demo completed; check {} for results",
-        workspace_root.display()
+        project_dir.display()
     );
     Ok(())
 }
@@ -481,6 +486,8 @@ mod tests {
         let config: UserConfig = serde_json::from_str(json).unwrap();
         assert!(config.allow_shell_commands);
         assert_eq!(config.api_key, "test");
+        assert_eq!(config.data_dir, "data");
+        assert_eq!(config.project_dir, "project");
     }
 
     #[test]
@@ -488,5 +495,15 @@ mod tests {
         let json = r#"{"api_key": "test"}"#;
         let config: UserConfig = serde_json::from_str(json).unwrap();
         assert!(!config.allow_shell_commands);
+        assert_eq!(config.data_dir, "data");
+        assert_eq!(config.project_dir, "project");
+    }
+
+    #[test]
+    fn user_config_custom_dirs() {
+        let json = r#"{"api_key": "test", "data_dir": "mydata", "project_dir": "myproject"}"#;
+        let config: UserConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.data_dir, "mydata");
+        assert_eq!(config.project_dir, "myproject");
     }
 }
