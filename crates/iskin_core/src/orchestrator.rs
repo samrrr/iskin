@@ -3899,6 +3899,10 @@ mod tests {
         assert!(entries
             .iter()
             .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("Clarity")));
+        assert!(entries.iter().any(|e| e["role"] == "ModelThinking"));
+        assert!(entries.iter().any(
+            |e| e["role"] == "Model" && e["content"].as_str().unwrap().contains("Forwarding to Main")
+        ));
         assert!(entries.iter().any(
             |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("goal complete")
         ));
