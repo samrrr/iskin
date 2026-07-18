@@ -21,13 +21,11 @@ pub struct TranscriptEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TranscriptRole {
-    User,
-    /// Thinking + action decision.
-    Model,
-    /// Tool result.
-    Tool,
-    /// Injected facts or system messages.
     System,
+    User,
+    Model,
+    ModelThinking,
+    Tool,
 }
 
 /// Full transcript for a reasoning stream.
@@ -114,10 +112,11 @@ impl Transcript {
 
 fn role_prefix(role: TranscriptRole) -> &'static str {
     match role {
-        TranscriptRole::Model => "[model]",
-        TranscriptRole::Tool => "[tool]",
-        TranscriptRole::System => "[system]",
-        TranscriptRole::User => "[user]",
+        TranscriptRole::System => "System:",
+        TranscriptRole::User => "User:",
+        TranscriptRole::Model => "Model:",
+        TranscriptRole::ModelThinking => "Thinking:",
+        TranscriptRole::Tool => "Tool:",
     }
 }
 
@@ -159,19 +158,19 @@ mod tests {
         let rendered = transcript.render_for_llm(usize::MAX);
 
         assert!(rendered.contains("GOAL: Fix the build error"));
-        assert!(rendered.contains("[model] I will read Cargo.toml"));
-        assert!(rendered.contains("[tool] Cargo.toml: [package]"));
+        assert!(rendered.contains("Model: I will read Cargo.toml"));
+        assert!(rendered.contains("Tool: Cargo.toml: [package]"));
         // Goal comes before model entry.
         let goal_pos = rendered.find("GOAL:").unwrap();
-        let model_pos = rendered.find("[model]").unwrap();
+        let model_pos = rendered.find("Model:").unwrap();
         assert!(
             goal_pos < model_pos,
             "goal must appear before model entries"
         );
 
         // Model entry comes before tool entry.
-        let model_pos2 = rendered.find("[model]").unwrap();
-        let tool_pos = rendered.find("[tool]").unwrap();
+        let model_pos2 = rendered.find("Model:").unwrap();
+        let tool_pos = rendered.find("Tool:").unwrap();
         assert!(model_pos2 < tool_pos);
     }
 
@@ -199,7 +198,7 @@ mod tests {
         let pinned_pos = rendered.find("Always use clippy").unwrap();
         let goal_pos = rendered.find("GOAL:").unwrap();
         assert!(pinned_pos < goal_pos, "pinned entries must be before goal");
-        assert!(rendered.contains("[model] I will write a test"));
+        assert!(rendered.contains("Model: I will write a test"));
     }
 
     #[test]
@@ -302,9 +301,9 @@ mod tests {
         };
 
         let rendered = transcript.render_for_llm(usize::MAX);
-        let model_pos = rendered.find("[model] model entry").unwrap();
-        let tool_pos = rendered.find("[tool] tool entry").unwrap();
-        let system_pos = rendered.find("[system] system entry").unwrap();
+        let model_pos = rendered.find("Model: model entry").unwrap();
+        let tool_pos = rendered.find("Tool: tool entry").unwrap();
+        let system_pos = rendered.find("System: system entry").unwrap();
         assert!(model_pos < tool_pos);
         assert!(tool_pos < system_pos);
     }

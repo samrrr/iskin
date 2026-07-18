@@ -449,21 +449,44 @@ async fn run_conversation_stream(
                 Ok(DecomposerDecision::Forward(decomposed)) => {
                     history.clear();
                     clarification_rounds = 0;
-                    let text = format_decomposed_intent(&decomposed);
-                    let analysis = format!("Intent analysis: {text}\nClarity: CLEAR");
+                    let intent_text = format_decomposed_intent(&decomposed);
+                    // Was ambiguous if clarification_needed is set.
+                    let was_ambiguous = decomposed.clarification_needed.is_some();
+                    let analysis = format!(
+                        "Intent: {}\nConstraints: {}\nClarity: {}",
+                        decomposed.goal,
+                        decomposed.constraints.join(", "),
+                        if was_ambiguous {
+                            "NEEDS CLARIFICATION"
+                        } else {
+                            "CLEAR"
+                        }
+                    );
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::System,
                         content: analysis,
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    (text, decomposed.entities)
+                    // Model thinking from decomposer (future), if available.
+                    {
+                        let decomposer_thinking: Option<&str> = None;
+                        if let Some(thinking) = decomposer_thinking {
+                            transcript.push(TranscriptEntry {
+                                role: TranscriptRole::ModelThinking,
+                                content: thinking.to_string(),
+                                timestamp: current_unix_timestamp(),
+                                injected_fact_ids: vec![],
+                            });
+                        }
+                    }
+                    (intent_text, decomposed.entities)
                 }
                 Ok(DecomposerDecision::Clarify(question)) => {
                     clarification_rounds += 1;
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::Model,
-                        content: format!("Clarification: {question}"),
+                        content: question.clone(),
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
@@ -509,21 +532,44 @@ async fn run_conversation_stream(
                     // Request resolved — clear history for the next one.
                     history.clear();
                     clarification_rounds = 0;
-                    let text = format_decomposed_intent(&decomposed);
-                    let analysis = format!("Intent analysis: {text}\nClarity: CLEAR");
+                    let intent_text = format_decomposed_intent(&decomposed);
+                    // Was ambiguous if clarification_needed is set.
+                    let was_ambiguous = decomposed.clarification_needed.is_some();
+                    let analysis = format!(
+                        "Intent: {}\nConstraints: {}\nClarity: {}",
+                        decomposed.goal,
+                        decomposed.constraints.join(", "),
+                        if was_ambiguous {
+                            "NEEDS CLARIFICATION"
+                        } else {
+                            "CLEAR"
+                        }
+                    );
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::System,
                         content: analysis,
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    (text, decomposed.entities)
+                    // Model thinking from decomposer (future), if available.
+                    {
+                        let decomposer_thinking: Option<&str> = None;
+                        if let Some(thinking) = decomposer_thinking {
+                            transcript.push(TranscriptEntry {
+                                role: TranscriptRole::ModelThinking,
+                                content: thinking.to_string(),
+                                timestamp: current_unix_timestamp(),
+                                injected_fact_ids: vec![],
+                            });
+                        }
+                    }
+                    (intent_text, decomposed.entities)
                 }
                 IntentResult::Clarify(question) => {
                     clarification_rounds += 1;
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::Model,
-                        content: format!("Clarification: {question}"),
+                        content: question.clone(),
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
@@ -550,10 +596,7 @@ async fn run_conversation_stream(
             }
         } else {
             // Raw text passthrough — no decomposer, log as clear intent.
-            let analysis = format!(
-                "Intent analysis: {}\nClarity: CLEAR (raw)",
-                user_message.text
-            );
+            let analysis = format!("Intent: {}\nClarity: CLEAR (raw)", user_message.text);
             transcript.push(TranscriptEntry {
                 role: TranscriptRole::System,
                 content: analysis,
@@ -1443,14 +1486,22 @@ fn execute_impl_job_inner(
 
         let action = &transition.action;
 
-        // 5. Add thinking to transcript.
-        let thinking_content = thinking_text
-            .clone()
-            .unwrap_or_else(|| format!("Action: {}", action_type_name(action)));
+        // 5. Add thinking and action to transcript as separate entries.
+        if let Some(ref thinking) = thinking_text {
+            if !thinking.trim().is_empty() {
+                let now = current_unix_timestamp();
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::ModelThinking,
+                    content: thinking.clone(),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+            }
+        }
         let now = current_unix_timestamp();
         transcript.push(TranscriptEntry {
             role: TranscriptRole::Model,
-            content: thinking_content,
+            content: format!("Action: {}", action_type_name(action)),
             timestamp: now,
             injected_fact_ids: vec![],
         });
@@ -3627,7 +3678,7 @@ mod tests {
         assert!(
             analysis_entries
                 .iter()
-                .any(|e| e.content.contains("Intent analysis")),
+                .any(|e| e.content.contains("Intent:")),
             "Conversation transcript must contain intent analysis"
         );
         assert!(
@@ -3698,7 +3749,7 @@ mod tests {
             .collect();
         assert!(
             !model_entries.is_empty(),
-            "Impl transcript must contain model thinking entries"
+            "Impl transcript must contain model action entries"
         );
 
         let impl_tool_entries: Vec<_> = impl_transcript
