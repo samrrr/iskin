@@ -820,7 +820,7 @@ async fn run_main_stream(
                 },
             );
             transcript.push(TranscriptEntry {
-                role: TranscriptRole::Model,
+                role: TranscriptRole::Tool,
                 content: format!("Planning: {}", intent.intent_text),
                 timestamp: current_unix_timestamp(),
                 injected_fact_ids: vec![],
@@ -1421,6 +1421,23 @@ fn execute_impl_job_inner(
         goal: job.goal.statement.clone(),
     };
 
+    // M1.9: surface system prompt as a regular transcript entry so the
+    // saved file is a self-contained record (pinned is rendered for LLM
+    // but users expect to see the prompt in entries).
+    //
+    // Use the pinned instructions text directly — it IS the system prompt
+    // assembled by build_impl_pinned().
+    if let Some(pinned_ctx) = &job.pinned {
+        if !pinned_ctx.instructions.trim().is_empty() {
+            transcript.push(TranscriptEntry {
+                role: TranscriptRole::System,
+                content: format!("SYSTEM PROMPT:\n{}", pinned_ctx.instructions.trim()),
+                timestamp: now,
+                injected_fact_ids: vec![],
+            });
+        }
+    }
+
     let mut feed = FactFeed::new(
         Box::new(SharedLlmCallerForBox { inner: query_llm }),
         limits.fact_feed_batch_size,
@@ -1544,7 +1561,7 @@ fn execute_impl_job_inner(
                 // Always capture the raw model output in the transcript
                 // so the saved file is a complete record.
                 transcript.push(TranscriptEntry {
-                    role: TranscriptRole::Model,
+                    role: TranscriptRole::Tool,
                     content: response.text.clone(),
                     timestamp: now,
                     injected_fact_ids: vec![],
@@ -1569,14 +1586,14 @@ fn execute_impl_job_inner(
         }
         let now = current_unix_timestamp();
         transcript.push(TranscriptEntry {
-            role: TranscriptRole::Model,
+            role: TranscriptRole::Tool,
             content: format!("Action: {}", action_type_name(action)),
             timestamp: now,
             injected_fact_ids: vec![],
         });
         // Always capture the raw model output for a complete record.
         transcript.push(TranscriptEntry {
-            role: TranscriptRole::Model,
+            role: TranscriptRole::Tool,
             content: response.text.clone(),
             timestamp: now,
             injected_fact_ids: vec![],
@@ -3746,7 +3763,7 @@ mod tests {
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
         let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["role"] == "Model"));
+        assert!(impl_entries.iter().any(|e| e["role"] == "Tool"));
     }
 
     /// Build a JSON string for a WriteFile action.
@@ -3918,7 +3935,7 @@ mod tests {
         assert!(impl_entries.iter().any(|e| e["role"] == "ModelThinking"));
         assert!(impl_entries
             .iter()
-            .any(|e| e["role"] == "Model" && e["content"].as_str().unwrap().contains("WriteFile")));
+            .any(|e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("WriteFile")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────
         let cpp_file = project_dir.join("hello.cpp");
