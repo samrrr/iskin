@@ -9,6 +9,33 @@ other stream types) **while it thinks**. The stream is not a stateless
 prompt-rebuild loop — it is a persistent chat, and between the stream's
 thinking/tool blocks the system inserts fact messages.
 
+## Transcripts Are Mandatory (decided 2026-07-18)
+
+**Every reasoning stream works on an accumulated transcript of its own actions.**
+The stream's context is its message history: what it thought, which tools it
+called, what they returned, plus the fact messages injected by the system.
+
+This is a deliberate, settled decision, not an implementation convenience:
+
+- A facts-only context (no transcript) makes the system **loop**: the model
+  cannot see that it already tried X and Y just now and that they led nowhere,
+  so it tries them again. The model needs its own action history to reason
+  about progress.
+- We are almost certainly not moving away from the transcript model — current
+  LLMs are trained on chat transcripts and will not work reliably at the end of
+  a task without one.
+- So the design is: **transcript as the working context** + **facts drip-fed
+  into it** — not one or the other.
+
+What the model sees vs. what the UI shows:
+
+- **The model** receives only the *visible window*: the transcript compacted
+  from the top (oldest messages dropped/summarized first), pinned context
+  always intact.
+- **The Web UI** shows the stream's chat **in full** — nothing is hidden from
+  the user by compaction. Injected fact messages are rendered in the UI too,
+  so the user can see exactly which facts the system pushed and when.
+
 Target picture of a stream transcript:
 
 ```
@@ -72,6 +99,27 @@ One line per fact:
 
 ## Selection Sketch
 
+**No definitive selection algorithm is decided yet.** For now (decided
+2026-07-18) selection is done by an LLM call, with code doing the actual
+search:
+
+1. After the model finishes a thinking block + tool call, take the **tail of
+   the transcript, roughly the last 2 KB** (config).
+2. Call a cheap LLM with a **very short system prompt**: "here is what the
+   model has been doing; produce a search query — keywords — for facts that
+   could help it next".
+3. **Code** runs that query against the fact store (keyword/text match; BM25
+   via tantivy when it lands, simple token overlap first) and ranks candidates
+   by relevance.
+4. Facts already issued (present in `injected`) are struck from the list.
+5. Up to `batch_size` (default 10) of the remaining facts are appended to the
+   transcript as a fact message.
+
+This is explicitly an interim mechanism: the LLM-generated query step may later
+be replaced by something deterministic (entity overlap from tool-call
+arguments, embeddings, graph traversal), but that replacement is an open
+question, not a plan.
+
 Per stream, a `FactFeed` object:
 
 ```
@@ -80,20 +128,16 @@ FactFeed {
     batch_size: usize,          // config, default 10
 }
 
-fn next_batch(recent_window, goal, store, graph) -> Vec<Fact>
+fn next_batch(transcript_tail, goal, store, graph) -> Vec<Fact>
 ```
 
-Scoring reuses the existing `PushSelector` machinery (fresh / trusted / hot /
-best) as a base, plus a **recency-relevance** component:
+Supporting signals the ranking can also use (existing `PushSelector` machinery:
+fresh / trusted / hot / best, plus entity graph):
 
 - entity overlap: entities referenced by recent tool calls (file paths, hosts,
   programs) mapped to `EntityId` → facts bound to those entities and their
   graph neighbors score up (P25 — facts bind to entities);
-- text match of fact statements against the recent window (BM25 via tantivy
-  when it lands; first iteration can use simple token overlap);
 - already-injected facts are excluded before ranking.
-
-Deterministic given identical input, same as the current selector.
 
 ## What This Changes Architecturally
 
@@ -117,11 +161,15 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
 | Key | Meaning | Default |
 |---|---|---|
 | `fact_feed.batch_size` | max facts per injection | 10 |
-| `fact_feed.recent_window` | how many recent messages/tool results feed relevance | TBD |
+| `fact_feed.tail_bytes` | transcript tail given to the query-LLM | ~2 KB |
 | `fact_feed.min_score` | relevance floor — below it, inject fewer than batch_size | TBD |
 
 ## Open Questions
 
+- **How to select the needed facts — no definitive answer.** The LLM-query
+  interim mechanism above is a placeholder; candidate replacements:
+  deterministic entity-overlap scoring, embeddings, graph traversal, or a
+  hybrid. Revisit after real usage data.
 - Re-injection policy when a fact is updated (new confidence / contradiction
   resolved) after it was already shown.
 - Does Main get a feed too? Main never acts, but planning benefits from

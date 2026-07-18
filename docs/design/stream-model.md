@@ -8,6 +8,15 @@ Supersedes: the old `iskin_core::run_once()` single-loop model (removed).
 IskIn is **1 agent**. Single agent, single user conversation.
 One conversation stream. No parallel chats yet — not needed.
 
+## Streams Think on Transcripts (decided 2026-07-18)
+
+Every stream works on an **accumulated transcript** of its own messages:
+thinking, tool calls, tool results, and system-injected fact messages.
+Facts alone are not enough — without its action history the model loops,
+re-trying things it just did. The model receives the transcript compacted
+from the top (pinned context intact); the Web UI shows the full chat,
+including injected fact messages. Details: [`fact-feed.md`](fact-feed.md).
+
 ## Three Stream Types
 
 ### 1. User Conversation Stream
