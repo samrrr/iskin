@@ -22,6 +22,7 @@
 //! to all connected clients through a `tokio::sync::broadcast` channel, so
 //! multiple open chats stay in sync without polling.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -32,18 +33,20 @@ use axum::routing::{get, get_service};
 use axum::Router;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tower_http::services::ServeDir;
 use uuid::Uuid;
 
 use iskin_core::orchestrator::OrchestratorComponents;
-use iskin_types::{InboundUserMessage, OutboundAgentMessage, StreamEvent};
+use iskin_types::{InboundUserMessage, OutboundAgentMessage, StreamEvent, StreamEventStatus};
 
 /// Maximum number of pending inbound messages before backpressure kicks in.
 const CHANNEL_BUFFER: usize = 256;
 
 /// Capacity of the fan-out channel; slow clients past this lag get an error.
-const BROADCAST_BUFFER: usize = 256;
+/// Sized generously (M-state-sync) so bursts of stream events under load
+/// are less likely to be dropped for lagging subscribers.
+const BROADCAST_BUFFER: usize = 1024;
 
 /// How many messages a history request returns when `limit` is omitted.
 const DEFAULT_HISTORY_LIMIT: usize = 20;
@@ -73,7 +76,8 @@ pub struct ChatMessage {
     pub ts: u64,
 }
 
-/// Client → server envelope: `{ "type": "send" | "history", ... }`.
+/// Client → server envelope:
+/// `{ "type": "send" | "history" | "request_state", ... }`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ClientEnvelope {
@@ -84,15 +88,154 @@ pub enum ClientEnvelope {
         #[serde(default)]
         limit: Option<usize>,
     },
+    /// Ask the server for the current lifecycle state of every stream.
+    /// Sent by clients right after (re)connecting: `stream_created` /
+    /// `stream_status` broadcasts have no backlog, so a snapshot is the
+    /// only way to recover state produced before the connection existed.
+    #[serde(rename = "request_state")]
+    RequestState,
 }
 
-/// Server → client envelope: `{ "type": "message" | "history" | "error", ... }`.
+/// Server → client envelope:
+/// `{ "type": "message" | "history" | "error" | "state_snapshot", ... }`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerEnvelope {
     Message(ChatMessage),
-    History { messages: Vec<ChatMessage> },
-    Error { text: String },
+    History {
+        messages: Vec<ChatMessage>,
+    },
+    Error {
+        text: String,
+    },
+    /// Answer to a `request_state` envelope: the current lifecycle of
+    /// every known stream, keyed by stream id.
+    #[serde(rename = "state_snapshot")]
+    StateSnapshot {
+        streams: HashMap<String, StreamState>,
+    },
+}
+
+// ── Stream registry (M-state-sync) ──────────────────────────────────────
+
+/// Current lifecycle state of one stream, as reported in `state_snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamState {
+    pub label: String,
+    /// "conversation" | "main" | "impl".
+    pub stream_type: String,
+    /// "pending" | "created" | "running" | "completed" | "failed" |
+    /// "escalated".
+    pub lifecycle: String,
+}
+
+/// Shared registry of every stream's latest lifecycle. Written by the
+/// registry tracker task (from broadcast stream events), read by WS
+/// handlers answering `request_state`.
+pub type StreamRegistry = Arc<RwLock<HashMap<String, StreamState>>>;
+
+/// Map a broadcast status payload to the registry's lifecycle string.
+fn lifecycle_of(status: &StreamEventStatus) -> &'static str {
+    match status {
+        StreamEventStatus::Created => "created",
+        StreamEventStatus::Running => "running",
+        StreamEventStatus::Completed { .. } => "completed",
+        StreamEventStatus::Failed { .. } => "failed",
+        StreamEventStatus::Escalated { .. } => "escalated",
+    }
+}
+
+/// Background task: mirror stream lifecycle broadcasts into the registry
+/// so late-connecting clients can request a `state_snapshot`.
+async fn track_stream_registry(
+    mut stream_event_rx: broadcast::Receiver<StreamEvent>,
+    registry: StreamRegistry,
+) {
+    loop {
+        match stream_event_rx.recv().await {
+            Ok(StreamEvent::StreamCreated {
+                stream_id,
+                label,
+                stream_type,
+            }) => {
+                let mut streams = registry.write().await;
+                streams.insert(
+                    stream_id,
+                    StreamState {
+                        label,
+                        stream_type,
+                        lifecycle: "created".to_string(),
+                    },
+                );
+            }
+            Ok(StreamEvent::StreamStatus { stream_id, status }) => {
+                let mut streams = registry.write().await;
+                let lifecycle = lifecycle_of(&status).to_string();
+                streams
+                    .entry(stream_id.clone())
+                    .and_modify(|state| state.lifecycle = lifecycle.clone())
+                    .or_insert_with(|| StreamState {
+                        // Status for a stream we never saw created — the
+                        // creation event was emitted before this task ran
+                        // (should not happen) or was lost to lag. Register
+                        // a best-effort placeholder so the snapshot still
+                        // reflects the lifecycle.
+                        label: stream_id.clone(),
+                        stream_type: infer_stream_type(&stream_id).to_string(),
+                        lifecycle,
+                    });
+            }
+            // Thinking/action frames carry no lifecycle information.
+            Ok(StreamEvent::Thinking { .. }) | Ok(StreamEvent::Action { .. }) => {}
+            Err(broadcast::error::RecvError::Lagged(skipped_count)) => {
+                // Lifecycle updates are idempotent per stream; after lag
+                // the next status event repairs the entry. Log and go on.
+                eprintln!("stream registry: lagged, {skipped_count} event(s) skipped");
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                eprintln!("stream registry: stream event channel closed; tracker stopping");
+                return;
+            }
+        }
+    }
+}
+
+/// Guess a stream's type from its id, mirroring the Web UI's fallback.
+fn infer_stream_type(stream_id: &str) -> &'static str {
+    if stream_id.starts_with("impl_") {
+        "impl"
+    } else if stream_id == "main" {
+        "main"
+    } else if stream_id == "conversation" {
+        "conversation"
+    } else {
+        "stream"
+    }
+}
+
+/// Registry pre-seeded with the two long-lived streams. Their
+/// `stream_created` events fire at orchestrator start — before any client
+/// connects — so the snapshot must know them even if every broadcast so
+/// far was missed.
+fn seeded_registry() -> StreamRegistry {
+    let mut streams = HashMap::new();
+    streams.insert(
+        "conversation".to_string(),
+        StreamState {
+            label: "User Conversation".to_string(),
+            stream_type: "conversation".to_string(),
+            lifecycle: "pending".to_string(),
+        },
+    );
+    streams.insert(
+        "main".to_string(),
+        StreamState {
+            label: "Planning".to_string(),
+            stream_type: "main".to_string(),
+            lifecycle: "pending".to_string(),
+        },
+    );
+    Arc::new(RwLock::new(streams))
 }
 
 // ── Application state ───────────────────────────────────────────────────
@@ -108,8 +251,21 @@ pub struct AppState {
     /// Fan-out of new messages to every connected WS client.
     broadcast_tx: broadcast::Sender<ChatMessage>,
     /// Fan-out of live stream lifecycle/thinking events (Web UI). Events
-    /// are fire-and-forget: clients that connect later miss earlier ones.
+    /// are fire-and-forget: clients that connect later miss earlier ones
+    /// and recover via `request_state` → `state_snapshot`.
     stream_event_tx: broadcast::Sender<StreamEvent>,
+    /// Latest lifecycle per stream, served to `request_state` envelopes.
+    stream_registry: StreamRegistry,
+}
+
+impl AppState {
+    /// Sender half of the stream-event fan-out. Exposed so integration
+    /// tests (and future in-process producers) can inject lifecycle events.
+    /// Unused by the binary itself, hence the allow.
+    #[allow(dead_code)]
+    pub fn stream_event_sender(&self) -> broadcast::Sender<StreamEvent> {
+        self.stream_event_tx.clone()
+    }
 }
 
 /// Append a message to the store, assigning the next sequential id.
@@ -240,7 +396,14 @@ where
     let (broadcast_tx, _initial_rx) = broadcast::channel::<ChatMessage>(BROADCAST_BUFFER);
     let (stream_event_tx, _initial_stream_rx) = broadcast::channel::<StreamEvent>(BROADCAST_BUFFER);
     let store = Arc::new(Mutex::new(Vec::new()));
+    let stream_registry = seeded_registry();
 
+    // Subscribe BEFORE the responder task starts so no lifecycle event can
+    // slip past the registry tracker.
+    tokio::spawn(track_stream_registry(
+        stream_event_tx.subscribe(),
+        Arc::clone(&stream_registry),
+    ));
     tokio::spawn(responder(inbound_rx, outbound_tx, stream_event_tx.clone()));
     tokio::spawn(pump_outbound(
         outbound_rx,
@@ -253,6 +416,7 @@ where
         store,
         broadcast_tx,
         stream_event_tx,
+        stream_registry,
     }
 }
 
@@ -431,6 +595,10 @@ async fn handle_client_frame(
             let messages =
                 history_snapshot(&state.store, limit.unwrap_or(DEFAULT_HISTORY_LIMIT)).await;
             send_or_break(socket, &ServerEnvelope::History { messages }).await
+        }
+        ClientEnvelope::RequestState => {
+            let streams = state.stream_registry.read().await.clone();
+            send_or_break(socket, &ServerEnvelope::StateSnapshot { streams }).await
         }
     }
 }
@@ -623,6 +791,31 @@ mod tests {
     fn unknown_client_envelope_type_is_rejected() {
         let result = serde_json::from_str::<ClientEnvelope>(r#"{"type":"bogus"}"#);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn client_envelope_parses_request_state() {
+        let parsed: ClientEnvelope = serde_json::from_str(r#"{"type":"request_state"}"#).unwrap();
+        assert!(matches!(parsed, ClientEnvelope::RequestState));
+    }
+
+    #[test]
+    fn state_snapshot_envelope_serializes_streams_by_id() {
+        let mut streams = HashMap::new();
+        streams.insert(
+            "impl_s1".to_string(),
+            StreamState {
+                label: "Write main.rs".to_string(),
+                stream_type: "impl".to_string(),
+                lifecycle: "running".to_string(),
+            },
+        );
+        let envelope = ServerEnvelope::StateSnapshot { streams };
+        let json: serde_json::Value = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(json["type"], "state_snapshot");
+        assert_eq!(json["streams"]["impl_s1"]["label"], "Write main.rs");
+        assert_eq!(json["streams"]["impl_s1"]["stream_type"], "impl");
+        assert_eq!(json["streams"]["impl_s1"]["lifecycle"], "running");
     }
 
     // ── WS integration tests (type 2 — echo placeholder, no LLM) ──────

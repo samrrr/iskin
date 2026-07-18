@@ -30,7 +30,14 @@ interface WsHistoryRequestFrame {
   limit: number;
 }
 
-type ClientFrame = WsSendFrame | WsHistoryRequestFrame;
+/** Client -> Server: ask for the current lifecycle state of every stream.
+ * Sent right after (re)connecting: stream events have no backlog, so this
+ * is the only way to recover state produced before the connection existed. */
+interface WsRequestStateFrame {
+  type: "request_state";
+}
+
+type ClientFrame = WsSendFrame | WsHistoryRequestFrame | WsRequestStateFrame;
 
 /** Server -> Client: a single chat message (either direction). */
 interface WsMessageFrame extends WsChatMessage {
@@ -90,6 +97,13 @@ interface WsActionFrame {
   detail: string;
 }
 
+/** Server -> Client: current lifecycle of every known stream, answering a
+ * `request_state` frame. */
+interface WsStateSnapshotFrame {
+  type: "state_snapshot";
+  streams: Record<string, { label: string; stream_type: string; lifecycle: string }>;
+}
+
 type ServerFrame =
   | WsMessageFrame
   | WsHistoryFrame
@@ -98,7 +112,8 @@ type ServerFrame =
   | WsStreamCreatedFrame
   | WsStreamStatusFrame
   | WsThinkingFrame
-  | WsActionFrame;
+  | WsActionFrame
+  | WsStateSnapshotFrame;
 
 const KNOWN_FRAME_TYPES = new Set<string>([
   "message",
@@ -109,6 +124,7 @@ const KNOWN_FRAME_TYPES = new Set<string>([
   "stream_status",
   "thinking",
   "action",
+  "state_snapshot",
 ]);
 
 // --- Constants ---
@@ -409,6 +425,30 @@ function renderStreamStatus(frame: WsStreamStatusFrame): void {
 
 // --- WebSocket connection with exponential-backoff reconnect ---
 
+/** Map a snapshot lifecycle string onto the UI's lifecycle vocabulary.
+ * "created" (and anything unknown) renders as the pending placeholder. */
+function lifecycleFromSnapshot(lifecycle: string): StreamLifecycle {
+  switch (lifecycle) {
+    case "running":
+    case "completed":
+    case "failed":
+    case "escalated":
+      return lifecycle;
+    default:
+      return "pending";
+  }
+}
+
+/** Apply a `state_snapshot` frame: reconcile every stream's lifecycle so a
+ * late-connecting or reconnecting client stops showing stale "pending"
+ * markers for streams that already ran to completion. */
+function applyStateSnapshot(frame: WsStateSnapshotFrame): void {
+  for (const [streamId, state] of Object.entries(frame.streams)) {
+    const view = ensureStream(streamId, state.label, state.stream_type);
+    setStreamLifecycle(view, lifecycleFromSnapshot(state.lifecycle));
+  }
+}
+
 let ws: WebSocket | null = null;
 let reconnectAttempts = 0;
 let reconnectTimer: number | undefined;
@@ -467,6 +507,9 @@ function handleServerFrame(frame: ServerFrame): void {
     case "action":
       renderAction(frame);
       break;
+    case "state_snapshot":
+      applyStateSnapshot(frame);
+      break;
   }
 }
 
@@ -496,6 +539,9 @@ function connect(): void {
     reconnectAttempts = 0;
     hideStatus();
     sendFrame({ type: "history", limit: HISTORY_LIMIT });
+    // Recover stream lifecycles missed while disconnected (broadcast events
+    // have no backlog).
+    sendFrame({ type: "request_state" });
   });
 
   socket.addEventListener("message", (event: MessageEvent) => {
