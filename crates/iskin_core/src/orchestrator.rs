@@ -445,18 +445,21 @@ async fn run_conversation_stream(
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    // Model thinking from decomposer (future), if available.
-                    {
-                        let decomposer_thinking: Option<&str> = None;
-                        if let Some(thinking) = decomposer_thinking {
-                            transcript.push(TranscriptEntry {
-                                role: TranscriptRole::ModelThinking,
-                                content: thinking.to_string(),
-                                timestamp: current_unix_timestamp(),
-                                injected_fact_ids: vec![],
-                            });
-                        }
-                    }
+                    // Record the decomposer's reasoning as thinking.
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::ModelThinking,
+                        content: format!(
+                            "Decomposed user intent:\n  Goal: {}\n  Clarity: {}",
+                            decomposed.goal,
+                            if decomposed.clarification_needed.is_some() {
+                                "NEEDS CLARIFICATION"
+                            } else {
+                                "CLEAR"
+                            }
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
                     (intent_text, decomposed.entities)
                 }
                 Ok(DecomposerDecision::Clarify(question)) => {
@@ -528,18 +531,17 @@ async fn run_conversation_stream(
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    // Model thinking from decomposer (future), if available.
-                    {
-                        let decomposer_thinking: Option<&str> = None;
-                        if let Some(thinking) = decomposer_thinking {
-                            transcript.push(TranscriptEntry {
-                                role: TranscriptRole::ModelThinking,
-                                content: thinking.to_string(),
-                                timestamp: current_unix_timestamp(),
-                                injected_fact_ids: vec![],
-                            });
-                        }
-                    }
+                    // Record the decomposer's reasoning as thinking.
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::ModelThinking,
+                        content: format!(
+                            "Decomposed user intent:\n  Goal: {}\n  Constraints: {}",
+                            decomposed.goal,
+                            decomposed.constraints.join(", ")
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
                     (intent_text, decomposed.entities)
                 }
                 IntentResult::Clarify(question) => {
@@ -577,6 +579,13 @@ async fn run_conversation_stream(
             transcript.push(TranscriptEntry {
                 role: TranscriptRole::System,
                 content: analysis,
+                timestamp: current_unix_timestamp(),
+                injected_fact_ids: vec![],
+            });
+            transcript.push(TranscriptEntry {
+                role: TranscriptRole::ModelThinking,
+                content: "No decomposer active — forwarding raw message to Main for planning."
+                    .to_string(),
                 timestamp: current_unix_timestamp(),
                 injected_fact_ids: vec![],
             });
