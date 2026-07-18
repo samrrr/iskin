@@ -42,18 +42,13 @@ fn main() {
         match status {
             Ok(s) if s.success() => {}
             Ok(s) => {
-                println!(
-                    "cargo:warning=webui: npm install failed (exit code {}) — Web UI won't be available",
+                panic!(
+                    "webui: npm install failed (exit code {})",
                     s.code().unwrap_or(-1)
                 );
-                return;
             }
             Err(e) => {
-                println!(
-                    "cargo:warning=webui: npm install failed ({}) — Web UI won't be available",
-                    e
-                );
-                return;
+                panic!("webui: npm install failed ({})", e);
             }
         }
     }
@@ -69,16 +64,10 @@ fn main() {
     {
         Ok(s) if s.success() => {} // tsc succeeded
         Ok(s) => {
-            println!(
-                "cargo:warning=webui: tsc failed (exit code {}) — Web UI won't be available",
-                s.code().unwrap_or(-1)
-            );
+            panic!("webui: tsc failed (exit code {})", s.code().unwrap_or(-1));
         }
         Err(e) => {
-            println!(
-                "cargo:warning=webui: tsc failed ({}) — Web UI won't be available",
-                e
-            );
+            panic!("webui: tsc failed ({})", e);
         }
     }
 }
