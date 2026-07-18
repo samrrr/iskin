@@ -102,7 +102,6 @@ async fn main() {
         "iskin v{} starting",
         env!("CARGO_PKG_VERSION")
     );
-    println!("iskin log: {}", log_path.display());
 
     let cli = Cli::parse();
 
@@ -110,14 +109,12 @@ async fn main() {
         let user_config = match load_user_config(cli.config.as_deref()) {
             Ok(config) => config,
             Err(message) => {
-                eprintln!("iskin demo: {message} (see iskin.log for details)");
                 iskin_logger::log!(iskin_logger::Level::Error, "demo config error: {message}");
                 std::process::exit(2);
             }
         };
 
         if let Err(error) = run_demo(&user_config, cli.workspace.as_str()).await {
-            eprintln!("iskin demo failed: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "demo failed: {error}");
             std::process::exit(1);
         }
@@ -125,7 +122,6 @@ async fn main() {
         let user_config = match load_user_config(cli.config.as_deref()) {
             Ok(config) => config,
             Err(message) => {
-                eprintln!("iskin server: {message} (see iskin.log for details)");
                 iskin_logger::log!(iskin_logger::Level::Error, "config error: {message}");
                 std::process::exit(2);
             }
@@ -134,10 +130,6 @@ async fn main() {
         let components = match build_orchestrator_components(&user_config, cli.workspace.as_str()) {
             Ok(components) => components,
             Err(error) => {
-                eprintln!(
-                    "iskin server: failed to build orchestrator: {error} \
-                     (see iskin.log for details)"
-                );
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
                     "failed to build orchestrator: {error}"
@@ -150,17 +142,18 @@ async fn main() {
         let state = api::spawn_orchestrated_stream(components);
         let router = api::build_router(state);
 
-        println!("iskin Web UI listening on http://{bind_address}");
-        println!("iskin WebSocket API listening on ws://{bind_address}/ws");
         iskin_logger::log!(
             iskin_logger::Level::Info,
-            "listening on {bind_address} (HTTP + WS)"
+            "Web UI listening on http://{bind_address}"
+        );
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "WebSocket API listening on ws://{bind_address}/ws"
         );
 
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
             Ok(listener) => listener,
             Err(error) => {
-                eprintln!("iskin: cannot bind {bind_address}: {error} (see iskin.log for details)");
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
                     "cannot bind {bind_address}: {error}"
@@ -170,7 +163,6 @@ async fn main() {
         };
 
         if let Err(error) = axum::serve(listener, router).await {
-            eprintln!("iskin: server error: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
             std::process::exit(1);
         }
@@ -325,11 +317,17 @@ fn build_orchestrator_components(
     let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
 
     match impl_llm.stats() {
-        Ok(stats) => println!(
+        Ok(stats) => iskin_logger::log!(
+            iskin_logger::Level::Info,
             "LLM cache: {} entries, {} hits, {} estimated tokens saved",
-            stats.entries, stats.hits, stats.tokens_saved
+            stats.entries,
+            stats.hits,
+            stats.tokens_saved
         ),
-        Err(error) => eprintln!("[cache] stats unavailable: {error}"),
+        Err(error) => iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "[cache] stats unavailable: {error}"
+        ),
     }
 
     // Planner LLM caller — separate instance (different reasoning stream,
@@ -429,8 +427,12 @@ async fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<
         build_orchestrator_components(user_config, workspace_root.to_str().unwrap_or("."))?;
     let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
 
-    println!("iskin demo: workspace {}", workspace_root.display());
-    println!("goal: {}", GOAL_STATEMENT);
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "iskin demo: workspace {}",
+        workspace_root.display()
+    );
+    iskin_logger::log!(iskin_logger::Level::Info, "goal: {}", GOAL_STATEMENT);
 
     let (inbound_sender, inbound_receiver) = tokio::sync::mpsc::channel(1);
     let (outbound_sender, mut outbound_receiver) = tokio::sync::mpsc::channel(1);
@@ -450,9 +452,9 @@ async fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<
 
     // Collect all responses from the orchestrator.
     while let Some(response) = outbound_receiver.recv().await {
-        println!(
-            "
-[demo] result: {}",
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "[demo] result: {}",
             response.text
         );
     }
@@ -463,9 +465,9 @@ async fn run_demo(user_config: &UserConfig, workspace_override: &str) -> Result<
         .expect("demo orchestrator panicked")
         .expect("demo orchestrator failed");
 
-    println!(
-        "
-iskin demo completed; check {} for results",
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "iskin demo completed; check {} for results",
         workspace_root.display()
     );
     Ok(())

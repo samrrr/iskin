@@ -190,10 +190,16 @@ async fn track_stream_registry(
             Err(broadcast::error::RecvError::Lagged(skipped_count)) => {
                 // Lifecycle updates are idempotent per stream; after lag
                 // the next status event repairs the entry. Log and go on.
-                eprintln!("stream registry: lagged, {skipped_count} event(s) skipped");
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "stream registry: lagged, {skipped_count} event(s) skipped"
+                );
             }
             Err(broadcast::error::RecvError::Closed) => {
-                eprintln!("stream registry: stream event channel closed; tracker stopping");
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "stream registry: stream event channel closed; tracker stopping"
+                );
                 return;
             }
         }
@@ -315,7 +321,8 @@ async fn pump_outbound(
         // message is already in the store for later history requests.
         let _ = broadcast_tx.send(message);
     }
-    eprintln!(
+    iskin_logger::log!(
+        iskin_logger::Level::Warning,
         "outbound pump task: outbound_rx closed unexpectedly; \
          no further agent messages will be delivered"
     );
@@ -367,7 +374,8 @@ async fn run_conversation_stream(
             timestamp: Utc::now(),
         };
         if outbound_tx.send(response).await.is_err() {
-            eprintln!(
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
                 "conversation stream: outbound channel closed while responding to \
                  message '{}'; shutting down (no consumers left)",
                 inbound.id
@@ -375,7 +383,10 @@ async fn run_conversation_stream(
             return;
         }
     }
-    eprintln!("conversation stream: inbound channel closed; shutting down");
+    iskin_logger::log!(
+        iskin_logger::Level::Warning,
+        "conversation stream: inbound channel closed; shutting down"
+    );
 }
 
 /// Wire the channel pairs shared by every responder, spawn the responder +
@@ -451,7 +462,6 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
         components.stream_event_tx = Some(stream_events);
         let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
         if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
-            eprintln!("iskin orchestrator stopped: {e}");
             iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
         }
     })
@@ -499,7 +509,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                     }
                 }
                 Some(Err(transport_error)) => {
-                    eprintln!("ws handler: transport error, closing connection: {transport_error}");
+                    iskin_logger::log!(
+                        iskin_logger::Level::Error,
+                        "ws handler: transport error, closing connection: {transport_error}"
+                    );
                     return;
                 }
                 // Client disconnected.
@@ -514,12 +527,18 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 Err(broadcast::error::RecvError::Lagged(skipped_count)) => {
                     // Stream events are best-effort telemetry — losing some
                     // under load is acceptable; log and keep the connection.
-                    eprintln!("ws handler: stream events lagged, {skipped_count} skipped");
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "ws handler: stream events lagged, {skipped_count} skipped"
+                    );
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     // Unreachable while `state` holds the sender, but never
                     // exit silently (TR2).
-                    eprintln!("ws handler: stream event channel closed");
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "ws handler: stream event channel closed"
+                    );
                     return;
                 }
             },
@@ -534,7 +553,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         "connection lagged, {skipped_count} message(s) skipped; \
                          send a history request to resync"
                     );
-                    eprintln!("ws handler: {text}");
+                    iskin_logger::log!(iskin_logger::Level::Warning, "ws handler: {text}");
                     if send_or_break(&mut socket, &ServerEnvelope::Error { text }).await.is_break() {
                         return;
                     }
@@ -542,7 +561,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 // Unreachable while this handler holds a broadcast sender
                 // clone in `state`, but never exit silently (TR2).
                 Err(broadcast::error::RecvError::Closed) => {
-                    eprintln!("ws handler: broadcast channel closed; closing connection");
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "ws handler: broadcast channel closed; closing connection"
+                    );
                     let _ = send_envelope(&mut socket, &ServerEnvelope::Error {
                         text: "internal: message delivery stopped".to_string(),
                     })
@@ -622,7 +644,10 @@ async fn handle_send(text: String, socket: &mut WebSocket, state: &AppState) -> 
     // Fan the user message out to every client (including this one) so all
     // open chats render it. Cannot fail: this connection is subscribed.
     if state.broadcast_tx.send(user_message).is_err() {
-        eprintln!("ws handler: broadcast send failed with a live subscriber (unexpected)");
+        iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "ws handler: broadcast send failed with a live subscriber (unexpected)"
+        );
     }
 
     let inbound = InboundUserMessage {
@@ -631,7 +656,10 @@ async fn handle_send(text: String, socket: &mut WebSocket, state: &AppState) -> 
         timestamp: Utc::now(),
     };
     if let Err(send_error) = state.inbound.send(inbound).await {
-        eprintln!("ws handler: inbound channel to orchestrator closed: {send_error}");
+        iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "ws handler: inbound channel to orchestrator closed: {send_error}"
+        );
         return send_or_break(
             socket,
             &ServerEnvelope::Error {
@@ -661,7 +689,10 @@ async fn send_stream_event(socket: &mut WebSocket, event: &StreamEvent) -> Contr
     match socket.send(WsMessage::Text(json.into())).await {
         Ok(()) => ControlFlow::Continue(()),
         Err(send_error) => {
-            eprintln!("ws handler: failed to send stream event to client: {send_error}");
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "ws handler: failed to send stream event to client: {send_error}"
+            );
             ControlFlow::Break(())
         }
     }
@@ -675,7 +706,10 @@ async fn send_envelope(socket: &mut WebSocket, envelope: &ServerEnvelope) -> Res
         .send(WsMessage::Text(json.into()))
         .await
         .map_err(|send_error| {
-            eprintln!("ws handler: failed to send frame to client: {send_error}");
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "ws handler: failed to send frame to client: {send_error}"
+            );
         })
 }
 
