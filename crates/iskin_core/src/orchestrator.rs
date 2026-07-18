@@ -38,6 +38,7 @@ use chrono::Utc;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use iskin_logger::Level as LogLevel;
+use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
 use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
@@ -656,13 +657,14 @@ async fn execute_plan_leaves(
             let (sender, receiver) = tokio::sync::oneshot::channel();
 
             tokio::task::spawn_blocking(move || {
+                let pinned_goal = step_goal.clone();
                 let job = ImplJob {
                     goal: Goal {
                         id: GoalId(current_goal_number),
                         statement: step_goal,
                         parent: None,
                     },
-                    pinned: None,
+                    pinned: Some(build_impl_pinned(&pinned_goal)),
                     stream_id: Some(leaf_stream_id),
                 };
                 let step_result = execute_impl_job(&shared, job);
@@ -969,6 +971,17 @@ impl SharedComponents {
     }
 }
 
+/// Build the PinnedContext for an ImplJob — injects the system prompt
+/// (action selection instructions + JSON format specification).
+fn build_impl_pinned(goal: &str) -> iskin_types::pinned::PinnedContext {
+    let instructions = render_core_prompt(goal, "(none)", ACTIONS_DESCRIPTION);
+    iskin_types::pinned::PinnedContext {
+        files: Vec::new(),
+        instructions,
+        facts: Vec::new(),
+    }
+}
+
 /// M2.3 dummy path: one ImplJob per intent.
 async fn pursue_dummy_intent(
     intent_text: &str,
@@ -983,9 +996,10 @@ async fn pursue_dummy_intent(
     *next_goal_number += 1;
 
     let _session_entity = shared.session_entity;
+    let pinned_goal = goal.statement.clone();
     let job = ImplJob {
         goal,
-        pinned: None,
+        pinned: Some(build_impl_pinned(&pinned_goal)),
         stream_id: None,
     };
 
