@@ -245,7 +245,7 @@ impl TwoStageDecomposer {
     /// Use this when the caller needs to decide whether to clarify before
     /// paying for the clarification call (e.g., when the clarification cap
     /// is about to be reached).
-    pub fn assess_and_decide(
+    pub(crate) fn assess_and_decide(
         &self,
         history: &[String],
         current_message: &str,
@@ -351,14 +351,6 @@ impl TwoStageDecomposer {
 
 /// Build a fallback forward intent from a single message (used when
 /// assessment fails).
-fn fallback_intent_with_message(message: &str) -> DecomposedIntent {
-    DecomposedIntent {
-        goal: message.to_string(),
-        constraints: Vec::new(),
-        entities: Vec::new(),
-        clarification_needed: None,
-    }
-}
 
 // ===== Tests =====
 

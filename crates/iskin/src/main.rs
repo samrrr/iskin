@@ -357,7 +357,7 @@ fn build_orchestrator_components(
 
     let settings = Arc::new(LayerSettings {
         model: user_config.model.clone(),
-        thinking: iskin_types::config::ThinkingLevel::High,
+        thinking: ThinkingLevel::High,
         temperature: 0.4,
     });
     let limits = Arc::new(Limits::test_default());
