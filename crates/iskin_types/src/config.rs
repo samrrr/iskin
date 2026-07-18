@@ -97,6 +97,7 @@ pub enum ThinkingLevel {
     Off,
     Auto,
     High,
+    Max,
 }
 
 /// LLM settings for one layer (role) or one reasoning stream.

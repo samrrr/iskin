@@ -59,12 +59,23 @@ struct ChatMessage {
 
 /// Request body for the DeepSeek `/v1/chat/completions` endpoint.
 #[derive(Debug, Serialize)]
+struct ThinkingToggle {
+    #[serde(rename = "type")]
+    type_: String,
+}
+
+/// Request body for the DeepSeek `/v1/chat/completions` endpoint.
+#[derive(Debug, Serialize)]
 struct ChatCompletionRequestBody {
     model: String,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     /// Temperature [0.0, 2.0]. Provided by the caller's [`LayerSettings`].
     temperature: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ThinkingToggle>,
 }
 
 /// Response body from the DeepSeek `/v1/chat/completions` endpoint.
@@ -257,15 +268,27 @@ impl LlmCaller for DeepSeekClient {
 }
 
 /// Builds the wire-format request body for a single-turn user prompt.
-/// Model and temperature come from the injected settings.
-///
-/// TODO: wire up `settings.thinking` once DeepSeek's `reasoning_effort`
-/// parameter is exposed in the API model independently of model selection.
+/// Model, temperature, and thinking settings come from the injected
+/// [`LayerSettings`].
 fn build_chat_completion_request_body(
     settings: &LayerSettings,
     prompt: &str,
     max_tokens: u32,
 ) -> ChatCompletionRequestBody {
+    let thinking = match settings.thinking {
+        iskin_types::config::ThinkingLevel::Off => None,
+        _ => Some(ThinkingToggle {
+            type_: "enabled".to_string(),
+        }),
+    };
+    let reasoning_effort = if thinking.is_some() {
+        Some(match settings.thinking {
+            iskin_types::config::ThinkingLevel::Max => "max".to_string(),
+            _ => "high".to_string(),
+        })
+    } else {
+        None
+    };
     ChatCompletionRequestBody {
         model: settings.model.clone(),
         messages: vec![ChatMessage {
@@ -275,6 +298,8 @@ fn build_chat_completion_request_body(
         }],
         max_tokens,
         temperature: settings.temperature,
+        reasoning_effort,
+        thinking,
     }
 }
 
@@ -375,7 +400,9 @@ mod tests {
                 "model": "deepseek-reasoner",
                 "messages": [{"role": "user", "content": "test"}],
                 "max_tokens": 4096,
-                "temperature": 0.7
+                "temperature": 0.7,
+                "reasoning_effort": "high",
+                "thinking": {"type": "enabled"}
             })
         );
     }

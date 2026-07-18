@@ -50,7 +50,7 @@ use iskin_types::stream::{
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId, IskinError, StepResult, Timestamp,
-    Transcript, TranscriptEntry, TranscriptRole, Transition,
+    Transcript, TranscriptEntry, TranscriptRole,
 };
 
 use crate::fact_feed::{render_fact_lines, FactFeed};
@@ -1425,11 +1425,9 @@ fn execute_impl_job_inner(
         };
 
         // 4. Parse response: thinking + action.
+        // Use the API's reasoning_content when available.
         let (thinking_text, transition) = match parse_transition(&response.text) {
-            Ok(transition) => {
-                let thinking = extract_thinking_text(&response, &transition);
-                (thinking, transition)
-            }
+            Ok(transition) => (response.thinking.clone(), transition),
             Err(error) => {
                 let preview: String = response.text.chars().take(500).collect();
                 iskin_logger::log!(
@@ -1717,51 +1715,6 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
 // the orchestrator, the demo loop and its copies are deleted (P2/P23).
 
 /// Variant name of an action, for the Web UI `action_type` field.
-/// Extract the thinking/reasoning text from an LLM response, stripping the
-/// JSON action block so the Web UI shows only the model's reasoning.
-///
-/// When the model emits a separate `reasoning_content` field (e.g. DeepSeek
-/// reasoner), that is used directly. Otherwise, the JSON block is removed
-/// from `response.text` and whatever remains is returned as thinking.
-fn extract_thinking_text(response: &LlmResponse, _transition: &Transition) -> Option<String> {
-    // If the LLM provided separate reasoning, use it.
-    if let Some(ref thinking) = response.thinking {
-        if !thinking.trim().is_empty() {
-            return Some(thinking.clone());
-        }
-    }
-
-    // Otherwise, extract the non-JSON part of the response text.
-    let text = response.text.trim();
-    if text.is_empty() {
-        return None;
-    }
-
-    let json_block = crate::extract_json_block(text);
-    if json_block == text {
-        // Entire response IS JSON — no separate thinking commentary.
-        return None;
-    }
-
-    // Remove the JSON block from the text to get just the thinking commentary.
-    if let Some(json_start) = text.find(json_block) {
-        let before = text[..json_start].trim();
-        let after = text[json_start + json_block.len()..].trim();
-        let parts: Vec<&str> = [before, after]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("\n\n"))
-        }
-    } else {
-        // JSON block substring mismatch — use full text as thinking.
-        Some(response.text.clone())
-    }
-}
-
 fn action_type_name(action: &Action) -> &'static str {
     match action {
         Action::ReadFile { .. } => "ReadFile",
