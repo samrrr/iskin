@@ -52,12 +52,12 @@ use iskin_types::stream::{
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId, IskinError, StepResult, Timestamp,
-    Transcript, TranscriptEntry, TranscriptRole,
+    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId, IskinError,
+    StepResult, Timestamp, Transcript, TranscriptEntry, TranscriptRole,
 };
 
 use crate::fact_feed::{render_fact_lines, FactFeed};
-use crate::intent::{DecomposerDecision, IntentDecomposer, IntentResult, TwoStageDecomposer};
+use crate::intent::{IntentDecomposer, IntentResult, TwoStageDecomposer};
 use crate::parse_transition;
 use crate::planner::Planner;
 
@@ -425,59 +425,51 @@ async fn run_conversation_stream(
         // Precedence: M3 two-stage > M2.6 single-call > raw text.
         let (intent_text, entities) = if let Some(ref decomposer) = two_stage_decomposer {
             history.push(user_message.text.clone());
-            let decomposer = Arc::clone(decomposer);
+            let decomposer_assess = Arc::clone(decomposer);
+            let decomposer_clarify = Arc::clone(decomposer);
             let current_history = history.clone();
             let current_message = user_message.text.clone();
-            let decision = tokio::task::spawn_blocking(move || {
-                decomposer.decompose(&current_history, &current_message)
+            let cm = current_message.clone();
+
+            // Stage 1+2: assess and decide (1 LLM call). Stage 3 (clarify)
+            // is deferred — we only call the LLM for a clarification
+            // question if the cap hasn't been reached (avoids wasting an
+            // API call on a question that will be discarded).
+            let result = tokio::task::spawn_blocking(move || {
+                decomposer_assess.assess_and_decide(&current_history, &cm)
             })
             .await
             .expect("two-stage decomposer thread panicked");
 
-            match decision {
-                Ok(DecomposerDecision::Forward(decomposed)) => {
-                    history.clear();
-                    clarification_rounds = 0;
-                    let intent_text = format_decomposed_intent(&decomposed);
-                    // Was ambiguous if clarification_needed is set.
-                    let was_ambiguous = decomposed.clarification_needed.is_some();
-                    let analysis = format!(
-                        "Intent: {}\nConstraints: {}\nClarity: {}",
-                        decomposed.goal,
-                        decomposed.constraints.join(", "),
-                        if was_ambiguous {
-                            "NEEDS CLARIFICATION"
-                        } else {
-                            "CLEAR"
-                        }
-                    );
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::System,
-                        content: analysis,
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    // Record the decomposer's reasoning as thinking.
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::ModelThinking,
-                        content: format!(
-                            "Decomposed user intent:\n  Goal: {}\n  Clarity: {}",
-                            decomposed.goal,
-                            if decomposed.clarification_needed.is_some() {
-                                "NEEDS CLARIFICATION"
-                            } else {
-                                "CLEAR"
-                            }
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    (intent_text, decomposed.entities)
-                }
-                Ok(DecomposerDecision::Clarify(question)) => {
+            if let Err(error) = result {
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
+                );
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!(
+                        "Intent analysis: assessment error ({error}), forwarding raw message"
+                    ),
+                    timestamp: current_unix_timestamp(),
+                    injected_fact_ids: vec![],
+                });
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::ModelThinking,
+                    content: "Decomposer unavailable — falling back to raw forwarding."
+                        .to_string(),
+                    timestamp: current_unix_timestamp(),
+                    injected_fact_ids: vec![],
+                });
+                history.clear();
+                clarification_rounds = 0;
+                (user_message.text.clone(), Vec::new())
+            } else {
+                let (assessment, decision) = result.unwrap();
+                let restated_goal = assessment.restated_goal.clone();
+
+                if decision.should_clarify {
                     clarification_rounds += 1;
-                    // Record analysis even for clarification — the user
-                    // should see the system's interpretation of their request.
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::System,
                         content: format!(
@@ -487,22 +479,10 @@ async fn run_conversation_stream(
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::ModelThinking,
-                        content: format!(
-                            "Request is ambiguous — asking clarification: {}",
-                            question
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::Model,
-                        content: question.clone(),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
+                        // Cap reached BEFORE calling clarify — skip the LLM
+                        // call that would generate a question we can't use.
                         iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
                         transcript.push(TranscriptEntry {
                             role: TranscriptRole::System,
@@ -524,39 +504,101 @@ async fn run_conversation_stream(
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
                     } else {
-                        history.push(format!("Agent: {question}"));
-                        let response = build_clarification_response(&question);
-                        if outbound.send(response).await.is_err() {
-                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
-                            persist_transcript("conversation", &transcript);
-                            return;
+                        // Cap not reached — call clarify (2nd LLM call).
+                        let msg = current_message.clone();
+                        let summary = decision.unclear_summary();
+                        let clarify_result = tokio::task::spawn_blocking(move || {
+                            decomposer_clarify.generate_clarification_question(&msg, &summary)
+                        })
+                        .await
+                        .expect("two-stage clarifier thread panicked");
+
+                        match clarify_result {
+                            Ok(question) => {
+                                if question.is_empty()
+                                    || transcript.entries.iter().any(|e| {
+                                        e.role == TranscriptRole::Model
+                                            && e.content == question
+                                    })
+                                {
+                                    // Empty or duplicate question — fall
+                                    // through to forward raw.
+                                    history.clear();
+                                    clarification_rounds = 0;
+                                    (user_message.text.clone(), Vec::new())
+                                } else {
+                                    transcript.push(TranscriptEntry {
+                                        role: TranscriptRole::ModelThinking,
+                                        content: format!(
+                                            "Request is ambiguous — asking clarification: {}",
+                                            question
+                                        ),
+                                        timestamp: current_unix_timestamp(),
+                                        injected_fact_ids: vec![],
+                                    });
+                                    transcript.push(TranscriptEntry {
+                                        role: TranscriptRole::Model,
+                                        content: question.clone(),
+                                        timestamp: current_unix_timestamp(),
+                                        injected_fact_ids: vec![],
+                                    });
+                                    history.push(format!("Agent: {question}"));
+                                    let response =
+                                        build_clarification_response(&question);
+                                    if outbound.send(response).await.is_err() {
+                                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
+                                        persist_transcript("conversation", &transcript);
+                                        return;
+                                    }
+                                    continue;
+                                }
+                            }
+                            Err(error) => {
+                                iskin_logger::log!(
+                                    LogLevel::Error,
+                                    "[two_stage_decomposer] clarification LLM failed: {error}; forwarding raw message"
+                                );
+                                transcript.push(TranscriptEntry {
+                                    role: TranscriptRole::System,
+                                    content: format!(
+                                        "Intent analysis: clarification LLM error ({error}), forwarding raw message"
+                                    ),
+                                    timestamp: current_unix_timestamp(),
+                                    injected_fact_ids: vec![],
+                                });
+                                history.clear();
+                                clarification_rounds = 0;
+                                (user_message.text.clone(), Vec::new())
+                            }
                         }
-                        continue;
                     }
-                }
-                Err(error) => {
-                    iskin_logger::log!(
-                        LogLevel::Error,
-                        "[two_stage_decomposer] decompose error: {error}; forwarding raw message"
-                    );
+                } else {
+                    // Forward — intent is clear.
+                    let decomposed = DecomposedIntent {
+                        goal: restated_goal.clone(),
+                        constraints: Vec::new(),
+                        entities: Vec::new(),
+                        clarification_needed: None,
+                    };
+                    history.clear();
+                    clarification_rounds = 0;
+                    let intent_text = format_decomposed_intent(&decomposed);
+                    let analysis = format!("Intent: {restated_goal}\nClarity: CLEAR");
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::System,
-                        content: format!(
-                            "Intent analysis: decomposer error ({error}), forwarding raw message"
-                        ),
+                        content: analysis,
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::ModelThinking,
-                        content: "Decomposer unavailable — falling back to raw forwarding."
-                            .to_string(),
+                        content: format!(
+                            "Decomposed user intent:\n  Goal: {restated_goal}\n  Clarity: CLEAR"
+                        ),
                         timestamp: current_unix_timestamp(),
                         injected_fact_ids: vec![],
                     });
-                    history.clear();
-                    clarification_rounds = 0;
-                    (user_message.text.clone(), Vec::new())
+                    (intent_text, decomposed.entities)
                 }
             }
         } else if let Some(ref decomposer) = intent_decomposer {
