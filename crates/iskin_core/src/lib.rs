@@ -40,9 +40,8 @@ pub(crate) fn parse_transition(raw_text: &str) -> Result<Transition, IskinError>
     })?;
 
     let action_value = value.get("action").ok_or_else(|| {
-        // The raw LLM response is already logged to stderr via the
-        // main loop's debug line. Do not embed it in the error string
-        // — error strings flow into facts and future prompts.
+        // Do not embed the raw response in the error string — error
+        // strings flow into facts and future prompts.
         IskinError::Llm("transition response missing \"action\" field".to_string())
     })?;
 

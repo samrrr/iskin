@@ -1216,10 +1216,17 @@ fn execute_impl_job_inner(
         let (thinking_text, transition) = match parse_transition(&response.text) {
             Ok(transition) => (response.thinking, transition),
             Err(error) => {
+                let preview: String = response.text.chars().take(500).collect();
                 eprintln!("[orchestrator::transcript] step {step}: parse error: {error}");
+                eprintln!("[orchestrator::transcript] step {step}: raw LLM response (first 500 chars): {preview}");
                 iskin_logger::log!(
                     LogLevel::Warning,
-                    "[orchestrator::transcript] step {step}: parse error: {error}"
+                    "step {step}: parse error: {error}; raw response: {preview}"
+                );
+                iskin_logger::log!(
+                    LogLevel::Debug,
+                    "step {step}: full LLM response: {}",
+                    &response.text
                 );
                 let now = current_unix_timestamp();
                 transcript.push(TranscriptEntry {
