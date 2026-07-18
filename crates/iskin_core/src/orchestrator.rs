@@ -1520,6 +1520,23 @@ fn execute_impl_job_inner(
             injected_fact_ids: vec![],
         });
 
+        // After every non-terminal action, nudge the LLM to consider
+        // stopping. Without this, models loop (8× WriteFile, never
+        // TaskSolved) because the raw "wrote N bytes" summary carries
+        // no completion signal.
+        if !matches!(
+            action,
+            Action::TaskSolved { .. } | Action::TaskFailed { .. } | Action::InsufficientData { .. }
+        ) {
+            let now = current_unix_timestamp();
+            transcript.push(TranscriptEntry {
+                role: TranscriptRole::System,
+                content: "Action succeeded. If the goal is now achieved, call TaskSolved with a summary. Otherwise continue with the next step.".to_string(),
+                timestamp: now,
+                injected_fact_ids: vec![],
+            });
+        }
+
         // Step complete — go idle until next iteration.
         if let Some(ref stream_id) = job.stream_id {
             emit_stream_event(
