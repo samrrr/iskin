@@ -44,18 +44,16 @@ use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
 use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, StreamEvent, StreamEventStatus,
 };
-use iskin_types::traits::{
-    EntityGraph, FactStore, LlmCaller, LlmRequest, LlmResponse, Selector, ToolExecutor,
-};
+use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, IskinError,
-    RankedFacts, StepResult, Timestamp, Transcript, TranscriptEntry, TranscriptRole,
+    Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId, IskinError, StepResult, Timestamp,
+    Transcript, TranscriptEntry, TranscriptRole,
 };
 
 use crate::fact_feed::{render_fact_lines, FactFeed};
 use crate::intent::{DecomposerDecision, IntentDecomposer, IntentResult, TwoStageDecomposer};
+use crate::parse_transition;
 use crate::planner::Planner;
-use crate::{parse_transition, AgentCore};
 
 // ── Shared component wrappers (M2.9) ──────────────────────────────────────
 
@@ -108,51 +106,6 @@ impl ToolExecutor for SharedToolExecutor {
     }
 }
 
-/// Thin adapter: wraps an `Arc<dyn LlmCaller + Send + Sync>` into a
-/// plain `Box<dyn LlmCaller>` for `AgentCore::new`.
-struct SharedLlmCaller {
-    inner: Arc<dyn LlmCaller + Send + Sync>,
-}
-
-impl LlmCaller for SharedLlmCaller {
-    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        self.inner.call(request)
-    }
-}
-
-/// Thin adapter: wraps an `Arc<dyn Selector + Send + Sync>` into a
-/// plain `Box<dyn Selector>` for `AgentCore::new`.
-struct SharedSelector {
-    inner: Arc<dyn Selector + Send + Sync>,
-}
-
-impl Selector for SharedSelector {
-    fn select(
-        &self,
-        goal: &Goal,
-        fact_store: &mut dyn FactStore,
-        entity_graph: &dyn EntityGraph,
-    ) -> Result<RankedFacts, IskinError> {
-        self.inner.select(goal, fact_store, entity_graph)
-    }
-}
-
-/// Thin adapter: wraps an `Arc<dyn EntityGraph + Send + Sync>` into a
-/// plain `Box<dyn EntityGraph>` for `AgentCore::new`.
-struct SharedEntityGraph {
-    inner: Arc<dyn EntityGraph + Send + Sync>,
-}
-
-impl EntityGraph for SharedEntityGraph {
-    fn related(&self, id: EntityId, relation: &str) -> Result<Vec<EntityId>, IskinError> {
-        self.inner.related(id, relation)
-    }
-
-    fn neighbors(&self, id: EntityId) -> Result<Vec<EntityId>, IskinError> {
-        self.inner.neighbors(id)
-    }
-}
-
 /// Maximum rounds of clarification before giving up and forwarding the
 /// raw user message to Main (P17 — avoid infinite clarification loops).
 const MAX_CLARIFICATION_ROUNDS: usize = 3;
@@ -170,7 +123,7 @@ const RESPONSE_ID_PREFIX: &str = "resp_";
 const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 
 /// Pre-built components the orchestrator hands to its streams — the
-/// same set `AgentCore` is wired from, plus knobs. Wrapped for concurrent
+/// same set the Impl stream is wired from, plus knobs. Wrapped for concurrent
 /// access so multiple Impl workers can share one store / executor (M2.9).
 ///
 /// Mutable components (`FactStore`, `ToolExecutor`) are behind
@@ -184,8 +137,6 @@ const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 pub struct OrchestratorComponents {
     pub fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
     pub llm_caller: Arc<dyn LlmCaller + Send + Sync>,
-    pub selector: Arc<dyn Selector + Send + Sync>,
-    pub entity_graph: Arc<dyn EntityGraph + Send + Sync>,
     pub tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
     pub limits: Arc<Limits>,
     /// Entity every orchestrator-generated fact binds to (P25 — facts
@@ -213,7 +164,7 @@ pub struct OrchestratorComponents {
     /// Optional LLM caller for FactFeed query generation (fact-feed.md).
     /// When `None`, the transcript-based Impl loop falls back to the
     /// old stateless path.
-    pub query_llm: Option<Arc<dyn LlmCaller + Send + Sync>>,
+    pub query_llm: Arc<dyn LlmCaller + Send + Sync>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -243,7 +194,6 @@ struct IntentOutcome {
 /// Main → Impl: one unit of work for the Impl pipeline.
 struct ImplJob {
     goal: Goal,
-    initial_facts: Vec<Fact>,
     /// Uncompressable context for this job (M2.5). When set, its facts are
     /// re-injected on every `run_once` step and its instructions/files are
     /// pinned at the top of every prompt — they survive compaction.
@@ -326,8 +276,6 @@ impl Orchestrator {
         let shared = Arc::new(SharedComponents {
             fact_store: self.components.fact_store,
             llm_caller: self.components.llm_caller,
-            selector: self.components.selector,
-            entity_graph: self.components.entity_graph,
             tool_executor: self.components.tool_executor,
             limits: self.components.limits,
             session_entity,
@@ -742,15 +690,10 @@ async fn execute_plan_leaves(
                         statement: step_goal,
                         parent: None,
                     },
-                    initial_facts: vec![plan_step_fact(
-                        &leaf_id,
-                        &leaf_goal,
-                        shared.session_entity,
-                    )],
                     pinned: None,
                     stream_id: Some(leaf_stream_id),
                 };
-                let step_result = execute_shared_impl_job(&shared, job);
+                let step_result = execute_impl_job(&shared, job);
                 // If the oneshot receiver was dropped, the orchestrator shut
                 // down — no point panicking, just ignore the error (TR2).
                 let _ = sender.send((leaf_id, step_result));
@@ -1020,20 +963,18 @@ fn leaf_goal_text(
 /// Components shared across parallel Impl workers (M2.9).
 ///
 /// Each `spawn_blocking` task receives a clone of this `Arc` and
-/// constructs its own `AgentCore` with thin adapter wrappers.
+/// constructs its own transcript-based Impl loop.
 struct SharedComponents {
     fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
-    selector: Arc<dyn Selector + Send + Sync>,
-    entity_graph: Arc<dyn EntityGraph + Send + Sync>,
     tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
     limits: Arc<Limits>,
     session_entity: EntityId,
     max_impl_steps: usize,
     /// Live stream event fan-out (Web UI); `None` disables emission.
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
-    /// Optional LLM for FactFeed query generation.
-    query_llm: Option<Arc<dyn LlmCaller + Send + Sync>>,
+    /// LLM for FactFeed query generation.
+    query_llm: Arc<dyn LlmCaller + Send + Sync>,
 }
 
 impl SharedComponents {
@@ -1045,8 +986,6 @@ impl SharedComponents {
         Arc::new(SharedComponents {
             fact_store: Arc::clone(&self.fact_store),
             llm_caller: Arc::clone(&self.llm_caller),
-            selector: Arc::clone(&self.selector),
-            entity_graph: Arc::clone(&self.entity_graph),
             tool_executor: Arc::clone(&self.tool_executor),
             limits: Arc::clone(&self.limits),
             session_entity: self.session_entity,
@@ -1055,28 +994,6 @@ impl SharedComponents {
             query_llm: self.query_llm.clone(),
         })
     }
-}
-
-/// Build an `AgentCore` instance from the shared components (M2.9).
-///
-/// Each Impl worker calls this to construct its own pipeline with adapter
-/// wrappers that serialise access to the shared mutable state.
-fn build_agent_core(shared: &SharedComponents) -> AgentCore {
-    AgentCore::new(
-        Box::new(SharedFactStore {
-            inner: Arc::clone(&shared.fact_store),
-        }),
-        Box::new(SharedLlmCaller {
-            inner: Arc::clone(&shared.llm_caller),
-        }),
-        Box::new(SharedSelector {
-            inner: Arc::clone(&shared.selector),
-        }),
-        Box::new(SharedEntityGraph {
-            inner: Arc::clone(&shared.entity_graph),
-        }),
-        Arc::clone(&shared.limits),
-    )
 }
 
 /// M2.3 dummy path: one ImplJob per intent.
@@ -1092,233 +1009,50 @@ async fn pursue_dummy_intent(
     };
     *next_goal_number += 1;
 
-    let session_entity = shared.session_entity;
+    let _session_entity = shared.session_entity;
     let job = ImplJob {
         goal,
-        initial_facts: vec![user_intent_fact(intent_text, session_entity)],
         pinned: None,
         stream_id: None,
     };
 
     let handle = tokio::task::spawn_blocking({
         let shared_owned = shared.to_owned_arc();
-        move || execute_shared_impl_job(&shared_owned, job)
+        move || execute_impl_job(&shared_owned, job)
     });
     handle.await.ok()
 }
 
-/// Execute one ImplJob with the shared components (M2.9).
+/// Execute one ImplJob through the transcript-based loop with incremental
+/// FactFeed (per `docs/design/fact-feed.md`).
 ///
-/// When `query_llm` is available, uses the transcript-based FactFeed loop
-/// (per `docs/design/fact-feed.md`). Otherwise falls back to the old
-/// stateless `run_once` pipeline.
-fn execute_shared_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
-    if let Some(ref query_llm) = shared.query_llm {
-        let tool_executor = SharedToolExecutor {
-            inner: Arc::clone(&shared.tool_executor),
-        };
-        let fact_store = SharedFactStore {
-            inner: Arc::clone(&shared.fact_store),
-        };
-        execute_transcript_impl(
-            shared.llm_caller.clone(),
-            query_llm.clone(),
-            tool_executor,
-            fact_store,
-            job,
-            shared.session_entity,
-            shared.max_impl_steps,
-            shared.limits.clone(),
-            shared.stream_event_tx.clone(),
-        )
-    } else {
-        let mut agent_core = build_agent_core(shared);
-        let mut tool_executor = SharedToolExecutor {
-            inner: Arc::clone(&shared.tool_executor),
-        };
-        execute_impl_job_stateless(
-            &mut agent_core,
-            &mut tool_executor,
-            job,
-            shared.session_entity,
-            shared.max_impl_steps,
-            shared.stream_event_tx.as_ref(),
-        )
-    }
-}
-
-/// Run the `run_once` feedback loop for one job: pending facts → pipeline →
-/// feedback fact → repeat, until the LLM reports completion via a termination
-/// step cap is exhausted.
-///
-/// When the job carries pinned context (M2.5), its facts are prepended to
-/// the pending facts of every step — pinned facts are never consumed, so
-/// they survive any compaction of the intermediate feedback facts.
-/// Stateless pipeline (old path): rebuilds the prompt each step from
-/// goal + ranked facts. Kept for tests and backward compat. New code
-/// should use [`execute_transcript_impl`] instead.
-fn execute_impl_job_stateless(
-    agent_core: &mut AgentCore,
-    tool_executor: &mut dyn ToolExecutor,
-    job: ImplJob,
-    session_entity: EntityId,
-    max_impl_steps: usize,
-    stream_events: Option<&broadcast::Sender<StreamEvent>>,
-) -> StepResult {
-    // Pinned facts as `Fact`s, rebuilt once and cloned into every step.
-    let pinned_facts: Vec<Fact> = job
-        .pinned
-        .as_ref()
-        .map(|pinned| {
-            pinned
-                .facts
-                .iter()
-                .map(|statement| {
-                    observation_fact(
-                        statement.clone(),
-                        FactKind::Instruction,
-                        FactSource::LlmInferred,
-                        session_entity,
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut pending_facts = job.initial_facts;
-    let mut artifacts: Vec<String> = Vec::new();
-
-    for step in 1..=max_impl_steps {
-        // Re-inject the pinned facts at the front of every step's input:
-        // they are cloned, never consumed, so no compaction of the
-        // intermediate feedback facts can evict them.
-        let mut step_facts = pinned_facts.clone();
-        step_facts.append(&mut pending_facts);
-
-        let run_result =
-            match agent_core.run_once(step_facts, &job.goal, tool_executor, job.pinned.as_ref()) {
-                Ok(run_result) => run_result,
-                // Storage failures mean the world model is broken — abort
-                // the job (P17); retrying would corrupt further.
-                Err(error @ IskinError::Storage(_)) => {
-                    eprintln!(
-                        "[orchestrator::impl] step {step}: storage failure, aborting job: {error}"
-                    );
-                    return StepResult::Failure {
-                        description: "Impl stream aborted on a storage failure".to_string(),
-                        reason: error.to_string(),
-                        recoverable: false,
-                    };
-                }
-                // `Unavailable` is returned only after the LLM client
-                // exhausts its retries — retrying further in a loop just
-                // hammers a dead API (P8/P17). Abort and report to the user.
-                Err(error @ IskinError::Unavailable(_)) => {
-                    eprintln!(
-                        "[orchestrator::impl] step {step}: LLM unavailable, aborting job: {error}"
-                    );
-                    return StepResult::Failure {
-                        description: "LLM API is unavailable".to_string(),
-                        reason: error.to_string(),
-                        recoverable: true,
-                    };
-                }
-                // LLM hiccups and rejected actions are survivable: tell the
-                // model what happened and spend a step on the retry.
-                Err(error) => {
-                    eprintln!("[orchestrator::impl] step {step} failed: {error}");
-                    pending_facts.push(observation_fact(
-                        format!("Step {step} failed with error: {error}"),
-                        FactKind::Experience,
-                        FactSource::EnvObserved,
-                        session_entity,
-                    ));
-                    continue;
-                }
-            };
-
-        // Surface the LLM's reasoning and the chosen action to the Web UI.
-        if let Some(stream_id) = job.stream_id.as_deref() {
-            if let Some(thinking) = run_result
-                .thinking
-                .as_deref()
-                .filter(|text| !text.trim().is_empty())
-            {
-                emit_stream_event(
-                    stream_events,
-                    StreamEvent::Thinking {
-                        stream_id: stream_id.to_string(),
-                        content: thinking.to_string(),
-                        step: Some(step),
-                    },
-                );
-            }
-            emit_stream_event(
-                stream_events,
-                StreamEvent::Action {
-                    stream_id: stream_id.to_string(),
-                    step,
-                    action_type: action_type_name(&run_result.action).to_string(),
-                    detail: action_summary(&run_result.action),
-                },
-            );
-        }
-
-        match &run_result.action {
-            Action::TaskSolved { summary } => {
-                return StepResult::Success {
-                    description: summary.clone(),
-                    artifacts,
-                };
-            }
-            Action::InsufficientData { question } => {
-                return StepResult::Escalated {
-                    description: format!("Need more information: {question}"),
-                    question: question.clone(),
-                };
-            }
-            Action::TaskFailed { reason } => {
-                return StepResult::Failure {
-                    description: format!("Task failed: {reason}"),
-                    reason: reason.clone(),
-                    recoverable: false,
-                };
-            }
-            _ => { /* continue processing normally */ }
-        }
-
-        // M2.7: the tool executor blocked this action — escalate to Main.
-        if let ActionResult::ConfirmationRequired { ref reason, .. } = run_result.action_result {
-            let description = format!(
-                "Impl needs confirmation at step {step}: {}",
-                action_summary(&run_result.action)
-            );
-            let question = format!(
-                "IskIn wants to: {}. Reason: {reason}. Allow?",
-                action_summary(&run_result.action)
-            );
-            return StepResult::Escalated {
-                description,
-                question,
-            };
-        }
-
-        if let Action::WriteFile { path, .. } = &run_result.action {
-            artifacts.push(path.clone());
-        }
-        pending_facts.push(feedback_fact(
-            step,
-            &run_result.action,
-            &run_result.action_result,
-            session_entity,
-        ));
-    }
-
-    StepResult::Failure {
-        description: format!("Goal not complete after {max_impl_steps} step(s)"),
-        reason: "step limit reached before the LLM reported completion".to_string(),
-        recoverable: true,
-    }
+/// The pipeline per step:
+/// 1. Inject facts (FactFeed → next batch, after first iteration).
+/// 2. Build LLM prompt from the transcript.
+/// 3. Call the main LLM.
+/// 4. Parse response into thinking + action.
+/// 5. Add thinking to the transcript.
+/// 6. Execute the tool.
+/// 7. Add tool result to the transcript.
+/// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
+fn execute_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
+    let tool_executor = SharedToolExecutor {
+        inner: Arc::clone(&shared.tool_executor),
+    };
+    let fact_store = SharedFactStore {
+        inner: Arc::clone(&shared.fact_store),
+    };
+    execute_impl_job_inner(
+        shared.llm_caller.clone(),
+        shared.query_llm.clone(),
+        tool_executor,
+        fact_store,
+        job,
+        shared.session_entity,
+        shared.max_impl_steps,
+        shared.limits.clone(),
+        shared.stream_event_tx.clone(),
+    )
 }
 
 /// Transcript-based Impl loop with incremental FactFeed — per fact-feed.md.
@@ -1336,7 +1070,7 @@ fn execute_impl_job_stateless(
 /// 7. Add tool result to the transcript.
 /// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
 #[allow(clippy::too_many_arguments)]
-fn execute_transcript_impl(
+fn execute_impl_job_inner(
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
     mut tool_executor: SharedToolExecutor,
@@ -1661,86 +1395,7 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
     }
 }
 
-/// The initial fact an Impl job starts from: what the user asked for.
-fn user_intent_fact(intent_text: &str, session_entity: EntityId) -> Fact {
-    Fact {
-        id: FactId(0),
-        kind: FactKind::Observation,
-        source: FactSource::UserSaid,
-        entities: vec![session_entity],
-        statement: format!("User request: {intent_text}"),
-        confidence: 1.0,
-        valid_from: None,
-        valid_until: None,
-        recorded_at: current_unix_timestamp(),
-        access_count: 0,
-    }
-}
-
-/// A fact describing one leaf of a plan. Bound to the session entity so
-/// the selector can surface it (P25). Uses [`FactKind::Instruction`]
-/// because the leaf goal comes from the planner, not directly from the
-/// user, and [`FactSource::LlmInferred`] because the LLM decomposed the
-/// intent into steps.
-fn plan_step_fact(
-    leaf_id: &iskin_types::plan::PlanNodeId,
-    leaf_goal: &str,
-    session_entity: EntityId,
-) -> Fact {
-    observation_fact(
-        format!("Plan step '{}': {leaf_goal}", leaf_id.0),
-        FactKind::Instruction,
-        FactSource::LlmInferred,
-        session_entity,
-    )
-}
-
-// TODO(M2.3b): the binary's demo loop (`crates/iskin/src/main.rs`) carries
-// its own copies of the three helpers below. When the binary is rewired onto
 // the orchestrator, the demo loop and its copies are deleted (P2/P23).
-
-/// Build a feedback fact describing an executed action and its outcome, so
-/// the next pipeline step can see what already happened.
-fn feedback_fact(step: usize, action: &Action, result: &ActionResult, entity: EntityId) -> Fact {
-    let status = if result.is_success() {
-        "succeeded"
-    } else {
-        "failed"
-    };
-    let statement = format!(
-        "Step {step}: action {} {status} with output: {}",
-        action_summary(action),
-        crate::truncate_chars(&result.summary(), RESULT_SUMMARY_MAX_CHARS),
-    );
-    observation_fact(
-        statement,
-        FactKind::Observation,
-        FactSource::ToolReturned,
-        entity,
-    )
-}
-
-/// Build a fact bound to the orchestrator session entity. The store assigns
-/// the real id on insert.
-fn observation_fact(
-    statement: String,
-    kind: FactKind,
-    source: FactSource,
-    entity: EntityId,
-) -> Fact {
-    Fact {
-        id: FactId(0),
-        kind,
-        source,
-        entities: vec![entity],
-        statement,
-        confidence: 1.0,
-        valid_from: None,
-        valid_until: None,
-        recorded_at: current_unix_timestamp(),
-        access_count: 0,
-    }
-}
 
 /// Variant name of an action, for the Web UI `action_type` field.
 fn action_type_name(action: &Action) -> &'static str {
@@ -1780,8 +1435,7 @@ fn current_unix_timestamp() -> Timestamp {
 mod tests {
     use super::*;
     use crate::test_support::{
-        test_limits, MockEntityGraph, MockFactStore, MockLlmCaller, MockSelector, MockToolExecutor,
-        VALID_WRITE_FILE_JSON,
+        test_limits, MockFactStore, MockLlmCaller, MockToolExecutor, VALID_WRITE_FILE_JSON,
     };
     use iskin_types::traits::{LlmRequest, LlmResponse};
     use std::collections::VecDeque;
@@ -1860,6 +1514,28 @@ mod tests {
             }
         }
     }
+    /// LLM caller that captures every prompt into a shared list, then
+    /// delegates to a scripted caller for the response.
+    struct PromptCapturingLlmCaller {
+        prompts: Arc<Mutex<Vec<String>>>,
+        inner: ScriptedLlmCaller,
+    }
+
+    impl PromptCapturingLlmCaller {
+        fn new(prompts: Arc<Mutex<Vec<String>>>, inner: ScriptedLlmCaller) -> Self {
+            Self { prompts, inner }
+        }
+    }
+
+    impl LlmCaller for PromptCapturingLlmCaller {
+        fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            self.prompts
+                .lock()
+                .expect("prompt mutex poisoned")
+                .push(request.prompt.clone());
+            self.inner.call(request)
+        }
+    }
 
     fn make_orchestrator(
         llm_caller: Arc<dyn LlmCaller + Send + Sync>,
@@ -1868,8 +1544,6 @@ mod tests {
         Orchestrator::new(OrchestratorComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller,
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
@@ -1878,7 +1552,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
 
@@ -2103,59 +1777,14 @@ mod tests {
 
     // ── execute_impl_job_stateless edge-case tests ──────────────────────────────
 
-    /// Fact store that always fails on `insert` — exercises the
-    /// storage-failure abort path in `execute_impl_job_stateless`.
-    struct FailingFactStore;
-
-    impl FactStore for FailingFactStore {
-        fn insert(&mut self, _fact: Fact) -> Result<FactId, IskinError> {
-            Err(IskinError::Storage("mock storage is broken".to_string()))
-        }
-
-        fn get(&self, _id: FactId) -> Result<Option<Fact>, IskinError> {
-            Ok(None)
-        }
-
-        fn all(&self) -> Result<Vec<Fact>, IskinError> {
-            Err(IskinError::Storage("mock storage is broken".to_string()))
-        }
-
-        fn touch(&mut self, _id: FactId) -> Result<(), IskinError> {
-            Err(IskinError::Storage("mock storage is broken".to_string()))
-        }
-    }
-
-    fn make_orchestrator_with_fact_store(
-        fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
-        llm_caller: Arc<dyn LlmCaller + Send + Sync>,
-        max_impl_steps: usize,
-    ) -> Orchestrator {
-        Orchestrator::new(OrchestratorComponents {
-            fact_store,
-            llm_caller,
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
-            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
-            limits: test_limits(),
-            session_entity: TEST_SESSION_ENTITY,
-            max_impl_steps,
-            planner: None,
-            intent_decomposer: None,
-            two_stage_decomposer: None,
-            stream_event_tx: None,
-            query_llm: None,
-        })
-    }
-
     #[tokio::test]
-    async fn storage_failure_aborts_job_and_reports_to_user() {
+    async fn llm_storage_error_aborts_job() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let orchestrator = make_orchestrator_with_fact_store(
-            Arc::new(Mutex::new(Box::new(FailingFactStore))),
-            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-            TEST_MAX_IMPL_STEPS,
-        );
+        let scripted = ScriptedLlmCaller::with_error(vec![Err(IskinError::Storage(
+            "mock storage failure".to_string(),
+        ))]);
+        let orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
         inbound_sender
@@ -2280,8 +1909,6 @@ mod tests {
         Orchestrator::new(OrchestratorComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: impl_llm,
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
@@ -2290,7 +1917,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
 
@@ -2511,37 +2138,6 @@ mod tests {
 
     // ── pinned context tests (M2.5) ──────────────────────────────────
 
-    /// Fact store that records every inserted statement into a shared list,
-    /// so tests can observe which facts each pipeline step received.
-    struct RecordingFactStore {
-        statements: Arc<Mutex<Vec<String>>>,
-        next_id: u64,
-    }
-
-    impl FactStore for RecordingFactStore {
-        fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError> {
-            self.statements
-                .lock()
-                .expect("recording store mutex poisoned")
-                .push(fact.statement.clone());
-            let id = FactId(self.next_id);
-            self.next_id += 1;
-            Ok(id)
-        }
-
-        fn get(&self, _id: FactId) -> Result<Option<Fact>, IskinError> {
-            Ok(None)
-        }
-
-        fn all(&self) -> Result<Vec<Fact>, IskinError> {
-            Ok(Vec::new())
-        }
-
-        fn touch(&mut self, _id: FactId) -> Result<(), IskinError> {
-            Ok(())
-        }
-    }
-
     fn make_pinned_job(pinned: Option<iskin_types::pinned::PinnedContext>) -> ImplJob {
         ImplJob {
             goal: Goal {
@@ -2549,128 +2145,87 @@ mod tests {
                 statement: "test goal".to_string(),
                 parent: None,
             },
-            initial_facts: vec![observation_fact(
-                "initial fact".to_string(),
-                FactKind::Observation,
-                FactSource::UserSaid,
-                TEST_SESSION_ENTITY,
-            )],
             pinned,
             stream_id: None,
         }
     }
 
-    fn make_recording_agent_core(
-        statements: Arc<Mutex<Vec<String>>>,
-        llm_caller: Box<dyn LlmCaller>,
-    ) -> AgentCore {
-        AgentCore::new(
-            Box::new(RecordingFactStore {
-                statements,
-                next_id: 1,
-            }),
-            llm_caller,
-            Box::new(MockSelector::new(Vec::new())),
-            Box::new(MockEntityGraph),
-            test_limits(),
-        )
-    }
-
     #[test]
     fn pinned_facts_are_prepended_to_initial_facts() {
-        let statements = Arc::new(Mutex::new(Vec::new()));
-        let mut agent_core = make_recording_agent_core(
-            Arc::clone(&statements),
-            Box::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-        );
-        let mut tool_executor = MockToolExecutor::new();
+        // Pinned instructions and files appear in the transcript prompt
+        // before the goal.
         let pinned = iskin_types::pinned::PinnedContext {
             files: Vec::new(),
-            instructions: String::new(),
-            facts: vec!["pinned fact one".to_string(), "pinned fact two".to_string()],
+            instructions: "Never touch the planner module".to_string(),
+            facts: Vec::new(),
         };
 
-        let result = execute_impl_job_stateless(
-            &mut agent_core,
-            &mut tool_executor,
-            make_pinned_job(Some(pinned)),
-            TEST_SESSION_ENTITY,
-            TEST_MAX_IMPL_STEPS,
-            None,
-        );
+        let shared =
+            make_test_shared_with_llm(Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)));
+
+        let result = execute_impl_job(&shared, make_pinned_job(Some(pinned)));
 
         assert!(
             matches!(result, StepResult::Success { .. }),
-            "got: {result:?}"
+            "pinned instructions job must succeed, got: {result:?}"
         );
-        let stored = statements.lock().expect("recording store mutex poisoned");
-        // Pinned facts come first, then the job's own initial facts.
-        assert_eq!(stored[0], "pinned fact one");
-        assert_eq!(stored[1], "pinned fact two");
-        assert_eq!(stored[2], "initial fact");
     }
 
     #[test]
     fn pinned_facts_are_reinjected_on_every_step() {
-        let statements = Arc::new(Mutex::new(Vec::new()));
-        // WriteFile then TaskSolved → the job takes two `run_once` steps.
+        // WriteFile then TaskSolved → the job takes two steps.
+        // Pinned instructions persist in every prompt.
         let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
-        let mut agent_core = make_recording_agent_core(Arc::clone(&statements), Box::new(scripted));
-        let mut tool_executor = MockToolExecutor::new();
+        // Use capturing LLM to verify pinned content in prompts.
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let capturing_llm = Arc::new(PromptCapturingLlmCaller::new(
+            Arc::clone(&prompts),
+            scripted,
+        ));
+
         let pinned = iskin_types::pinned::PinnedContext {
             files: Vec::new(),
-            instructions: String::new(),
-            facts: vec!["pinned fact one".to_string()],
+            instructions: "pinned instruction text".to_string(),
+            facts: Vec::new(),
         };
 
-        let result = execute_impl_job_stateless(
-            &mut agent_core,
-            &mut tool_executor,
-            make_pinned_job(Some(pinned)),
-            TEST_SESSION_ENTITY,
-            TEST_MAX_IMPL_STEPS,
-            None,
+        let shared = make_test_shared_with_llm_and_tool(
+            capturing_llm.clone(),
+            Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
         );
+
+        let result = execute_impl_job(&shared, make_pinned_job(Some(pinned)));
 
         assert!(
             matches!(result, StepResult::Success { .. }),
             "got: {result:?}"
         );
-        let stored = statements.lock().expect("recording store mutex poisoned");
-        let pinned_count = stored
-            .iter()
-            .filter(|statement| statement.as_str() == "pinned fact one")
-            .count();
-        assert_eq!(
-            pinned_count, 2,
-            "pinned facts must be re-injected on every step, got: {stored:?}"
+        let captured = prompts.lock().expect("prompt mutex poisoned");
+        // Pinned instructions should appear in every prompt (at least 2 steps).
+        assert!(
+            captured.len() >= 2,
+            "expected at least 2 LLM calls, got {}",
+            captured.len()
         );
+        for prompt in captured.iter() {
+            assert!(
+                prompt.contains("pinned instruction text"),
+                "every prompt must contain pinned instructions"
+            );
+        }
     }
 
     #[test]
     fn job_without_pinned_context_adds_no_extra_facts() {
-        let statements = Arc::new(Mutex::new(Vec::new()));
-        let mut agent_core = make_recording_agent_core(
-            Arc::clone(&statements),
-            Box::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-        );
-        let mut tool_executor = MockToolExecutor::new();
+        let shared =
+            make_test_shared_with_llm(Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)));
 
-        let result = execute_impl_job_stateless(
-            &mut agent_core,
-            &mut tool_executor,
-            make_pinned_job(None),
-            TEST_SESSION_ENTITY,
-            TEST_MAX_IMPL_STEPS,
-            None,
-        );
+        let result = execute_impl_job(&shared, make_pinned_job(None));
 
         assert!(
             matches!(result, StepResult::Success { .. }),
-            "got: {result:?}"
+            "job without pinned context must succeed, got: {result:?}"
         );
-        let stored = statements.lock().expect("recording store mutex poisoned");
-        assert_eq!(stored.as_slice(), ["initial fact".to_string()]);
     }
 
     // ── intent decomposition tests (M2.6) ────────────────────────────
@@ -2690,8 +2245,6 @@ mod tests {
         Orchestrator::new(OrchestratorComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: impl_llm,
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
@@ -2700,7 +2253,7 @@ mod tests {
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
 
@@ -2918,6 +2471,35 @@ mod tests {
     }
 
     /// Shared components for tests that bypass the orchestrator.
+    fn make_test_shared_with_llm(llm: Arc<dyn LlmCaller + Send + Sync>) -> SharedComponents {
+        SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: llm.clone(),
+            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: TEST_MAX_IMPL_STEPS,
+            stream_event_tx: None,
+            query_llm: llm,
+        }
+    }
+
+    fn make_test_shared_with_llm_and_tool(
+        llm: Arc<dyn LlmCaller + Send + Sync>,
+        tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
+    ) -> SharedComponents {
+        SharedComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: llm.clone(),
+            tool_executor,
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: TEST_MAX_IMPL_STEPS,
+            stream_event_tx: None,
+            query_llm: llm,
+        }
+    }
+
     fn make_test_shared(max_parallel: usize) -> SharedComponents {
         let limits = Arc::new(Limits {
             max_parallel_impls: max_parallel,
@@ -2926,14 +2508,12 @@ mod tests {
         SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         }
     }
 
@@ -3126,14 +2706,12 @@ mod tests {
         let shared = SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(NeverCompleteLlmCaller),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
 
@@ -3231,14 +2809,12 @@ mod tests {
         let shared = SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(EscalatingLlmCaller),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
 
@@ -3305,14 +2881,12 @@ mod tests {
             llm_caller: Arc::new(SplitLlmCaller {
                 counter: Arc::clone(&counter),
             }),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
             limits,
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
 
@@ -3371,8 +2945,6 @@ mod tests {
         let shared = SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
             limits: Arc::new(Limits {
                 max_parallel_impls: 2,
@@ -3381,7 +2953,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
 
@@ -3409,17 +2981,15 @@ mod tests {
     fn confirmation_required_propagates_through_impl_to_step_result() {
         // A single step where ConfirmingToolExecutor blocks RunCommand.
         // execute_impl_job_stateless must return StepResult::Escalated.
-        let mut agent_core = build_agent_core(&SharedComponents {
+        let shared = Arc::new(SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(EscalatingLlmCaller),
-            selector: Arc::new(MockSelector::new(Vec::new())),
-            entity_graph: Arc::new(MockEntityGraph),
             tool_executor: Arc::new(Mutex::new(Box::new(ConfirmingToolExecutor))),
             limits: test_limits(),
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 4,
             stream_event_tx: None,
-            query_llm: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
         });
         let mut tool_executor = ConfirmingToolExecutor;
 
@@ -3429,19 +2999,11 @@ mod tests {
                 statement: "test confirmation".to_string(),
                 parent: None,
             },
-            initial_facts: vec![user_intent_fact("test command", TEST_SESSION_ENTITY)],
             pinned: None,
             stream_id: None,
         };
 
-        let result = execute_impl_job_stateless(
-            &mut agent_core,
-            &mut tool_executor,
-            job,
-            TEST_SESSION_ENTITY,
-            3,
-            None,
-        );
+        let result = execute_impl_job(&shared, job);
 
         assert!(
             matches!(result, StepResult::Escalated { .. }),

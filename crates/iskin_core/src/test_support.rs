@@ -1,17 +1,16 @@
 //! Shared mock implementations for `iskin_core` unit tests (TR1 type 1).
 //!
-//! Used by both the `AgentCore` pipeline tests in `lib.rs` and the
-//! stream-orchestrator tests in `orchestrator.rs`. All mocks are `Send`
-//! so the orchestrator can move them into its Impl worker thread.
+//! All mocks are `Send` so the orchestrator can move them into its
+//! Impl worker thread.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use iskin_types::config::Limits;
 use iskin_types::traits::{
-    EntityGraph, FactStore, LlmCaller, LlmRequest, LlmResponse, Selector, ToolExecutor,
+    EntityGraph, FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor,
 };
-use iskin_types::{Action, ActionResult, Fact, FactId, Goal, IskinError};
+use iskin_types::{Action, ActionResult, Fact, FactId, IskinError};
 
 pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"ReadFile": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
 
@@ -51,51 +50,6 @@ impl FactStore for MockFactStore {
 
     fn touch(&mut self, _id: FactId) -> Result<(), IskinError> {
         Ok(())
-    }
-}
-
-/// Selector that returns a fixed set of facts, ignoring goal and entity
-/// graph. All four ranked lists contain the same facts; best entries
-/// get dummy 1.0 scores.
-pub(crate) struct MockSelector {
-    facts: Vec<Fact>,
-}
-
-impl MockSelector {
-    pub(crate) fn new(facts: Vec<Fact>) -> Self {
-        Self { facts }
-    }
-}
-
-impl Selector for MockSelector {
-    fn select(
-        &self,
-        _goal: &Goal,
-        _fact_store: &mut dyn FactStore,
-        _entity_graph: &dyn EntityGraph,
-    ) -> Result<iskin_types::RankedFacts, IskinError> {
-        use iskin_types::{FactScores, RankedFacts, ScoredFact};
-
-        let scored: Vec<ScoredFact> = self
-            .facts
-            .iter()
-            .map(|fact| ScoredFact {
-                fact: fact.clone(),
-                scores: FactScores {
-                    fresh: 1.0,
-                    trusted: 1.0,
-                    hot: 1.0,
-                    combined: 1.0,
-                },
-            })
-            .collect();
-
-        Ok(RankedFacts {
-            fresh: self.facts.clone(),
-            trusted: self.facts.clone(),
-            hot: self.facts.clone(),
-            best: scored,
-        })
     }
 }
 
@@ -139,10 +93,6 @@ impl MockToolExecutor {
     pub(crate) fn new() -> Self {
         Self { calls: Vec::new() }
     }
-
-    pub(crate) fn invoked_actions(&self) -> &[Action] {
-        &self.calls
-    }
 }
 
 impl ToolExecutor for MockToolExecutor {
@@ -169,29 +119,6 @@ impl EntityGraph for MockEntityGraph {
         _id: iskin_types::EntityId,
     ) -> Result<Vec<iskin_types::EntityId>, IskinError> {
         Ok(Vec::new())
-    }
-}
-
-pub(crate) fn make_goal() -> Goal {
-    Goal {
-        id: iskin_types::GoalId(1),
-        statement: "Find and fix the build error".to_string(),
-        parent: None,
-    }
-}
-
-pub(crate) fn make_fact(id: u64, statement: &str) -> Fact {
-    Fact {
-        id: FactId(id),
-        kind: iskin_types::FactKind::Observation,
-        source: iskin_types::FactSource::UserSaid,
-        entities: Vec::new(),
-        statement: statement.to_string(),
-        confidence: 1.0,
-        valid_from: None,
-        valid_until: None,
-        recorded_at: 1_000_000_000,
-        access_count: 0,
     }
 }
 

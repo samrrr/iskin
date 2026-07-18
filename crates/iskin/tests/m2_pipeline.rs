@@ -29,10 +29,9 @@ use iskin_core::orchestrator::{Orchestrator, OrchestratorComponents};
 use iskin_core::planner::Planner;
 use iskin_types::config::Limits;
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage};
-use iskin_types::traits::{
-    EntityGraph, FactStore, LlmCaller, LlmRequest, LlmResponse, Selector, ToolExecutor,
-};
-use iskin_types::{Action, ActionResult, EntityId, Fact, FactId, Goal, IskinError, RankedFacts};
+use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
+use iskin_types::IskinError;
+use iskin_types::{Action, ActionResult, EntityId, Fact, FactId};
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -175,34 +174,6 @@ impl FactStore for MockFactStore {
 
 // ── Mock selector ─────────────────────────────────────────────────────────
 
-/// Selector that returns no facts — all four ranked lists empty.
-struct EmptySelector;
-
-impl Selector for EmptySelector {
-    fn select(
-        &self,
-        _goal: &Goal,
-        _fact_store: &mut dyn FactStore,
-        _entity_graph: &dyn EntityGraph,
-    ) -> Result<RankedFacts, IskinError> {
-        Ok(RankedFacts::default())
-    }
-}
-
-// ── Mock entity graph ─────────────────────────────────────────────────────
-
-struct EmptyEntityGraph;
-
-impl EntityGraph for EmptyEntityGraph {
-    fn related(&self, _id: EntityId, _relation: &str) -> Result<Vec<EntityId>, IskinError> {
-        Ok(Vec::new())
-    }
-
-    fn neighbors(&self, _id: EntityId) -> Result<Vec<EntityId>, IskinError> {
-        Ok(Vec::new())
-    }
-}
-
 // ── Mock tool executor ────────────────────────────────────────────────────
 
 /// Tool executor that always returns success — all actions succeed silently.
@@ -271,8 +242,6 @@ fn make_components(
     OrchestratorComponents {
         fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
         llm_caller: impl_llm,
-        selector: Arc::new(EmptySelector),
-        entity_graph: Arc::new(EmptyEntityGraph),
         tool_executor: Arc::new(Mutex::new(tool_executor)),
         limits: test_limits(),
         session_entity: TEST_SESSION_ENTITY,
@@ -281,7 +250,7 @@ fn make_components(
         intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
         two_stage_decomposer: None,
         stream_event_tx: None,
-        query_llm: None,
+        query_llm: Arc::new(FixedLlmCaller::new("")),
     }
 }
 
