@@ -121,6 +121,7 @@ async fn main() {
         let state = api::spawn_orchestrated_stream(components);
         let router = api::build_router(state);
 
+        println!("iskin Web UI listening on http://{bind_address}");
         println!("iskin WebSocket API listening on ws://{bind_address}/ws");
 
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
