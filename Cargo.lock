@@ -848,6 +848,7 @@ dependencies = [
  "iskin_selector",
  "iskin_tools",
  "iskin_types",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

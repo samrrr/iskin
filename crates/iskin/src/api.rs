@@ -27,12 +27,13 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::response::Response;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, get_service};
 use axum::Router;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tower_http::services::ServeDir;
 use uuid::Uuid;
@@ -487,6 +488,10 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/ws", get(websocket_upgrade))
+        .route(
+            "/api/stream/{stream_id}/transcript",
+            get(transcript_handler),
+        )
         .fallback_service(get_service(serve_dir))
         .with_state(state)
 }
@@ -494,6 +499,48 @@ pub fn build_router(state: AppState) -> Router {
 /// `GET /ws` — upgrade the HTTP connection to a WebSocket.
 async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+/// `GET /api/stream/{stream_id}/transcript` — return the full transcript
+/// JSON for a stream (Conversation, Main, or Impl). The transcript is read
+/// from `data/transcripts/<stream_id>/transcript.json` on disk.
+///
+/// If the file does not exist (stream hasn't started yet or no entries
+/// written), an empty transcript is returned: `{"entries":[],"pinned":[],"goal":""}`.
+async fn transcript_handler(Path(stream_id): Path<String>) -> impl IntoResponse {
+    let data_dir = match iskin_config::try_paths() {
+        Some(paths) => paths.data_dir,
+        None => {
+            return Json(serde_json::json!({
+                "entries": [],
+                "pinned": [],
+                "goal": ""
+            }));
+        }
+    };
+
+    let transcript_path = data_dir
+        .join("transcripts")
+        .join(&stream_id)
+        .join("transcript.json");
+
+    match tokio::fs::read_to_string(&transcript_path).await {
+        Ok(content) => {
+            let parsed: JsonValue = serde_json::from_str(&content).unwrap_or_else(|_| {
+                serde_json::json!({
+                    "entries": [],
+                    "pinned": [],
+                    "goal": ""
+                })
+            });
+            Json(parsed)
+        }
+        Err(_) => Json(serde_json::json!({
+            "entries": [],
+            "pinned": [],
+            "goal": ""
+        })),
+    }
 }
 
 /// Per-connection loop: multiplex client frames and broadcast fan-out over
@@ -1158,5 +1205,92 @@ mod tests {
         let response_message = recv_message(&mut client).await;
         assert_eq!(response_message.role, MessageRole::Iskin);
         assert_eq!(response_message.text, "Received: hello core");
+    }
+
+    // ── Transcript endpoint tests ────────────────────────────────────
+
+    /// Helper: issue an HTTP GET against the axum server (only for
+    /// endpoints served over HTTP, not WS). Strips the `/ws` suffix from
+    /// the WS URL so routes resolve correctly.
+    async fn http_get(url: &str, path: &str) -> reqwest::Response {
+        let http_url = url.replace("ws://", "http://");
+        let base = http_url.strip_suffix("/ws").unwrap_or(&http_url);
+        reqwest::get(format!("{base}{path}"))
+            .await
+            .expect("HTTP request failed")
+    }
+
+    #[tokio::test]
+    async fn transcript_endpoint_returns_empty_for_nonexistent_stream() {
+        let url = start_test_server(spawn_conversation_stream()).await;
+        let resp = http_get(&url, "/api/stream/nonexistent/transcript").await;
+        assert_eq!(resp.status(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["entries"].as_array().unwrap().len(), 0);
+        assert_eq!(body["pinned"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn transcript_endpoint_returns_transcript_for_existing_stream() {
+        // Setup paths so the handler can find transcript files on disk.
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let config_dir = tmp.path().to_path_buf();
+        let data_dir = config_dir.join("data");
+        let transcripts_dir = data_dir.join("transcripts").join("test_stream");
+        std::fs::create_dir_all(&transcripts_dir).unwrap();
+
+        // Write a transcript file.
+        let transcript_json = serde_json::json!({
+            "entries": [
+                {
+                    "role": "Model",
+                    "content": "I will read Cargo.toml",
+                    "timestamp": 1000000,
+                    "injected_fact_ids": []
+                },
+                {
+                    "role": "Tool",
+                    "content": "[dependencies]\niskin_core = \"0.1.0\"",
+                    "timestamp": 1000001,
+                    "injected_fact_ids": []
+                }
+            ],
+            "pinned": [
+                {
+                    "role": "System",
+                    "content": "Always use cargo fmt before committing",
+                    "timestamp": 999999,
+                    "injected_fact_ids": []
+                }
+            ],
+            "goal": "Fix the build"
+        });
+        std::fs::write(
+            transcripts_dir.join("transcript.json"),
+            serde_json::to_string_pretty(&transcript_json).unwrap(),
+        )
+        .unwrap();
+
+        // Initialize iskin_config with the temp paths.
+        iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            project_dir: config_dir.join("project"),
+            prompts_dir: config_dir.join("prompts"),
+        });
+
+        let url = start_test_server(spawn_conversation_stream()).await;
+        let resp = http_get(&url, "/api/stream/test_stream/transcript").await;
+        assert_eq!(resp.status(), 200);
+
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["goal"], "Fix the build");
+        assert_eq!(body["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(body["pinned"].as_array().unwrap().len(), 1);
+        assert_eq!(body["entries"][0]["role"], "Model");
+        assert_eq!(body["entries"][1]["role"], "Tool");
+        assert_eq!(body["pinned"][0]["role"], "System");
+
+        iskin_config::force_reset_paths();
     }
 }

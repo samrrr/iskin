@@ -18,6 +18,26 @@ interface WsChatMessage {
   ts: number;
 }
 
+// --- Transcript types (mirror crates/iskin_types/src/transcript.rs) ---
+
+/** Role of a transcript entry, as serialized by the Rust enum. */
+type TranscriptRole = "System" | "User" | "Model" | "ModelThinking" | "Tool";
+
+/** A single entry in a stream's reasoning transcript. */
+interface TranscriptEntryJson {
+  role: TranscriptRole;
+  content: string;
+  timestamp: number;
+  injected_fact_ids: number[];
+}
+
+/** Full transcript returned by GET /api/stream/:id/transcript. */
+interface TranscriptJson {
+  entries: TranscriptEntryJson[];
+  pinned: TranscriptEntryJson[];
+  goal: string;
+}
+
 /** Client -> Server: submit a user message. */
 interface WsSendFrame {
   type: "send";
@@ -149,6 +169,8 @@ function requireElement<T extends HTMLElement>(id: string): T {
 
 const streamListContainer = requireElement<HTMLElement>("stream-list");
 const contentArea = requireElement<HTMLDivElement>("content-area");
+const tabLive = requireElement<HTMLButtonElement>("tab-live");
+const tabTranscript = requireElement<HTMLButtonElement>("tab-transcript");
 const messageInput = requireElement<HTMLInputElement>("message-input");
 const sendButton = requireElement<HTMLButtonElement>("send-button");
 const apiBaseInput = requireElement<HTMLInputElement>("api-base");
@@ -206,10 +228,30 @@ interface StreamView {
   icon: HTMLSpanElement;
   labelEl: HTMLSpanElement;
   content: HTMLDivElement;
+  transcriptContent: HTMLDivElement;
 }
 
 const streams = new Map<string, StreamView>();
 let selectedStreamId: string = CONVERSATION_STREAM_ID;
+
+// --- View mode: "live" shows WS streamed content, "transcript" shows the full log ---
+type ViewMode = "live" | "transcript";
+let viewMode: ViewMode = "live";
+let transcriptPollTimer: number | undefined;
+
+function setViewMode(mode: ViewMode): void {
+  viewMode = mode;
+  tabLive.classList.toggle("active", mode === "live");
+  tabTranscript.classList.toggle("active", mode === "transcript");
+  // Show/hide live content vs transcript content for selected stream.
+  const view = streams.get(selectedStreamId);
+  if (view !== undefined) {
+    refreshStreamDisplay(view);
+  }
+}
+
+tabLive.addEventListener("click", () => setViewMode("live"));
+tabTranscript.addEventListener("click", () => setViewMode("transcript"));
 
 const LIFECYCLE_ICONS: Record<StreamLifecycle, string> = {
   pending: "○",
@@ -255,6 +297,10 @@ function ensureStream(id: string, label: string, streamType: string): StreamView
   content.className = "stream-content";
   content.dataset.streamId = id;
 
+  const transcriptContent = document.createElement("div");
+  transcriptContent.className = "stream-transcript";
+  transcriptContent.dataset.streamId = id;
+
   const view: StreamView = {
     id,
     label,
@@ -264,11 +310,13 @@ function ensureStream(id: string, label: string, streamType: string): StreamView
     icon,
     labelEl,
     content,
+    transcriptContent,
   };
   row.addEventListener("click", () => selectStream(id));
   streams.set(id, view);
   streamListContainer.appendChild(row);
   contentArea.appendChild(content);
+  contentArea.appendChild(transcriptContent);
 
   if (id === selectedStreamId) {
     row.classList.add("selected");
@@ -286,16 +334,178 @@ function selectStream(id: string): void {
   for (const view of streams.values()) {
     const isSelected = view.id === id;
     view.row.classList.toggle("selected", isSelected);
-    view.content.classList.toggle("selected", isSelected);
+    view.content.classList.toggle("selected", isSelected && viewMode === "live");
+    view.transcriptContent.classList.toggle("selected", isSelected && viewMode === "transcript");
   }
-  target.content.scrollTop = target.content.scrollHeight;
+  // If in transcript mode, fetch transcript for newly selected stream.
+  if (viewMode === "transcript") {
+    refreshStreamDisplay(target);
+    startTranscriptPolling(target);
+  } else {
+    stopTranscriptPolling();
+    target.content.scrollTop = target.content.scrollHeight;
+  }
+}
+
+function refreshStreamDisplay(view: StreamView): void {
+  view.content.classList.toggle("selected", viewMode === "live" && view.id === selectedStreamId);
+  view.transcriptContent.classList.toggle(
+    "selected",
+    viewMode === "transcript" && view.id === selectedStreamId,
+  );
+  if (viewMode === "transcript" && view.id === selectedStreamId) {
+    fetchTranscript(view.id);
+  }
+}
+
+// --- Transcript fetch & render ---
+
+function transcriptApiBase(): string {
+  return apiBaseInput.value.replace(/\/+$/, "");
+}
+
+async function fetchTranscript(streamId: string): Promise<void> {
+  const url = `${transcriptApiBase()}/api/stream/${encodeURIComponent(streamId)}/transcript`;
+  let data: TranscriptJson;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      console.warn(`Transcript fetch ${streamId}: HTTP ${resp.status}`);
+      return;
+    }
+    data = await resp.json() as TranscriptJson;
+  } catch (err) {
+    console.warn(`Transcript fetch ${streamId}:`, describeError(err));
+    return;
+  }
+  renderTranscript(streamId, data);
+}
+
+function renderTranscript(streamId: string, transcript: TranscriptJson): void {
+  const view = streams.get(streamId);
+  if (view === undefined) {
+    return;
+  }
+  const container = view.transcriptContent;
+  container.innerHTML = "";
+
+  // Pinned entries section.
+  if (transcript.pinned.length > 0) {
+    const pinnedHeader = document.createElement("div");
+    pinnedHeader.className = "transcript-section-header";
+    pinnedHeader.textContent = "Pinned context";
+    container.appendChild(pinnedHeader);
+
+    for (const entry of transcript.pinned) {
+      container.appendChild(renderTranscriptEntry(entry));
+    }
+  }
+
+  // Goal
+  if (transcript.goal) {
+    const goalDiv = document.createElement("div");
+    goalDiv.className = "transcript-goal";
+    goalDiv.textContent = `GOAL: ${transcript.goal}`;
+    container.appendChild(goalDiv);
+  }
+
+  // Entries
+  if (transcript.entries.length > 0) {
+    const entriesHeader = document.createElement("div");
+    entriesHeader.className = "transcript-section-header";
+    entriesHeader.textContent = `Entries (${transcript.entries.length})`;
+    container.appendChild(entriesHeader);
+
+    for (const entry of transcript.entries) {
+      container.appendChild(renderTranscriptEntry(entry));
+    }
+  } else if (transcript.pinned.length === 0 && !transcript.goal) {
+    const empty = document.createElement("div");
+    empty.className = "transcript-empty";
+    empty.textContent = "No transcript entries yet.";
+    container.appendChild(empty);
+  }
+
+  if (view.id === selectedStreamId && viewMode === "transcript") {
+    container.scrollTop = container.scrollHeight;
+  }
+}
+
+function renderTranscriptEntry(entry: TranscriptEntryJson): HTMLDivElement {
+  const div = document.createElement("div");
+  div.className = `transcript-entry role-${entry.role.toLowerCase()}`;
+
+  const badge = document.createElement("span");
+  badge.className = "transcript-role-badge";
+  badge.textContent = entry.role;
+  div.appendChild(badge);
+
+  if (entry.timestamp) {
+    const time = document.createElement("span");
+    time.className = "transcript-ts";
+    const date = new Date(entry.timestamp >= 1e12 ? entry.timestamp : entry.timestamp * 1000);
+    if (!Number.isNaN(date.getTime())) {
+      time.textContent = date.toLocaleTimeString();
+    }
+    div.appendChild(time);
+  }
+
+  const content = document.createElement("pre");
+  content.className = "transcript-content";
+  content.textContent = entry.content;
+  div.appendChild(content);
+
+  return div;
+}
+
+// --- Transcript auto-refresh polling ---
+
+function startTranscriptPolling(view: StreamView): void {
+  stopTranscriptPolling();
+  // Only poll for running/waiting streams.
+  if (view.lifecycle !== "running" && view.lifecycle !== "waiting" && view.lifecycle !== "pending") {
+    return;
+  }
+  transcriptPollTimer = window.setInterval(() => {
+    if (viewMode !== "transcript") {
+      stopTranscriptPolling();
+      return;
+    }
+    const currentView = streams.get(selectedStreamId);
+    if (currentView === undefined || currentView.id !== view.id) {
+      stopTranscriptPolling();
+      return;
+    }
+    fetchTranscript(view.id);
+  }, 2000);
+}
+
+function stopTranscriptPolling(): void {
+  if (transcriptPollTimer !== undefined) {
+    window.clearInterval(transcriptPollTimer);
+    transcriptPollTimer = undefined;
+  }
 }
 
 function setStreamLifecycle(view: StreamView, lifecycle: StreamLifecycle): void {
+  const wasRunning = view.lifecycle === "running";
   view.lifecycle = lifecycle;
   view.icon.textContent = LIFECYCLE_ICONS[lifecycle];
   view.icon.className = `stream-icon ${lifecycle === "completed" ? "done" : lifecycle}`;
   view.row.classList.toggle("completed", lifecycle === "completed");
+
+  // If became running (or was running and still is), start transcript polling.
+  if (lifecycle === "running" || lifecycle === "waiting") {
+    if (!wasRunning && view.id === selectedStreamId && viewMode === "transcript") {
+      startTranscriptPolling(view);
+    }
+  } else if (lifecycle === "completed" || lifecycle === "failed" || lifecycle === "escalated") {
+    // Fetch one last time, then stop polling.
+    if (view.id === selectedStreamId && viewMode === "transcript") {
+      fetchTranscript(view.id);
+      stopTranscriptPolling();
+    }
+  }
 }
 
 /** Resolve a stream for an event, auto-creating a placeholder when the
