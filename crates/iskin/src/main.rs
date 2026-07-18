@@ -371,6 +371,7 @@ fn build_orchestrator_components(
         intent_decomposer: Some(intent_decomposer),
         two_stage_decomposer: None,
         stream_event_tx: None,
+        query_llm: None,
     })
 }
 

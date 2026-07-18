@@ -17,6 +17,7 @@ pub mod relation;
 pub mod selection;
 pub mod stream;
 pub mod traits;
+pub mod transcript;
 
 pub use action::{Action, ActionResult, ActionTier, Transition};
 pub use env::{FileEntry, FileMetadata};
@@ -31,6 +32,7 @@ pub use stream::{
     StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
+pub use transcript::{Transcript, TranscriptEntry, TranscriptRole};
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer
 /// `chrono` timestamps are reserved for the stream model (`stream.rs`).

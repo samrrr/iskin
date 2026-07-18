@@ -13,6 +13,7 @@
 //! (Conversation / Main / Impl) over tokio channels; the Impl stream wraps
 //! the same [`AgentCore::run_once`] pipeline.
 
+pub mod fact_feed;
 pub mod intent;
 pub mod orchestrator;
 pub mod planner;
@@ -281,7 +282,7 @@ fn format_ranked_context(ranked: &iskin_types::RankedFacts) -> String {
 ///
 /// Handles JSON wrapped in markdown code fences and extracts the outermost
 /// JSON object. Returns `IskinError::Llm` on any parse or structural failure.
-fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
+pub(crate) fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
     let json_text = extract_json_block(raw_text);
 
     let value: serde_json::Value = serde_json::from_str(json_text).map_err(|error| {

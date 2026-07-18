@@ -49,12 +49,13 @@ use iskin_types::traits::{
 };
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, FactKind, FactSource, Goal, GoalId, IskinError,
-    RankedFacts, StepResult, Timestamp,
+    RankedFacts, StepResult, Timestamp, Transcript, TranscriptEntry, TranscriptRole,
 };
 
+use crate::fact_feed::{render_fact_lines, FactFeed};
 use crate::intent::{DecomposerDecision, IntentDecomposer, IntentResult, TwoStageDecomposer};
 use crate::planner::Planner;
-use crate::AgentCore;
+use crate::{parse_transition, AgentCore};
 
 // ── Shared component wrappers (M2.9) ──────────────────────────────────────
 
@@ -209,6 +210,10 @@ pub struct OrchestratorComponents {
     /// Optional fan-out of live stream lifecycle/thinking events to WS
     /// clients (Web UI). `None` disables emission (tests, CLI mode).
     pub stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
+    /// Optional LLM caller for FactFeed query generation (fact-feed.md).
+    /// When `None`, the transcript-based Impl loop falls back to the
+    /// old stateless path.
+    pub query_llm: Option<Arc<dyn LlmCaller + Send + Sync>>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -328,6 +333,7 @@ impl Orchestrator {
             session_entity,
             max_impl_steps: self.components.max_impl_steps,
             stream_event_tx,
+            query_llm: self.components.query_llm,
         });
 
         let conversation = run_conversation_stream(
@@ -1026,6 +1032,8 @@ struct SharedComponents {
     max_impl_steps: usize,
     /// Live stream event fan-out (Web UI); `None` disables emission.
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
+    /// Optional LLM for FactFeed query generation.
+    query_llm: Option<Arc<dyn LlmCaller + Send + Sync>>,
 }
 
 impl SharedComponents {
@@ -1044,6 +1052,7 @@ impl SharedComponents {
             session_entity: self.session_entity,
             max_impl_steps: self.max_impl_steps,
             stream_event_tx: self.stream_event_tx.clone(),
+            query_llm: self.query_llm.clone(),
         })
     }
 }
@@ -1100,21 +1109,42 @@ async fn pursue_dummy_intent(
 
 /// Execute one ImplJob with the shared components (M2.9).
 ///
-/// Builds a fresh `AgentCore` + `SharedToolExecutor` for this job, then
-/// runs the standard `run_once` feedback loop.
+/// When `query_llm` is available, uses the transcript-based FactFeed loop
+/// (per `docs/design/fact-feed.md`). Otherwise falls back to the old
+/// stateless `run_once` pipeline.
 fn execute_shared_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
-    let mut agent_core = build_agent_core(shared);
-    let mut tool_executor = SharedToolExecutor {
-        inner: Arc::clone(&shared.tool_executor),
-    };
-    execute_impl_job(
-        &mut agent_core,
-        &mut tool_executor,
-        job,
-        shared.session_entity,
-        shared.max_impl_steps,
-        shared.stream_event_tx.as_ref(),
-    )
+    if let Some(ref query_llm) = shared.query_llm {
+        let tool_executor = SharedToolExecutor {
+            inner: Arc::clone(&shared.tool_executor),
+        };
+        let fact_store = SharedFactStore {
+            inner: Arc::clone(&shared.fact_store),
+        };
+        execute_transcript_impl(
+            shared.llm_caller.clone(),
+            query_llm.clone(),
+            tool_executor,
+            fact_store,
+            job,
+            shared.session_entity,
+            shared.max_impl_steps,
+            shared.limits.clone(),
+            shared.stream_event_tx.clone(),
+        )
+    } else {
+        let mut agent_core = build_agent_core(shared);
+        let mut tool_executor = SharedToolExecutor {
+            inner: Arc::clone(&shared.tool_executor),
+        };
+        execute_impl_job_stateless(
+            &mut agent_core,
+            &mut tool_executor,
+            job,
+            shared.session_entity,
+            shared.max_impl_steps,
+            shared.stream_event_tx.as_ref(),
+        )
+    }
 }
 
 /// Run the `run_once` feedback loop for one job: pending facts → pipeline →
@@ -1124,7 +1154,10 @@ fn execute_shared_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResul
 /// When the job carries pinned context (M2.5), its facts are prepended to
 /// the pending facts of every step — pinned facts are never consumed, so
 /// they survive any compaction of the intermediate feedback facts.
-fn execute_impl_job(
+/// Stateless pipeline (old path): rebuilds the prompt each step from
+/// goal + ranked facts. Kept for tests and backward compat. New code
+/// should use [`execute_transcript_impl`] instead.
+fn execute_impl_job_stateless(
     agent_core: &mut AgentCore,
     tool_executor: &mut dyn ToolExecutor,
     job: ImplJob,
@@ -1285,6 +1318,304 @@ fn execute_impl_job(
         description: format!("Goal not complete after {max_impl_steps} step(s)"),
         reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
+    }
+}
+
+/// Transcript-based Impl loop with incremental FactFeed — per fact-feed.md.
+///
+/// Replaces the stateless `run_once` prompt-rebuild loop with a persistent
+/// chat transcript where facts are drip-fed as system messages between turns.
+///
+/// The pipeline per step:
+/// 1. Inject facts (FactFeed → next batch, after first iteration).
+/// 2. Build LLM prompt from the transcript (NOT goal + ranked facts).
+/// 3. Call the main LLM.
+/// 4. Parse response into thinking + action.
+/// 5. Add thinking to the transcript.
+/// 6. Execute the tool.
+/// 7. Add tool result to the transcript.
+/// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
+#[allow(clippy::too_many_arguments)]
+fn execute_transcript_impl(
+    llm_caller: Arc<dyn LlmCaller + Send + Sync>,
+    query_llm: Arc<dyn LlmCaller + Send + Sync>,
+    mut tool_executor: SharedToolExecutor,
+    fact_store: SharedFactStore,
+    job: ImplJob,
+    session_entity: EntityId,
+    max_impl_steps: usize,
+    limits: Arc<Limits>,
+    stream_events: Option<broadcast::Sender<StreamEvent>>,
+) -> StepResult {
+    let now = current_unix_timestamp();
+
+    // Build pinned transcript entries from the pinned context.
+    let pinned_entries: Vec<TranscriptEntry> = job
+        .pinned
+        .as_ref()
+        .map(|pinned| build_pinned_entries(pinned, session_entity))
+        .unwrap_or_default();
+
+    let mut transcript = Transcript {
+        entries: vec![TranscriptEntry {
+            role: TranscriptRole::System,
+            content: format!("GOAL: {}", job.goal.statement),
+            timestamp: now,
+            injected_fact_ids: vec![],
+        }],
+        pinned: pinned_entries,
+        goal: job.goal.statement.clone(),
+    };
+
+    let mut feed = FactFeed::new(
+        Box::new(SharedLlmCallerForBox { inner: query_llm }),
+        limits.fact_feed_batch_size,
+    );
+
+    let mut artifacts: Vec<String> = Vec::new();
+
+    for step in 1..=max_impl_steps {
+        // 1. Inject facts (after first iteration).
+        if step > 1 {
+            let new_facts = feed.next_batch(
+                &transcript.tail(limits.fact_feed_tail_bytes),
+                &transcript.goal,
+                &fact_store,
+            );
+            if !new_facts.is_empty() {
+                let now = current_unix_timestamp();
+                let fact_ids: Vec<FactId> = new_facts.iter().map(|f| f.id).collect();
+                let fact_lines = render_fact_lines(&new_facts);
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!("RELEVANT FACTS:\n{}", fact_lines),
+                    timestamp: now,
+                    injected_fact_ids: fact_ids.clone(),
+                });
+                feed.mark_injected(&fact_ids);
+            }
+        }
+
+        // 2. Build LLM prompt from transcript.
+        let prompt = transcript.render_for_llm(limits.max_context_tokens);
+
+        // 3. Call LLM.
+        let request = LlmRequest::from_prompt(prompt);
+        let response = match llm_caller.call(request) {
+            Ok(response) => response,
+            Err(IskinError::Storage(e)) => {
+                eprintln!("[orchestrator::transcript] step {step}: storage failure, aborting: {e}");
+                return StepResult::Failure {
+                    description: "Impl stream aborted on a storage failure".to_string(),
+                    reason: e.to_string(),
+                    recoverable: false,
+                };
+            }
+            Err(IskinError::Unavailable(e)) => {
+                eprintln!("[orchestrator::transcript] step {step}: LLM unavailable, aborting: {e}");
+                return StepResult::Failure {
+                    description: "LLM API is unavailable".to_string(),
+                    reason: e.to_string(),
+                    recoverable: true,
+                };
+            }
+            Err(error) => {
+                eprintln!("[orchestrator::transcript] step {step} failed: {error}");
+                let now = current_unix_timestamp();
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!("Step {step} failed with error: {error}"),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+                continue;
+            }
+        };
+
+        // 4. Parse response: thinking + action.
+        let (thinking_text, transition) = match parse_transition(&response.text) {
+            Ok(transition) => (response.thinking, transition),
+            Err(error) => {
+                eprintln!("[orchestrator::transcript] step {step}: parse error: {error}");
+                let now = current_unix_timestamp();
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!("Step {step}: failed to parse model response: {error}"),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+                continue;
+            }
+        };
+
+        let action = &transition.action;
+
+        // 5. Add thinking to transcript.
+        let thinking_content = thinking_text
+            .clone()
+            .unwrap_or_else(|| format!("Action: {}", action_type_name(action)));
+        let now = current_unix_timestamp();
+        transcript.push(TranscriptEntry {
+            role: TranscriptRole::Model,
+            content: thinking_content,
+            timestamp: now,
+            injected_fact_ids: vec![],
+        });
+
+        // Surface thinking to Web UI.
+        if let Some(stream_id) = job.stream_id.as_deref() {
+            if let Some(ref thinking) = thinking_text {
+                if !thinking.trim().is_empty() {
+                    emit_stream_event(
+                        stream_events.as_ref(),
+                        StreamEvent::Thinking {
+                            stream_id: stream_id.to_string(),
+                            content: thinking.clone(),
+                            step: Some(step),
+                        },
+                    );
+                }
+            }
+            emit_stream_event(
+                stream_events.as_ref(),
+                StreamEvent::Action {
+                    stream_id: stream_id.to_string(),
+                    step,
+                    action_type: action_type_name(action).to_string(),
+                    detail: action_summary(action),
+                },
+            );
+        }
+
+        // 6. Execute tool.
+        let action_result = match tool_executor.execute(action) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("[orchestrator::transcript] step {step}: tool error: {error}");
+                let now = current_unix_timestamp();
+                transcript.push(TranscriptEntry {
+                    role: TranscriptRole::Tool,
+                    content: format!("Error executing action: {error}"),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+                continue;
+            }
+        };
+
+        // 7. Add tool result to transcript.
+        let result_summary = action_result.summary();
+        let truncated = crate::truncate_chars(&result_summary, RESULT_SUMMARY_MAX_CHARS);
+        let now = current_unix_timestamp();
+        transcript.push(TranscriptEntry {
+            role: TranscriptRole::Tool,
+            content: format!("Action {}: {}", action_type_name(action), truncated),
+            timestamp: now,
+            injected_fact_ids: vec![],
+        });
+
+        // 8. Check termination.
+        match action {
+            Action::TaskSolved { summary } => {
+                return StepResult::Success {
+                    description: summary.clone(),
+                    artifacts,
+                };
+            }
+            Action::InsufficientData { question } => {
+                return StepResult::Escalated {
+                    description: format!("Need more information: {question}"),
+                    question: question.clone(),
+                };
+            }
+            Action::TaskFailed { reason } => {
+                return StepResult::Failure {
+                    description: format!("Task failed: {reason}"),
+                    reason: reason.clone(),
+                    recoverable: false,
+                };
+            }
+            _ => { /* continue */ }
+        }
+
+        // Confirmation check.
+        if let ActionResult::ConfirmationRequired { ref reason, .. } = action_result {
+            let description = format!(
+                "Impl needs confirmation at step {step}: {}",
+                action_summary(action)
+            );
+            let question = format!(
+                "IskIn wants to: {}. Reason: {reason}. Allow?",
+                action_summary(action)
+            );
+            return StepResult::Escalated {
+                description,
+                question,
+            };
+        }
+
+        if let Action::WriteFile { path, .. } = action {
+            artifacts.push(path.clone());
+        }
+    }
+
+    StepResult::Failure {
+        description: format!("Goal not complete after {max_impl_steps} step(s)"),
+        reason: "step limit reached before the LLM reported completion".to_string(),
+        recoverable: true,
+    }
+}
+
+/// Build pinned transcript entries from a [`iskin_types::PinnedContext`].
+fn build_pinned_entries(
+    pinned: &iskin_types::PinnedContext,
+    _session_entity: EntityId,
+) -> Vec<TranscriptEntry> {
+    let now = current_unix_timestamp();
+    let mut entries: Vec<TranscriptEntry> = Vec::new();
+
+    if !pinned.instructions.trim().is_empty() {
+        entries.push(TranscriptEntry {
+            role: TranscriptRole::System,
+            content: format!("Pinned instructions: {}", pinned.instructions.trim()),
+            timestamp: now,
+            injected_fact_ids: vec![],
+        });
+    }
+
+    for path in &pinned.files {
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                entries.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!("Pinned file '{}':\n{content}", path),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+            }
+            Err(error) => {
+                entries.push(TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: format!("Pinned file '{}': (could not read: {error})", path),
+                    timestamp: now,
+                    injected_fact_ids: vec![],
+                });
+            }
+        }
+    }
+
+    entries
+}
+
+/// Adapter: wraps `Arc<dyn LlmCaller + Send + Sync>` into a `Box<dyn LlmCaller>`.
+/// Needed because `FactFeed` takes `Box<dyn LlmCaller + Send + Sync>`.
+struct SharedLlmCallerForBox {
+    inner: Arc<dyn LlmCaller + Send + Sync>,
+}
+
+impl LlmCaller for SharedLlmCallerForBox {
+    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        self.inner.call(request)
     }
 }
 
@@ -1547,6 +1878,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
+            query_llm: None,
         })
     }
 
@@ -1769,10 +2101,10 @@ mod tests {
         assert!(response.text.starts_with("Goal not complete"));
     }
 
-    // ── execute_impl_job edge-case tests ──────────────────────────────
+    // ── execute_impl_job_stateless edge-case tests ──────────────────────────────
 
     /// Fact store that always fails on `insert` — exercises the
-    /// storage-failure abort path in `execute_impl_job`.
+    /// storage-failure abort path in `execute_impl_job_stateless`.
     struct FailingFactStore;
 
     impl FactStore for FailingFactStore {
@@ -1811,6 +2143,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
+            query_llm: None,
         })
     }
 
@@ -1957,6 +2290,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
+            query_llm: None,
         })
     }
 
@@ -2256,7 +2590,7 @@ mod tests {
             facts: vec!["pinned fact one".to_string(), "pinned fact two".to_string()],
         };
 
-        let result = execute_impl_job(
+        let result = execute_impl_job_stateless(
             &mut agent_core,
             &mut tool_executor,
             make_pinned_job(Some(pinned)),
@@ -2289,7 +2623,7 @@ mod tests {
             facts: vec!["pinned fact one".to_string()],
         };
 
-        let result = execute_impl_job(
+        let result = execute_impl_job_stateless(
             &mut agent_core,
             &mut tool_executor,
             make_pinned_job(Some(pinned)),
@@ -2322,7 +2656,7 @@ mod tests {
         );
         let mut tool_executor = MockToolExecutor::new();
 
-        let result = execute_impl_job(
+        let result = execute_impl_job_stateless(
             &mut agent_core,
             &mut tool_executor,
             make_pinned_job(None),
@@ -2366,6 +2700,7 @@ mod tests {
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
             stream_event_tx: None,
+            query_llm: None,
         })
     }
 
@@ -2598,6 +2933,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
             stream_event_tx: None,
+            query_llm: None,
         }
     }
 
@@ -2797,6 +3133,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
+            query_llm: None,
         };
         let mut next_goal = 1;
 
@@ -2901,6 +3238,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
+            query_llm: None,
         };
         let mut next_goal = 1;
 
@@ -2974,6 +3312,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
+            query_llm: None,
         };
         let mut next_goal = 1;
 
@@ -3042,6 +3381,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
+            query_llm: None,
         };
         let mut next_goal = 1;
 
@@ -3068,7 +3408,7 @@ mod tests {
     #[test]
     fn confirmation_required_propagates_through_impl_to_step_result() {
         // A single step where ConfirmingToolExecutor blocks RunCommand.
-        // execute_impl_job must return StepResult::Escalated.
+        // execute_impl_job_stateless must return StepResult::Escalated.
         let mut agent_core = build_agent_core(&SharedComponents {
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(EscalatingLlmCaller),
@@ -3079,6 +3419,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 4,
             stream_event_tx: None,
+            query_llm: None,
         });
         let mut tool_executor = ConfirmingToolExecutor;
 
@@ -3093,7 +3434,7 @@ mod tests {
             stream_id: None,
         };
 
-        let result = execute_impl_job(
+        let result = execute_impl_job_stateless(
             &mut agent_core,
             &mut tool_executor,
             job,

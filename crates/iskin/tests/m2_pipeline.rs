@@ -281,6 +281,7 @@ fn make_components(
         intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
         two_stage_decomposer: None,
         stream_event_tx: None,
+        query_llm: None,
     }
 }
 

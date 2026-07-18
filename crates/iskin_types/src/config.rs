@@ -37,6 +37,25 @@ fn default_max_parallel_impls() -> usize {
     DEFAULT_MAX_PARALLEL_IMPLS
 }
 
+/// Default batch size for FactFeed — max facts injected per system message.
+const DEFAULT_FACT_FEED_BATCH_SIZE: usize = 10;
+/// Default tail bytes for FactFeed query-LLM window.
+const DEFAULT_FACT_FEED_TAIL_BYTES: usize = 2048;
+/// Default max context window in tokens.
+const DEFAULT_MAX_CONTEXT_TOKENS: usize = 65536;
+
+fn default_fact_feed_batch_size() -> usize {
+    DEFAULT_FACT_FEED_BATCH_SIZE
+}
+
+fn default_fact_feed_tail_bytes() -> usize {
+    DEFAULT_FACT_FEED_TAIL_BYTES
+}
+
+fn default_max_context_tokens() -> usize {
+    DEFAULT_MAX_CONTEXT_TOKENS
+}
+
 /// Workspace paths — process-wide infrastructure. Identical for every
 /// layer and every reasoning stream, immutable for the process lifetime.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -130,6 +149,15 @@ pub struct Limits {
     /// A value of 1 forces sequential fallback behaviour.
     #[serde(default = "default_max_parallel_impls")]
     pub max_parallel_impls: usize,
+    /// FactFeed: max facts injected per system message (fact-feed.md).
+    #[serde(default = "default_fact_feed_batch_size")]
+    pub fact_feed_batch_size: usize,
+    /// FactFeed: tail bytes for the query-LLM window (fact-feed.md).
+    #[serde(default = "default_fact_feed_tail_bytes")]
+    pub fact_feed_tail_bytes: usize,
+    /// Maximum context window in tokens for transcript rendering.
+    #[serde(default = "default_max_context_tokens")]
+    pub max_context_tokens: usize,
 }
 
 impl Limits {
@@ -143,6 +171,9 @@ impl Limits {
             max_group_children: DEFAULT_MAX_GROUP_CHILDREN,
             max_plan_depth: DEFAULT_MAX_PLAN_DEPTH,
             max_parallel_impls: DEFAULT_MAX_PARALLEL_IMPLS,
+            fact_feed_batch_size: DEFAULT_FACT_FEED_BATCH_SIZE,
+            fact_feed_tail_bytes: DEFAULT_FACT_FEED_TAIL_BYTES,
+            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
         }
     }
 }
