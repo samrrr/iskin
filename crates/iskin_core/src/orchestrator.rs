@@ -288,13 +288,6 @@ impl Orchestrator {
         );
         emit_stream_event(
             stream_event_tx.as_ref(),
-            StreamEvent::StreamStatus {
-                stream_id: "conversation".to_string(),
-                status: StreamEventStatus::Running,
-            },
-        );
-        emit_stream_event(
-            stream_event_tx.as_ref(),
             StreamEvent::StreamCreated {
                 stream_id: "main".to_string(),
                 label: "Planning".to_string(),
@@ -325,6 +318,7 @@ impl Orchestrator {
             outcome_receiver,
             intent_decomposer,
             two_stage_decomposer,
+            shared.stream_event_tx.clone(),
         );
         let main = run_main_stream(
             intent_receiver,
@@ -349,6 +343,7 @@ async fn run_conversation_stream(
     mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
     intent_decomposer: Option<Arc<IntentDecomposer>>,
     two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
+    stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
 ) {
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
@@ -374,6 +369,20 @@ async fn run_conversation_stream(
                 return;
             },
         };
+
+        iskin_logger::log!(
+            LogLevel::Info,
+            "[orchestrator::conversation] received user message"
+        );
+
+        // Transition to running state now that we have something to do.
+        emit_stream_event(
+            stream_event_tx.as_ref(),
+            StreamEvent::StreamStatus {
+                stream_id: "conversation".to_string(),
+                status: StreamEventStatus::Running,
+            },
+        );
 
         // M3/M2.6: decompose the user request before forwarding to Main.
         // Precedence: M3 two-stage > M2.6 single-call > raw text.
