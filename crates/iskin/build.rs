@@ -33,8 +33,10 @@ fn main() {
         return;
     }
 
-    // npm install (only if node_modules missing)
-    if !webui.join("node_modules").exists() {
+    // npm install (only if the local typescript package is missing —
+    // a bare `node_modules` dir is not enough: an incomplete install would
+    // make `npx tsc` fall back to the bogus `tsc` placeholder package).
+    if !webui.join("node_modules").join("typescript").exists() {
         let status = Command::new(&npm_cmd)
             .args(["install", "--include=dev", "--silent"])
             .current_dir(&webui)
@@ -53,12 +55,26 @@ fn main() {
         }
     }
 
-    // Detect npx — try `npx`, then `npx.cmd` (Windows).
-    let (npx_cmd, _npx_check) = find_command("npx");
-
-    // npx tsc
-    match Command::new(&npx_cmd)
-        .args(["tsc"])
+    // Run the locally installed TypeScript compiler directly via node.
+    // Never use `npx tsc`: it can resolve to the unrelated `tsc` placeholder
+    // package from the registry/cache instead of the real compiler.
+    let tsc_js = webui
+        .join("node_modules")
+        .join("typescript")
+        .join("bin")
+        .join("tsc");
+    if !tsc_js.exists() {
+        panic!(
+            "webui: typescript is not installed ({} missing); run `npm install --include=dev` in webui/",
+            tsc_js.display()
+        );
+    }
+    let (node_cmd, node_check) = find_command("node");
+    if let Err(e) = node_check {
+        panic!("webui: node not found ({})", e);
+    }
+    match Command::new(&node_cmd)
+        .arg(&tsc_js)
         .current_dir(&webui)
         .status()
     {
