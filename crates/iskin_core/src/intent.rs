@@ -70,7 +70,10 @@ impl IntentDecomposer {
         let response = match self.llm.call(LlmRequest::from_prompt(prompt)) {
             Ok(response) => response,
             Err(error) => {
-                eprintln!("[intent_decomposer] LLM call failed: {error}");
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "[intent_decomposer] LLM call failed: {error}"
+                );
                 return IntentResult::Ready(fallback_intent(history));
             }
         };
@@ -78,7 +81,8 @@ impl IntentDecomposer {
         let raw = match parse_decomposition_response(&response.text) {
             Ok(raw) => raw,
             Err(parse_error) => {
-                eprintln!(
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
                     "[intent_decomposer] failed to parse LLM response, falling back to raw text: \
                      {parse_error}. Raw text (first 300 chars): {}",
                     crate::truncate_chars(&response.text, 300)
@@ -113,7 +117,8 @@ impl IntentDecomposer {
                 IntentResult::Clarify(question)
             }
             _ => {
-                eprintln!(
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
                     "[intent_decomposer] unknown status '{}', falling back to raw text",
                     raw.status
                 );
@@ -198,7 +203,8 @@ impl TwoStageDecomposer {
         let assessment = match self.assess(history, current_message) {
             Ok(a) => a,
             Err(error) => {
-                eprintln!(
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
                     "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
                 );
                 return Ok(DecomposerDecision::Forward(fallback_intent_with_message(

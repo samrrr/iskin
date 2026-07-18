@@ -156,9 +156,10 @@ impl DeepSeekClient {
                 },
                 Err(e) => {
                     // Network / transport error — retryable
-                    eprintln!(
-                        "[iskin_llm] attempt {}/{}: network error — {}",
-                        attempt, MAX_RETRIES, e
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[iskin_llm] attempt {}/{MAX_RETRIES}: network error — {e}",
+                        attempt
                     );
                     last_error = Some(IskinError::Llm(format!(
                         "attempt {}/{}: network error",
@@ -170,7 +171,11 @@ impl DeepSeekClient {
             if attempt < MAX_RETRIES {
                 let jitter_ms = rand::thread_rng().gen_range(0..1000u64);
                 let delay = Duration::from_secs(BASE_DELAY_SECS) + Duration::from_millis(jitter_ms);
-                eprintln!("[iskin_llm] retrying in {:.1}s...", delay.as_secs_f64());
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[iskin_llm] retrying in {:.1}s...",
+                    delay.as_secs_f64()
+                );
                 std::thread::sleep(delay);
             }
         }
@@ -194,7 +199,8 @@ fn interpret_http_response(
     response_body_text: &str,
 ) -> Result<LlmResponse, IskinError> {
     if !(200..300).contains(&status_code) {
-        eprintln!(
+        iskin_logger::log!(
+            iskin_logger::Level::Error,
             "[iskin_llm] HTTP {status_code} response body ({} bytes): {}",
             response_body_text.len(),
             truncate_chars_for_log(response_body_text, ERROR_BODY_LOG_MAX_CHARS)

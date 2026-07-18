@@ -70,7 +70,10 @@ impl IngressEngine {
             ))
         })?;
         for warning in &extraction.warnings {
-            eprintln!("iskin_ingress: skipped extracted fact: {warning}");
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "iskin_ingress: skipped extracted fact: {warning}"
+            );
         }
 
         let recorded_at = current_unix_timestamp();

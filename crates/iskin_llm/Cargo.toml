@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+iskin_logger.workspace = true
 iskin_types.workspace = true
 hex = "0.4"
 rand = "0.8"

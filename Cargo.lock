@@ -886,6 +886,7 @@ name = "iskin_env"
 version = "0.1.0"
 dependencies = [
  "iskin_config",
+ "iskin_logger",
  "iskin_types",
  "libc",
  "tempfile",
@@ -895,6 +896,7 @@ dependencies = [
 name = "iskin_ingress"
 version = "0.1.0"
 dependencies = [
+ "iskin_logger",
  "iskin_prompts",
  "iskin_types",
  "serde",
@@ -907,6 +909,7 @@ name = "iskin_llm"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "iskin_logger",
  "iskin_types",
  "rand 0.8.7",
  "reqwest",

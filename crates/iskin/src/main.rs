@@ -180,17 +180,18 @@ async fn main() {
         let state = api::spawn_orchestrated_stream(components);
         let router = api::build_router(state);
 
-        println!("iskin Web UI listening on http://{bind_address}");
-        println!("iskin WebSocket API listening on ws://{bind_address}/ws");
         iskin_logger::log!(
             iskin_logger::Level::Info,
-            "listening on {bind_address} (HTTP + WS)"
+            "Web UI listening on http://{bind_address}"
+        );
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "WebSocket API listening on ws://{bind_address}/ws"
         );
 
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
             Ok(listener) => listener,
             Err(error) => {
-                eprintln!("iskin: cannot bind {bind_address}: {error} (see iskin.log for details)");
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
                     "cannot bind {bind_address}: {error}"
@@ -200,7 +201,6 @@ async fn main() {
         };
 
         if let Err(error) = axum::serve(listener, router).await {
-            eprintln!("iskin: server error: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
             std::process::exit(1);
         }
@@ -365,11 +365,17 @@ fn build_orchestrator_components(
     let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
 
     match impl_llm.stats() {
-        Ok(stats) => println!(
+        Ok(stats) => iskin_logger::log!(
+            iskin_logger::Level::Info,
             "LLM cache: {} entries, {} hits, {} estimated tokens saved",
-            stats.entries, stats.hits, stats.tokens_saved
+            stats.entries,
+            stats.hits,
+            stats.tokens_saved
         ),
-        Err(error) => eprintln!("[cache] stats unavailable: {error}"),
+        Err(error) => iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "[cache] stats unavailable: {error}"
+        ),
     }
 
     // Planner LLM caller — separate instance (different reasoning stream,
@@ -455,9 +461,9 @@ async fn run_demo(
 
     // Collect all responses from the orchestrator.
     while let Some(response) = outbound_receiver.recv().await {
-        println!(
-            "
-[demo] result: {}",
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "[demo] result: {}",
             response.text
         );
     }
@@ -469,8 +475,7 @@ async fn run_demo(
         .expect("demo orchestrator failed");
 
     println!(
-        "
-iskin demo completed; check {} for results",
+        "\niskin demo completed; check {} for results",
         project_dir.display()
     );
     Ok(())

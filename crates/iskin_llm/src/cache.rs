@@ -146,7 +146,7 @@ impl CacheLayer {
         {
             Ok(value) => value,
             Err(error) => {
-                eprintln!("[cache] lookup failed: {error}");
+                iskin_logger::log!(iskin_logger::Level::Error, "[cache] lookup failed: {error}");
                 return None;
             }
         };
@@ -156,7 +156,10 @@ impl CacheLayer {
                 "UPDATE cache SET hit_count = hit_count + 1 WHERE key = ?1",
                 [key],
             ) {
-                eprintln!("[cache] hit_count update failed: {error}");
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "[cache] hit_count update failed: {error}"
+                );
             }
         }
 
@@ -169,7 +172,10 @@ impl CacheLayer {
         let params_json = match serde_json::to_string(&self.params) {
             Ok(json) => json,
             Err(error) => {
-                eprintln!("[cache] failed to serialise cache params: {error}");
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "[cache] failed to serialise cache params: {error}"
+                );
                 return;
             }
         };
@@ -191,7 +197,10 @@ impl CacheLayer {
                 current_unix_timestamp() as i64,
             ],
         ) {
-            eprintln!("[cache] failed to write cache entry: {error}");
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "[cache] failed to write cache entry: {error}"
+            );
         }
     }
 

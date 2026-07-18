@@ -59,7 +59,7 @@ pub fn render_ingress_prompt(message: &str) -> String {
 /// resulting world state.
 ///
 /// Placeholders: `{goal}`, `{context}`, `{actions}`.
-pub const CORE_ACTION_SELECTION: &str = r#"You are an AI agent. Your current goal:
+pub const CORE_ACTION_SELECTION: &str = r#"You are a strictly structured AI agent. You MUST respond with ONLY a single JSON object — no explanations, no markdown, no conversation. Your current goal:
 
 {goal}
 
@@ -88,7 +88,9 @@ Rules for termination:
 3. TaskFailed — you tried and hit an unrecoverable problem (tool error, permission denied,
    not possible). Describe the blocker honestly.
 
-You may also continue working by choosing ReadFile, WriteFile, etc."#;
+You may also continue working by choosing ReadFile, WriteFile, etc.
+
+CRITICAL: Your ENTIRE response must be valid JSON. Do NOT include any text outside the JSON object. Do NOT wrap the JSON in markdown fences. Do NOT explain your reasoning. Just the JSON object."#;
 
 /// Render the action selection prompt.
 ///
