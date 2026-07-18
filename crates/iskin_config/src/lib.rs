@@ -72,6 +72,13 @@ pub fn force_init_paths(paths: WorkspacePaths) {
     *PATHS.lock().expect("iskin_config paths mutex poisoned") = Some(paths);
 }
 
+/// Clear the global paths so that [`try_paths`] returns `None`.
+/// **Only for tests** — call after `force_init_paths` to prevent other
+/// tests from writing transcripts into a stale directory.
+pub fn force_reset_paths() {
+    *PATHS.lock().expect("iskin_config paths mutex poisoned") = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

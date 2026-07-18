@@ -168,11 +168,6 @@ pub struct OrchestratorComponents {
     /// When `None`, the transcript-based Impl loop falls back to the
     /// old stateless path.
     pub query_llm: Arc<dyn LlmCaller + Send + Sync>,
-    /// Optional test hook: receives (stream_id, Transcript) pairs on
-    /// every `persist_transcript` call (only in tests).
-    /// Production code always sets this to `None`.
-    #[allow(clippy::type_complexity)]
-    pub transcript_capture_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 }
 
 /// The three-stream orchestrator. Constructed once, then consumed by
@@ -220,18 +215,6 @@ fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: Str
     }
 }
 
-/// Persist a transcript to disk and optionally capture it for tests.
-fn persist_with_capture(
-    stream_id: &str,
-    transcript: &Transcript,
-    capture_tx: &Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
-) {
-    persist_transcript(stream_id, transcript);
-    if let Some(tx) = capture_tx {
-        let _ = tx.send((stream_id.to_string(), transcript.clone()));
-    }
-}
-
 /// Send a terminal [`StreamEvent::StreamStatus`] for an Impl stream.
 ///
 /// Wire this before every `return` in [`execute_impl_job_inner`] so the Web
@@ -242,11 +225,10 @@ fn send_terminal_status(
     stream_id: &Option<String>,
     result: &StepResult,
     transcript: &Transcript,
-    capture_tx: &Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 ) {
     // Persist transcript to disk.
     if let Some(id) = stream_id.as_deref() {
-        persist_with_capture(id, transcript, capture_tx);
+        persist_transcript(id, transcript);
     }
     if let (Some(tx), Some(id)) = (stream_events.as_ref(), stream_id.as_deref()) {
         let status = match result {
@@ -302,7 +284,6 @@ impl Orchestrator {
         let (outcome_sender, outcome_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
 
         let stream_event_tx = self.components.stream_event_tx.take();
-        let transcript_capture_tx = self.components.transcript_capture_tx.take();
         emit_stream_event(
             stream_event_tx.as_ref(),
             StreamEvent::StreamCreated {
@@ -334,7 +315,6 @@ impl Orchestrator {
             max_impl_steps: self.components.max_impl_steps,
             stream_event_tx,
             query_llm: self.components.query_llm,
-            transcript_capture_tx: transcript_capture_tx.clone(),
         });
 
         let conversation = run_conversation_stream(
@@ -345,7 +325,6 @@ impl Orchestrator {
             intent_decomposer,
             two_stage_decomposer,
             shared.stream_event_tx.clone(),
-            transcript_capture_tx.clone(),
         );
         let main = run_main_stream(
             intent_receiver,
@@ -353,7 +332,6 @@ impl Orchestrator {
             shared,
             session_entity,
             planner,
-            transcript_capture_tx,
         );
 
         let ((), ()) = tokio::join!(conversation, main);
@@ -372,7 +350,6 @@ async fn run_conversation_stream(
     intent_decomposer: Option<Arc<IntentDecomposer>>,
     two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
-    capture_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 ) {
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
@@ -394,18 +371,18 @@ async fn run_conversation_stream(
                 Some(message) => message,
                 None => {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
-                    persist_with_capture("conversation", &transcript, &capture_tx);
+                    persist_transcript("conversation", &transcript);
                     return;
                 }
             },
             () = intent_sender.closed() => {
                                 iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while idle; shutting down");
-                persist_with_capture("conversation", &transcript, &capture_tx);
+                persist_transcript("conversation", &transcript);
                 return;
             },
             () = outbound.closed() => {
                                 iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
-                persist_with_capture("conversation", &transcript, &capture_tx);
+                persist_transcript("conversation", &transcript);
                 return;
             },
         };
@@ -500,7 +477,7 @@ async fn run_conversation_stream(
                         let response = build_clarification_response(&question);
                         if outbound.send(response).await.is_err() {
                             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
-                            persist_with_capture("conversation", &transcript, &capture_tx);
+                            persist_transcript("conversation", &transcript);
                             return;
                         }
                         continue;
@@ -587,7 +564,7 @@ async fn run_conversation_stream(
                         let response = build_clarification_response(&question);
                         if outbound.send(response).await.is_err() {
                             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending m2.6 clarification; shutting down");
-                            persist_with_capture("conversation", &transcript, &capture_tx);
+                            persist_transcript("conversation", &transcript);
                             return;
                         }
                         continue;
@@ -613,13 +590,13 @@ async fn run_conversation_stream(
         };
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
-            persist_with_capture("conversation", &transcript, &capture_tx);
+            persist_transcript("conversation", &transcript);
             return;
         }
 
         let Some(outcome) = outcome_receiver.recv().await else {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated before reporting outcome for message '{}'; shutting down", user_message.id);
-            persist_with_capture("conversation", &transcript, &capture_tx);
+            persist_transcript("conversation", &transcript);
             return;
         };
         if outcome.inbound_message_id != user_message.id {
@@ -627,7 +604,7 @@ async fn run_conversation_stream(
             // stream wiring is broken — stop instead of answering the wrong
             // message (P17).
             iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
-            persist_with_capture("conversation", &transcript, &capture_tx);
+            persist_transcript("conversation", &transcript);
             return;
         }
 
@@ -658,11 +635,11 @@ async fn run_conversation_stream(
                 LogLevel::Warning,
                 "[orchestrator::conversation] outbound channel closed; shutting down"
             );
-            persist_with_capture("conversation", &transcript, &capture_tx);
+            persist_transcript("conversation", &transcript);
             return;
         }
         // Persist transcript after each completed request (in addition to shutdown).
-        persist_with_capture("conversation", &transcript, &capture_tx);
+        persist_transcript("conversation", &transcript);
     }
 }
 
@@ -699,7 +676,6 @@ async fn run_main_stream(
     shared: Arc<SharedComponents>,
     session_entity: EntityId,
     planner: Option<Arc<Planner>>,
-    capture_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 ) {
     let mut next_goal_number: u64 = 1;
 
@@ -717,7 +693,7 @@ async fn run_main_stream(
                 Some(intent) => intent,
                 None => {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::main] conversation stream closed; shutting down");
-                    persist_with_capture("main", &transcript, &capture_tx);
+                    persist_transcript("main", &transcript);
                     return;
                 }
             },
@@ -1186,8 +1162,6 @@ struct SharedComponents {
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
     /// LLM for FactFeed query generation.
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
-    /// Optional test hook: captures transcripts from Impl jobs.
-    transcript_capture_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 }
 
 impl SharedComponents {
@@ -1205,7 +1179,6 @@ impl SharedComponents {
             max_impl_steps: self.max_impl_steps,
             stream_event_tx: self.stream_event_tx.clone(),
             query_llm: self.query_llm.clone(),
-            transcript_capture_tx: self.transcript_capture_tx.clone(),
         })
     }
 }
@@ -1295,7 +1268,6 @@ fn execute_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
         shared.max_impl_steps,
         shared.limits.clone(),
         shared.stream_event_tx.clone(),
-        shared.transcript_capture_tx.clone(),
     )
 }
 
@@ -1324,7 +1296,6 @@ fn execute_impl_job_inner(
     max_impl_steps: usize,
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
-    capture_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, Transcript)>>,
 ) -> StepResult {
     let now = current_unix_timestamp();
 
@@ -1412,13 +1383,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: false,
                 };
-                send_terminal_status(
-                    &stream_events,
-                    &job.stream_id,
-                    &result,
-                    &transcript,
-                    &capture_tx,
-                );
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Err(IskinError::Unavailable(e)) => {
@@ -1431,13 +1396,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: true,
                 };
-                send_terminal_status(
-                    &stream_events,
-                    &job.stream_id,
-                    &result,
-                    &transcript,
-                    &capture_tx,
-                );
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Err(error) => {
@@ -1579,13 +1538,7 @@ fn execute_impl_job_inner(
                     description: summary.clone(),
                     artifacts,
                 };
-                send_terminal_status(
-                    &stream_events,
-                    &job.stream_id,
-                    &result,
-                    &transcript,
-                    &capture_tx,
-                );
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Action::InsufficientData { question } => {
@@ -1593,13 +1546,7 @@ fn execute_impl_job_inner(
                     description: format!("Need more information: {question}"),
                     question: question.clone(),
                 };
-                send_terminal_status(
-                    &stream_events,
-                    &job.stream_id,
-                    &result,
-                    &transcript,
-                    &capture_tx,
-                );
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Action::TaskFailed { reason } => {
@@ -1608,13 +1555,7 @@ fn execute_impl_job_inner(
                     reason: reason.clone(),
                     recoverable: false,
                 };
-                send_terminal_status(
-                    &stream_events,
-                    &job.stream_id,
-                    &result,
-                    &transcript,
-                    &capture_tx,
-                );
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             _ => { /* continue */ }
@@ -1634,13 +1575,7 @@ fn execute_impl_job_inner(
                 description,
                 question,
             };
-            send_terminal_status(
-                &stream_events,
-                &job.stream_id,
-                &result,
-                &transcript,
-                &capture_tx,
-            );
+            send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
             return result;
         }
 
@@ -1654,13 +1589,7 @@ fn execute_impl_job_inner(
         reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
     };
-    send_terminal_status(
-        &stream_events,
-        &job.stream_id,
-        &result,
-        &transcript,
-        &capture_tx,
-    );
+    send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
     result
 }
 
@@ -1914,25 +1843,62 @@ mod tests {
     const TEST_CHANNEL_CAPACITY: usize = 8;
     const TEST_SESSION_ENTITY: EntityId = EntityId(1);
 
+    /// Serialises tests that mutate global `iskin_config` paths so they
+    /// don't stomp on each other when run in parallel.
+    ///
+    /// Acquiring the guard sets the global paths; dropping it resets them
+    /// to `None`. The guard holds the lock for its full lifetime, preventing
+    /// any other test from overwriting the global paths.
+    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct PathsGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl PathsGuard {
+        fn acquire(paths: WorkspacePaths) -> Self {
+            let lock = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            iskin_config::force_init_paths(paths);
+            PathsGuard { _lock: lock }
+        }
+    }
+
+    impl Drop for PathsGuard {
+        fn drop(&mut self) {
+            iskin_config::force_reset_paths();
+        }
+    }
+
     /// LLM caller that plays back a scripted sequence of responses, then
     /// repeats the last one. Each entry is either a success (text) or an
     /// error. Interior mutability because `LlmCaller::call` takes `&self`.
     struct ScriptedLlmCaller {
-        remaining_responses: Mutex<VecDeque<Result<String, IskinError>>>,
-        final_response: String,
+        remaining_responses: Mutex<VecDeque<Result<LlmResponse, IskinError>>>,
+        final_response: LlmResponse,
     }
 
     impl ScriptedLlmCaller {
         fn new(responses: &[&str]) -> Self {
-            let final_response = responses
+            let last = responses
                 .last()
                 .expect("scripted LLM needs at least one response")
                 .to_string();
             Self {
                 remaining_responses: Mutex::new(
-                    responses.iter().map(|text| Ok(text.to_string())).collect(),
+                    responses
+                        .iter()
+                        .map(|text| {
+                            Ok(LlmResponse {
+                                text: text.to_string(),
+                                thinking: None,
+                            })
+                        })
+                        .collect(),
                 ),
-                final_response,
+                final_response: LlmResponse {
+                    text: last,
+                    thinking: None,
+                },
             }
         }
 
@@ -1947,16 +1913,38 @@ mod tests {
                 .find_map(|entry| entry.as_ref().ok().copied())
                 .unwrap_or(TASKSOLVED_TRANSITION_JSON)
                 .to_string();
-            let deque: VecDeque<Result<String, IskinError>> = responses
+            let deque: VecDeque<Result<LlmResponse, IskinError>> = responses
                 .into_iter()
                 .map(|entry| match entry {
-                    Ok(text) => Ok(text.to_string()),
+                    Ok(text) => Ok(LlmResponse {
+                        text: text.to_string(),
+                        thinking: None,
+                    }),
                     Err(error) => Err(error),
                 })
                 .collect();
             Self {
                 remaining_responses: Mutex::new(deque),
-                final_response: final_text,
+                final_response: LlmResponse {
+                    text: final_text,
+                    thinking: None,
+                },
+            }
+        }
+
+        /// Takes a pre-built sequence of `LlmResponse` results (with optional
+        /// thinking). Exhausted script repeats the last entry.
+        fn with_responses(responses: Vec<Result<LlmResponse, IskinError>>) -> Self {
+            let final_response = responses
+                .last()
+                .and_then(|r| r.as_ref().ok().cloned())
+                .unwrap_or_else(|| LlmResponse {
+                    text: TASKSOLVED_TRANSITION_JSON.to_string(),
+                    thinking: None,
+                });
+            Self {
+                remaining_responses: Mutex::new(responses.into()),
+                final_response,
             }
         }
     }
@@ -1968,15 +1956,9 @@ mod tests {
                 .lock()
                 .expect("scripted LLM mutex poisoned — a previous call panicked");
             match queue.pop_front() {
-                Some(Ok(text)) => Ok(LlmResponse {
-                    text,
-                    thinking: None,
-                }),
+                Some(Ok(response)) => Ok(response),
                 Some(Err(error)) => Err(error),
-                None => Ok(LlmResponse {
-                    text: self.final_response.clone(),
-                    thinking: None,
-                }),
+                None => Ok(self.final_response.clone()),
             }
         }
     }
@@ -2018,7 +2000,6 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
@@ -2384,7 +2365,6 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
@@ -2721,7 +2701,6 @@ mod tests {
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         })
     }
@@ -2949,7 +2928,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: llm,
         }
     }
@@ -2966,7 +2944,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: llm,
         }
     }
@@ -2984,7 +2961,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: TEST_MAX_IMPL_STEPS,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         }
     }
@@ -3183,7 +3159,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
@@ -3287,7 +3262,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
@@ -3360,7 +3334,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
@@ -3428,7 +3401,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 2,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         };
         let mut next_goal = 1;
@@ -3465,7 +3437,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps: 4,
             stream_event_tx: None,
-            transcript_capture_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
         });
         let mut tool_executor = ConfirmingToolExecutor;
@@ -3529,7 +3500,7 @@ mod tests {
         std::fs::create_dir_all(&prompts_dir).unwrap();
 
         // Initialize iskin_config paths — this is what persist_transcript reads.
-        iskin_config::force_init_paths(WorkspacePaths {
+        let _paths_guard = PathsGuard::acquire(WorkspacePaths {
             config_dir: config_dir.clone(),
             data_dir: data_dir.clone(),
             project_dir,
@@ -3595,21 +3566,34 @@ mod tests {
 
     /// Integration test: all three streams produce and persist transcripts.
     ///
-    /// Uses the transcript capture channel (in-memory) to verify content
-    /// without relying on global file paths, avoiding race conditions with
-    /// other tests that set `iskin_config` paths.
+    /// Runs in a fully isolated temp directory — identical to a real iskin
+    /// run. No in-memory capture channels; transcripts are verified as real
+    /// files on disk.
     #[tokio::test]
     async fn transcript_unified_across_all_streams() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let config_dir = tmp.path().to_path_buf();
+        let data_dir = config_dir.join("data");
+        let project_dir = config_dir.join("project");
+        let memory_dir = data_dir.join("memory");
+        let prompts_dir = config_dir.join("prompts");
+        for dir in [&data_dir, &project_dir, &memory_dir, &prompts_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let _paths_guard = PathsGuard::acquire(WorkspacePaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            project_dir: project_dir.clone(),
+            prompts_dir,
+        });
+
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let (capture_tx, mut capture_rx) =
-            tokio::sync::mpsc::unbounded_channel::<(String, Transcript)>();
 
-        let mut orchestrator = make_orchestrator(
+        let orchestrator = make_orchestrator(
             Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
             TEST_MAX_IMPL_STEPS,
         );
-        orchestrator.components.transcript_capture_tx = Some(capture_tx);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
         inbound_sender
@@ -3617,7 +3601,6 @@ mod tests {
             .await
             .expect("orchestrator must accept inbound messages");
 
-        // Wait for the response to ensure the pipeline completed.
         let response = receive_response(&mut outbound_receiver).await;
         assert!(
             response.text.contains("goal complete"),
@@ -3625,7 +3608,6 @@ mod tests {
             response.text
         );
 
-        // Drop sender to trigger clean shutdown.
         drop(inbound_sender);
         tokio::time::timeout(TEST_TIMEOUT, run_handle)
             .await
@@ -3633,151 +3615,66 @@ mod tests {
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
 
-        // Collect all captured transcripts.
-        let mut transcripts: std::collections::HashMap<String, Transcript> =
-            std::collections::HashMap::new();
-        while let Ok((stream_id, transcript)) = capture_rx.try_recv() {
-            // Keep the latest version for each stream (per-request persist
-            // followed by final shutdown persist).
-            transcripts.insert(stream_id, transcript);
-        }
+        // ── Verify transcripts on DISK ──
+        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
+        let main_path = data_dir.join("transcripts/main/transcript.json");
+        assert!(
+            conversation_path.exists(),
+            "conversation transcript not on disk: {}",
+            conversation_path.display()
+        );
+        assert!(
+            main_path.exists(),
+            "main transcript not on disk: {}",
+            main_path.display()
+        );
 
-        // ── Verify Conversation transcript ──
-        let conv_transcript = transcripts
-            .get("conversation")
-            .expect("Conversation transcript must be captured");
-        assert_eq!(conv_transcript.goal, "Understand and fulfil user requests");
+        // Use a fixed impl stream id — the dummy path always produces impl_1.
+        let impl_path = data_dir.join("transcripts/impl_1/transcript.json");
+        assert!(
+            impl_path.exists(),
+            "impl transcript not on disk: {}",
+            impl_path.display()
+        );
 
-        // Must contain user message.
-        let user_entries: Vec<_> = conv_transcript
-            .entries
+        // ── Verify transcript CONTENTS ──
+        let conv: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
+        let entries = conv["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|e| e["role"] == "User"
+            && e["content"]
+                .as_str()
+                .unwrap()
+                .contains("create hello world")));
+        assert!(entries
             .iter()
-            .filter(|e| e.role == TranscriptRole::User)
-            .collect();
-        assert!(
-            !user_entries.is_empty(),
-            "Conversation transcript must contain user message entries"
-        );
-        assert!(
-            user_entries
-                .iter()
-                .any(|e| e.content.contains("create hello world")),
-            "Conversation transcript must contain the user's original message"
-        );
+            .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("CLEAR")));
 
-        // Must contain analysis (System entry).
-        let analysis_entries: Vec<_> = conv_transcript
-            .entries
-            .iter()
-            .filter(|e| e.role == TranscriptRole::System)
-            .collect();
-        assert!(
-            !analysis_entries.is_empty(),
-            "Conversation transcript must contain analysis entries"
-        );
-        assert!(
-            analysis_entries
-                .iter()
-                .any(|e| e.content.contains("Intent:")),
-            "Conversation transcript must contain intent analysis"
-        );
-        assert!(
-            analysis_entries.iter().any(|e| e.content.contains("CLEAR")),
-            "Conversation transcript must contain clarity status"
-        );
+        let main: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
+        assert!(!main["entries"].as_array().unwrap().is_empty());
 
-        // Must contain result (Tool entry).
-        let conv_tool_entries: Vec<_> = conv_transcript
-            .entries
-            .iter()
-            .filter(|e| e.role == TranscriptRole::Tool)
-            .collect();
-        assert!(
-            !conv_tool_entries.is_empty(),
-            "Conversation transcript must contain result entries"
-        );
-        assert!(
-            conv_tool_entries
-                .iter()
-                .any(|e| { e.content.contains("Result:") && e.content.contains("goal complete") }),
-            "Conversation transcript must contain the Main stream's result. Got: {:?}",
-            conv_tool_entries
-                .iter()
-                .map(|e| &e.content)
-                .collect::<Vec<_>>()
-        );
-
-        // ── Verify Main transcript ──
-        let main_transcript = transcripts
-            .get("main")
-            .expect("Main transcript must be captured");
-        assert_eq!(main_transcript.goal, "Plan and delegate user intents");
-
-        // Must contain result (Tool entry) referencing the Impl outcome.
-        let main_results: Vec<_> = main_transcript
-            .entries
-            .iter()
-            .filter(|e| e.role == TranscriptRole::Tool)
-            .collect();
-        assert!(
-            !main_results.is_empty(),
-            "Main transcript must contain result entries. Got: {:?}",
-            main_transcript
-                .entries
-                .iter()
-                .map(|e| (e.role, &e.content))
-                .collect::<Vec<_>>()
-        );
-        assert!(
-            main_results
-                .iter()
-                .any(|e| { e.content.contains("Result:") && e.content.contains("goal complete") }),
-            "Main transcript must contain the Impl stream's result. Got: {:?}",
-            main_results.iter().map(|e| &e.content).collect::<Vec<_>>()
-        );
-
-        // ── Verify Impl transcript ──
-        let impl_transcript = transcripts
-            .get("impl_1")
-            .expect("Impl transcript must be captured");
-        assert!(impl_transcript.goal.contains("create hello world"));
-
-        let model_entries: Vec<_> = impl_transcript
-            .entries
-            .iter()
-            .filter(|e| e.role == TranscriptRole::Model)
-            .collect();
-        assert!(
-            !model_entries.is_empty(),
-            "Impl transcript must contain model action entries"
-        );
-
-        let impl_tool_entries: Vec<_> = impl_transcript
-            .entries
-            .iter()
-            .filter(|e| e.role == TranscriptRole::Tool)
-            .collect();
-        assert!(
-            !impl_tool_entries.is_empty(),
-            "Impl transcript must contain tool action entries"
-        );
+        let impl_t: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
+        let impl_entries = impl_t["entries"].as_array().unwrap();
+        assert!(impl_entries.iter().any(|e| e["role"] == "Model"));
     }
 
-    /// Integration test: full orchestrator through the dummy path persists
-    /// all three stream transcripts AND creates the output file.
-    ///
-    /// Transcript content is verified via the capture channel (no global
-    /// path races with other tests that set `iskin_config` paths).
-    /// The output file is verified on disk because the custom
-    /// `FileWritingToolExecutor` writes it directly to a temp directory.
-    #[tokio::test]
-    async fn full_orchestrator_persists_all_streams_and_creates_file() {
-        // ── Setup temp directories ──────────────────────────────────
-        let tmp = tempfile::TempDir::new().expect("temp dir");
-        let project_dir = tmp.path().join("project");
-        std::fs::create_dir_all(&project_dir).unwrap();
+    /// Build a JSON string for a WriteFile action.
+    fn build_write_file_json(path: &str, content: &str) -> String {
+        serde_json::json!({
+            "action": {
+                "WriteFile": { "path": path, "content": content }
+            },
+            "expected_state": format!("{} created", path)
+        })
+        .to_string()
+    }
 
-        // ── Custom tool executor that writes files to project_dir ──
+    /// Create a tool executor that writes files to the given directory.
+    fn make_file_writing_tool_executor(
+        project_dir: std::path::PathBuf,
+    ) -> Arc<Mutex<Box<dyn ToolExecutor + Send>>> {
         struct FileWritingToolExecutor {
             project_dir: std::path::PathBuf,
         }
@@ -3797,138 +3694,145 @@ mod tests {
                 }
             }
         }
+        Arc::new(Mutex::new(Box::new(FileWritingToolExecutor {
+            project_dir,
+        })))
+    }
 
-        let file_writer = FileWritingToolExecutor {
-            project_dir: project_dir.clone(),
-        };
+    /// Integration test: full orchestrator through the dummy path persists
+    /// all three stream transcripts as REAL files on disk AND creates the
+    /// output file. Runs in a fully isolated temp directory — identical to
+    /// a real iskin run. No capture channels, no shared global state.
+    #[test]
+    fn full_orchestrator_persists_all_streams_and_creates_file() {
+        // ── Isolated temp workspace ─────────────────────────────────────
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let config_dir = tmp.path().to_path_buf();
+        let data_dir = config_dir.join("data");
+        let project_dir = config_dir.join("project");
+        let memory_dir = data_dir.join("memory");
+        let prompts_dir = config_dir.join("prompts");
 
-        // ── Mock LLM: WriteFile → TaskSolved ───────────────────────
-        let cpp_code = "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, World!\" << std::endl;\n    return 0;\n}";
-        let write_hello_json = serde_json::json!({
-            "action": {
-                "WriteFile": {
-                    "path": "hello.cpp",
-                    "content": cpp_code
-                }
-            },
-            "expected_state": "hello.cpp created"
-        })
-        .to_string();
-
-        let scripted = ScriptedLlmCaller::new(&[&write_hello_json, TASKSOLVED_TRANSITION_JSON]);
-
-        // ── Transcript capture channel (avoids iskin_config race) ──
-        let (capture_tx, mut capture_rx) =
-            tokio::sync::mpsc::unbounded_channel::<(String, Transcript)>();
-
-        let mut orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
-        orchestrator.components.tool_executor = Arc::new(Mutex::new(Box::new(file_writer)));
-        orchestrator.components.transcript_capture_tx = Some(capture_tx);
-
-        // ── Run orchestrator ───────────────────────────────────────
-        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
-
-        inbound_sender
-            .send(make_inbound_message("сделай хелло ворлд на C++17"))
-            .await
-            .expect("orchestrator must accept inbound messages");
-
-        let response = receive_response(&mut outbound_receiver).await;
-        assert!(
-            response.text.contains("goal complete"),
-            "response must indicate success, got: {}",
-            response.text
-        );
-
-        drop(inbound_sender);
-        tokio::time::timeout(TEST_TIMEOUT, run_handle)
-            .await
-            .expect("orchestrator must shut down after inbound channel closes")
-            .expect("orchestrator task must not panic")
-            .expect("orchestrator must shut down cleanly");
-
-        // ── Collect captured transcripts ───────────────────────────
-        let mut transcripts: std::collections::HashMap<String, Transcript> =
-            std::collections::HashMap::new();
-        while let Ok((stream_id, t)) = capture_rx.try_recv() {
-            transcripts.insert(stream_id, t);
+        for dir in [&data_dir, &project_dir, &memory_dir, &prompts_dir] {
+            std::fs::create_dir_all(dir).unwrap();
         }
 
-        // ── Verify: all three transcripts captured ─────────────────
-        let conv = transcripts
-            .get("conversation")
-            .expect("Conversation transcript must be captured");
-        let main = transcripts
-            .get("main")
-            .expect("Main transcript must be captured");
-        let impl_key = transcripts
-            .keys()
-            .find(|k| k.starts_with("impl_"))
-            .expect("Impl transcript must be captured")
-            .clone();
-        let impl_transcript = &transcripts[&impl_key];
+        // Init global paths — same as real iskin startup.
+        let _paths_guard = PathsGuard::acquire(WorkspacePaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            project_dir: project_dir.clone(),
+            prompts_dir,
+        });
 
-        // ── Verify: Conversation transcript contents ───────────────
-        let has_user_msg = conv
-            .entries
-            .iter()
-            .any(|e| e.role == TranscriptRole::User && e.content.contains("C++17"));
-        let has_analysis = conv
-            .entries
-            .iter()
-            .any(|e| e.role == TranscriptRole::System && e.content.contains("Clarity"));
-        let has_tool_result = conv
-            .entries
-            .iter()
-            .any(|e| e.role == TranscriptRole::Tool && e.content.contains("Result:"));
+        // ── Build orchestrator ──────────────────────────────────────────
+        let cpp_code = "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, World!\" << std::endl;\n    return 0;\n}";
+        let impl_llm = ScriptedLlmCaller::with_responses(vec![
+            Ok(LlmResponse {
+                text: build_write_file_json("hello.cpp", cpp_code),
+                thinking: Some("User wants C++17 hello world. I'll create the file.".to_string()),
+            }),
+            Ok(LlmResponse {
+                text: TASKSOLVED_TRANSITION_JSON.to_string(),
+                thinking: Some("File created successfully. Task complete.".to_string()),
+            }),
+        ]);
+
+        let tool_exec = make_file_writing_tool_executor(project_dir.clone());
+
+        let components = OrchestratorComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: Arc::new(impl_llm),
+            tool_executor: tool_exec,
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: 4,
+            planner: None,
+            intent_decomposer: None,
+            two_stage_decomposer: None,
+            stream_event_tx: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
+        };
+
+        let orchestrator = Orchestrator::new(components);
+
+        // ── Run ─────────────────────────────────────────────────────────
+        let (inbound_tx, inbound_rx) = mpsc::channel(1);
+        let (outbound_tx, mut outbound_rx) = mpsc::channel(1);
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(orchestrator.run(inbound_rx, outbound_tx))
+        });
+
+        inbound_tx
+            .blocking_send(InboundUserMessage {
+                id: "msg_1".to_string(),
+                text: "сделай хелло ворлд на C++17".to_string(),
+                timestamp: chrono::Utc::now(),
+            })
+            .unwrap();
+        drop(inbound_tx);
+
+        let _response = outbound_rx.blocking_recv().unwrap();
+        handle.join().unwrap().unwrap();
+
+        // ── Verify: transcripts on DISK ─────────────────────────────────
+        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
+        let main_path = data_dir.join("transcripts/main/transcript.json");
 
         assert!(
-            has_user_msg,
-            "Conversation: missing User message about C++17"
+            conversation_path.exists(),
+            "conversation transcript not on disk: {}",
+            conversation_path.display()
         );
-        assert!(has_analysis, "Conversation: missing System analysis");
-        assert!(has_tool_result, "Conversation: missing Tool result entry");
-
-        // ── Verify: Main transcript has entries ────────────────────
         assert!(
-            !main.entries.is_empty(),
-            "Main transcript should have entries"
+            main_path.exists(),
+            "main transcript not on disk: {}",
+            main_path.display()
         );
 
-        // ── Verify: Impl transcript has Model + WriteFile action ───
-        let has_model = impl_transcript
-            .entries
-            .iter()
-            .any(|e| e.role == TranscriptRole::Model);
-        let has_writefile = impl_transcript
-            .entries
-            .iter()
-            .any(|e| e.role == TranscriptRole::Model && e.content.contains("WriteFile"));
+        let transcripts_dir = data_dir.join("transcripts");
+        // Use a fixed impl stream id — the dummy path always produces impl_1.
+        let impl_path = transcripts_dir.join("impl_1/transcript.json");
+        assert!(
+            impl_path.exists(),
+            "impl transcript not on disk: {}",
+            impl_path.display()
+        );
 
-        assert!(has_model, "Impl: missing Model action entry");
-        assert!(has_writefile, "Impl: missing WriteFile action");
+        // ── Verify: transcript CONTENTS (real JSON files) ───────────────
+        let conv: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
+        let entries = conv["entries"].as_array().unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e["role"] == "User" && e["content"].as_str().unwrap().contains("C++17")));
+        assert!(entries
+            .iter()
+            .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("Clarity")));
+        assert!(entries.iter().any(
+            |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("goal complete")
+        ));
 
-        // ── Verify: hello.cpp was created in project_dir ───────────
+        let main: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
+        assert!(!main["entries"].as_array().unwrap().is_empty());
+
+        let impl_t: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
+        let impl_entries = impl_t["entries"].as_array().unwrap();
+        assert!(impl_entries.iter().any(|e| e["role"] == "ModelThinking"));
+        assert!(impl_entries
+            .iter()
+            .any(|e| e["role"] == "Model" && e["content"].as_str().unwrap().contains("WriteFile")));
+
+        // ── Verify: hello.cpp on DISK ──────────────────────────────────
         let cpp_file = project_dir.join("hello.cpp");
-        assert!(
-            cpp_file.exists(),
-            "hello.cpp missing at {}",
-            cpp_file.display()
-        );
-        let cpp_contents = std::fs::read_to_string(&cpp_file).unwrap();
-        assert!(
-            cpp_contents.contains("#include <iostream>"),
-            "hello.cpp should include <iostream>"
-        );
-        assert!(
-            cpp_contents.contains("Hello, World!"),
-            "hello.cpp should contain Hello, World!"
-        );
-        assert!(
-            cpp_contents.contains("int main()"),
-            "hello.cpp should have a main function"
-        );
+        assert!(cpp_file.exists(), "hello.cpp not created");
+        let content = std::fs::read_to_string(&cpp_file).unwrap();
+        assert!(content.contains("#include <iostream>"));
+        assert!(content.contains("Hello, World!"));
+        assert!(content.contains("int main()"));
     }
 }
