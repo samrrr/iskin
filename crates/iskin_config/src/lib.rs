@@ -28,7 +28,7 @@ static PATHS: Mutex<Option<WorkspacePaths>> = Mutex::new(None);
 /// infrastructure paths — a programmer error that must surface immediately
 /// (P17), not be silently ignored.
 pub fn init_paths(paths: WorkspacePaths) {
-    let mut guard = PATHS.lock().expect("iskin_config paths mutex poisoned");
+    let guard = PATHS.lock().expect("iskin_config paths mutex poisoned");
     let already_set = guard.is_some();
     drop(guard);
     if already_set {
