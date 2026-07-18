@@ -140,11 +140,14 @@ From `stream-model.md` / `fact-feed.md`, already decided:
    unpinned messages first.
 2. **The recent tail survives.** The model needs its latest actions to reason
    about progress; compaction keeps a recent-token budget intact.
-3. **Compaction reports what it dropped.** This is a hard interface
-   requirement: the `FactFeed` must evict from `injected` every `FactId` whose
-   fact message existed only in dropped messages (invariant: `injected` ≡
-   facts currently visible). Without this report, an important fact shown once
-   early on could be suppressed forever while no longer being visible.
+3. **Compaction is oblivious to consumers.** Transcript messages carry
+   metadata (`fact_ids`: which facts this message mentions), and any state
+   like "facts currently known to the stream" is **derived by scanning the
+   surviving window**, never maintained incrementally. So compaction just
+   drops old messages — no reporting contract, no eviction events, nothing to
+   keep in sync. A fact whose carrier message fell out of the window vanishes
+   from the next scan automatically and becomes eligible for re-injection
+   (decided with Nikita, 2026-07-18; details in `fact-feed.md`).
 4. **The UI is unaffected.** Compaction changes the *model's visible window*,
    never the stored stream history. The Web UI keeps showing the full
    transcript, including everything the model can no longer see.
@@ -160,8 +163,9 @@ Two strategies for the messages being removed:
 
 IskIn has a structural advantage here that chat-loop agents lack: **the durable
 outcomes of old messages are supposed to live in the world model as facts**
-(Layer 7 records them; the feed re-injects them when relevant — and eviction on
-compaction makes re-injection possible). So dropped history is not gone, it is
+(Layer 7 records them; the feed re-injects them when relevant — and since
+visibility is rescanned from the surviving window, re-injection after
+compaction happens automatically). So dropped history is not gone, it is
 *demoted* from verbatim transcript to structured memory. This makes plain
 dropping much safer for us than for a history-only agent, and is exactly the
 division of labor the architecture intends: transcript = short-term working
@@ -181,8 +185,10 @@ step can be added later if practice shows facts alone lose too much.
 - **R3 — Compaction is a discrete event.** High-water trigger, large step to a
   low-water mark, oldest-unpinned-first, pinned context and recent tail
   intact.
-- **R4 — Compaction reports dropped message IDs.** Consumers (FactFeed
-  eviction, UI markers, metrics) rely on this contract.
+- **R4 — Derived state over maintained state.** Messages carry fact
+  annotations (`fact_ids`); anything like "facts visible in this stream" is
+  recomputed by scanning the current window, never tracked via events.
+  Compaction stays oblivious: it drops messages and owes nobody a report.
 - **R5 — New information is appended, never patched.** Updated facts,
   corrections, and status changes enter as new messages.
 - **R6 — Model window ≠ stored history.** Storage and UI keep everything;

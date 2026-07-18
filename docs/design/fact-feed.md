@@ -62,15 +62,20 @@ system: RELEVANT FACTS:
 2. **Batch size:** up to N facts per injection (config, default 10). Fewer is
    fine; zero → no fact message inserted at all.
 3. **Each fact appears at most once in the *current context window*, not once
-   per stream lifetime.** The stream keeps an `injected: HashSet<FactId>` that
-   mirrors which fact messages are *still visible* in the transcript. When
-   compaction drops old messages, every fact that lived only in the dropped
-   messages is **evicted from the set** and becomes eligible for re-injection.
-   Otherwise a fact mentioned once at the start would be suppressed forever —
-   no matter how important — purely because the set remembers a message the
-   model can no longer see. Invariant: `injected` ≡ facts currently present in
-   the visible window. (Open question: re-inject when the fact's
-   statement/confidence changed materially since injection.)
+   per stream lifetime — and this is derived state, not maintained state
+   (decided with Nikita, 2026-07-18).** Every transcript message carries a
+   metadata array `fact_ids: Vec<FactId>` — which facts this message mentions
+   (for injected fact messages: exactly the facts in the batch). The set of
+   facts known to the stream *right now* is computed by **scanning the
+   messages of the current visible window** and unioning their `fact_ids`.
+   There is no separately maintained `injected` set and no synchronization
+   contract: compaction simply drops old messages and neither knows nor cares
+   about facts. A fact whose only carrier message fell out of the window
+   disappears from the scan result automatically and becomes eligible for
+   re-injection. Single source of truth (the transcript itself), self-healing
+   on every rescan — strictly more stable than event-driven eviction.
+   (Open question: re-inject when the fact's statement/confidence changed
+   materially since injection.)
 4. **Relevance is dynamic, not goal-static.** Selection matches facts against
    what the model was thinking about *recently* — the last thinking block,
    the last tool calls and their arguments/results, the entities they touched —
@@ -111,7 +116,8 @@ search:
 3. **Code** runs that query against the fact store (keyword/text match; BM25
    via tantivy when it lands, simple token overlap first) and ranks candidates
    by relevance.
-4. Facts already issued (present in `injected`) are struck from the list.
+4. Facts already visible (present in the `visible_facts` scan of the current
+   window) are struck from the list.
 5. Up to `batch_size` (default 10) of the remaining facts are appended to the
    transcript as a fact message.
 
@@ -120,15 +126,16 @@ be replaced by something deterministic (entity overlap from tool-call
 arguments, embeddings, graph traversal), but that replacement is an open
 question, not a plan.
 
-Per stream, a `FactFeed` object:
+Per stream, a `FactFeed` object (stateless w.r.t. injected facts — the
+visible set is recomputed from message metadata each time):
 
 ```
 FactFeed {
-    injected: HashSet<FactId>,
     batch_size: usize,          // config, default 10
 }
 
-fn next_batch(transcript_tail, goal, store, graph) -> Vec<Fact>
+fn visible_facts(window: &[Message]) -> HashSet<FactId>   // scan + union fact_ids
+fn next_batch(transcript_tail, goal, store, graph, visible) -> Vec<Fact>
 ```
 
 Supporting signals the ranking can also use (existing `PushSelector` machinery:
@@ -137,7 +144,7 @@ fresh / trusted / hot / best, plus entity graph):
 - entity overlap: entities referenced by recent tool calls (file paths, hosts,
   programs) mapped to `EntityId` → facts bound to those entities and their
   graph neighbors score up (P25 — facts bind to entities);
-- already-injected facts are excluded before ranking.
+- facts already visible in the window are excluded before ranking.
 
 ## What This Changes Architecturally
 
@@ -178,8 +185,9 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
   only mentioned in comments/docs; the current `run_once` rebuilds the prompt
   each step, there is no accumulated transcript at all, and nothing handles
   hitting the model context limit). Persistent-chat Impl streams make
-  compaction a real prerequisite, and it must report *which messages were
-  dropped* so the feed can evict their facts from `injected`.
+  compaction a real prerequisite. Thanks to per-message `fact_ids` metadata it
+  needs no fact-awareness at all: drop messages, done — the next
+  `visible_facts` scan reflects the new window.
 - Token budget: 10 facts × every tool call grows the transcript; need a cap or
   compaction rule for old fact messages.
 - Whether `touch` (hot-score bump) should count feed injections, initial-prompt
@@ -187,5 +195,5 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
 
 ## See also
 
-- [LLM & KV-cache](llm-and-cache.md) — append-only rule, prefix caching, and
-  the compaction contract (dropped-message reporting for `injected` eviction).
+- [LLM & KV-cache](llm-and-cache.md) — append-only rule, prefix caching,
+  compaction rules, and why fact visibility is derived from message metadata.
