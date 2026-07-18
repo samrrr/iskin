@@ -683,10 +683,11 @@ async fn run_conversation_stream(
             entities,
         };
 
-        // Record the forwarding action — equivalent to a tool call in Impl.
+        // Record the forwarding as a tool call — same semantics as
+        // WriteFile/RunCommand in Impl streams.
         transcript.push(TranscriptEntry {
-            role: TranscriptRole::Model,
-            content: format!("Forwarding to Main: {}", intent_text),
+            role: TranscriptRole::Tool,
+            content: format!("Sent to Main: {}", intent_text),
             timestamp: current_unix_timestamp(),
             injected_fact_ids: vec![],
         });
@@ -3901,7 +3902,7 @@ mod tests {
             .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("Clarity")));
         assert!(entries.iter().any(|e| e["role"] == "ModelThinking"));
         assert!(entries.iter().any(
-            |e| e["role"] == "Model" && e["content"].as_str().unwrap().contains("Forwarding to Main")
+            |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("Sent to Main")
         ));
         assert!(entries.iter().any(
             |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("goal complete")
