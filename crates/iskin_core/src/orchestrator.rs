@@ -464,6 +464,26 @@ async fn run_conversation_stream(
                 }
                 Ok(DecomposerDecision::Clarify(question)) => {
                     clarification_rounds += 1;
+                    // Record analysis even for clarification — the user
+                    // should see the system's interpretation of their request.
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::System,
+                        content: format!(
+                            "Intent analysis: needs clarification\nRaw message: {}",
+                            user_message.text
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::ModelThinking,
+                        content: format!(
+                            "Request is ambiguous — asking clarification: {}",
+                            question
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
                     transcript.push(TranscriptEntry {
                         role: TranscriptRole::Model,
                         content: question.clone(),
@@ -472,6 +492,22 @@ async fn run_conversation_stream(
                     });
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
+                        transcript.push(TranscriptEntry {
+                            role: TranscriptRole::System,
+                            content: format!(
+                                "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
+                            ),
+                            timestamp: current_unix_timestamp(),
+                            injected_fact_ids: vec![],
+                        });
+                        transcript.push(TranscriptEntry {
+                            role: TranscriptRole::ModelThinking,
+                            content:
+                                "Too many clarification rounds — falling back to raw forwarding."
+                                    .to_string(),
+                            timestamp: current_unix_timestamp(),
+                            injected_fact_ids: vec![],
+                        });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -491,6 +527,21 @@ async fn run_conversation_stream(
                         LogLevel::Error,
                         "[two_stage_decomposer] decompose error: {error}; forwarding raw message"
                     );
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::System,
+                        content: format!(
+                            "Intent analysis: decomposer error ({error}), forwarding raw message"
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::ModelThinking,
+                        content: "Decomposer unavailable — falling back to raw forwarding."
+                            .to_string(),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
                     history.clear();
                     clarification_rounds = 0;
                     (user_message.text.clone(), Vec::new())
@@ -547,6 +598,24 @@ async fn run_conversation_stream(
                 IntentResult::Clarify(question) => {
                     clarification_rounds += 1;
                     transcript.push(TranscriptEntry {
+                        role: TranscriptRole::System,
+                        content: format!(
+                            "Intent analysis: needs clarification\nRaw message: {}",
+                            user_message.text
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
+                    transcript.push(TranscriptEntry {
+                        role: TranscriptRole::ModelThinking,
+                        content: format!(
+                            "Request is ambiguous — asking clarification: {}",
+                            question
+                        ),
+                        timestamp: current_unix_timestamp(),
+                        injected_fact_ids: vec![],
+                    });
+                    transcript.push(TranscriptEntry {
                         role: TranscriptRole::Model,
                         content: question.clone(),
                         timestamp: current_unix_timestamp(),
@@ -556,6 +625,22 @@ async fn run_conversation_stream(
                         // Cap reached — give up clarifying, forward the raw
                         // message to Main instead (P17).
                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
+                        transcript.push(TranscriptEntry {
+                            role: TranscriptRole::System,
+                            content: format!(
+                                "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
+                            ),
+                            timestamp: current_unix_timestamp(),
+                            injected_fact_ids: vec![],
+                        });
+                        transcript.push(TranscriptEntry {
+                            role: TranscriptRole::ModelThinking,
+                            content:
+                                "Too many clarification rounds — falling back to raw forwarding."
+                                    .to_string(),
+                            timestamp: current_unix_timestamp(),
+                            injected_fact_ids: vec![],
+                        });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
