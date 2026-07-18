@@ -214,6 +214,38 @@ fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: Str
     }
 }
 
+/// Send a terminal [`StreamEvent::StreamStatus`] for an Impl stream.
+///
+/// Wire this before every `return` in [`execute_impl_job_inner`] so the Web
+/// UI can transition the stream icon from a pulsing "running" state to a
+/// terminal state (`completed`, `failed`, or `escalated`).
+fn send_terminal_status(
+    stream_events: &Option<broadcast::Sender<StreamEvent>>,
+    stream_id: &Option<String>,
+    result: &StepResult,
+) {
+    if let (Some(tx), Some(id)) = (stream_events.as_ref(), stream_id.as_deref()) {
+        let status = match result {
+            StepResult::Success { description, .. } => StreamEventStatus::Completed {
+                summary: description.clone(),
+            },
+            StepResult::Failure { reason, .. } => StreamEventStatus::Failed {
+                reason: reason.clone(),
+            },
+            StepResult::Escalated { question, .. } => StreamEventStatus::Escalated {
+                question: question.clone(),
+            },
+        };
+        emit_stream_event(
+            Some(tx),
+            StreamEvent::StreamStatus {
+                stream_id: id.to_string(),
+                status,
+            },
+        );
+    }
+}
+
 impl Orchestrator {
     /// Build the orchestrator from pre-wired components.
     ///
@@ -1129,22 +1161,26 @@ fn execute_impl_job_inner(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step}: storage failure, aborting: {e}"
                 );
-                return StepResult::Failure {
+                let result = StepResult::Failure {
                     description: "Impl stream aborted on a storage failure".to_string(),
                     reason: e.to_string(),
                     recoverable: false,
                 };
+                send_terminal_status(&stream_events, &job.stream_id, &result);
+                return result;
             }
             Err(IskinError::Unavailable(e)) => {
                 iskin_logger::log!(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step}: LLM unavailable, aborting: {e}"
                 );
-                return StepResult::Failure {
+                let result = StepResult::Failure {
                     description: "LLM API is unavailable".to_string(),
                     reason: e.to_string(),
                     recoverable: true,
                 };
+                send_terminal_status(&stream_events, &job.stream_id, &result);
+                return result;
             }
             Err(error) => {
                 iskin_logger::log!(
@@ -1164,7 +1200,13 @@ fn execute_impl_job_inner(
 
         // 4. Parse response: thinking + action.
         let (thinking_text, transition) = match parse_transition(&response.text) {
-            Ok(transition) => (response.thinking, transition),
+            Ok(transition) => {
+                // Fall back to the raw response text when the model doesn't
+                // emit a separate `reasoning_content` field (e.g. non-reasoner
+                // models). Every step should have visible thinking in the Web UI.
+                let thinking = response.thinking.or_else(|| Some(response.text.clone()));
+                (thinking, transition)
+            }
             Err(error) => {
                 let preview: String = response.text.chars().take(500).collect();
                 iskin_logger::log!(
@@ -1259,23 +1301,29 @@ fn execute_impl_job_inner(
         // 8. Check termination.
         match action {
             Action::TaskSolved { summary } => {
-                return StepResult::Success {
+                let result = StepResult::Success {
                     description: summary.clone(),
                     artifacts,
                 };
+                send_terminal_status(&stream_events, &job.stream_id, &result);
+                return result;
             }
             Action::InsufficientData { question } => {
-                return StepResult::Escalated {
+                let result = StepResult::Escalated {
                     description: format!("Need more information: {question}"),
                     question: question.clone(),
                 };
+                send_terminal_status(&stream_events, &job.stream_id, &result);
+                return result;
             }
             Action::TaskFailed { reason } => {
-                return StepResult::Failure {
+                let result = StepResult::Failure {
                     description: format!("Task failed: {reason}"),
                     reason: reason.clone(),
                     recoverable: false,
                 };
+                send_terminal_status(&stream_events, &job.stream_id, &result);
+                return result;
             }
             _ => { /* continue */ }
         }
@@ -1290,10 +1338,12 @@ fn execute_impl_job_inner(
                 "IskIn wants to: {}. Reason: {reason}. Allow?",
                 action_summary(action)
             );
-            return StepResult::Escalated {
+            let result = StepResult::Escalated {
                 description,
                 question,
             };
+            send_terminal_status(&stream_events, &job.stream_id, &result);
+            return result;
         }
 
         if let Action::WriteFile { path, .. } = action {
@@ -1301,11 +1351,13 @@ fn execute_impl_job_inner(
         }
     }
 
-    StepResult::Failure {
+    let result = StepResult::Failure {
         description: format!("Goal not complete after {max_impl_steps} step(s)"),
         reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
-    }
+    };
+    send_terminal_status(&stream_events, &job.stream_id, &result);
+    result
 }
 
 /// Build pinned transcript entries from a [`iskin_types::PinnedContext`].
@@ -1422,7 +1474,14 @@ fn action_type_name(action: &Action) -> &'static str {
 fn action_summary(action: &Action) -> String {
     match action {
         Action::ReadFile { path } => format!("ReadFile {path}"),
-        Action::WriteFile { path, .. } => format!("WriteFile {path}"),
+        Action::WriteFile { path, content } => {
+            let preview: String = content.chars().take(100).collect();
+            if content.len() > 100 {
+                format!("WriteFile {path}: \"{preview}...\"")
+            } else {
+                format!("WriteFile {path}: \"{preview}\"")
+            }
+        }
         Action::ListDirectory { path } => format!("ListDirectory {path}"),
         Action::RunCommand { command } => format!("RunCommand `{command}`"),
         Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
