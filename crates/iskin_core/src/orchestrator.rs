@@ -1714,7 +1714,7 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
 /// When the model emits a separate `reasoning_content` field (e.g. DeepSeek
 /// reasoner), that is used directly. Otherwise, the JSON block is removed
 /// from `response.text` and whatever remains is returned as thinking.
-fn extract_thinking_text(response: &LlmResponse, transition: &Transition) -> Option<String> {
+fn extract_thinking_text(response: &LlmResponse, _transition: &Transition) -> Option<String> {
     // If the LLM provided separate reasoning, use it.
     if let Some(ref thinking) = response.thinking {
         if !thinking.trim().is_empty() {
