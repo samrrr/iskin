@@ -594,9 +594,18 @@ async fn run_conversation_stream(
 
         let request = IntentRequest {
             inbound_message_id: user_message.id.clone(),
-            intent_text,
+            intent_text: intent_text.clone(),
             entities,
         };
+
+        // Record the forwarding action — equivalent to a tool call in Impl.
+        transcript.push(TranscriptEntry {
+            role: TranscriptRole::Model,
+            content: format!("Forwarding to Main: {}", intent_text),
+            timestamp: current_unix_timestamp(),
+            injected_fact_ids: vec![],
+        });
+
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
             persist_transcript("conversation", &transcript);
