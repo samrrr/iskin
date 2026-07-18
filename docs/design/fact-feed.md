@@ -43,15 +43,15 @@ Target picture of a stream transcript:
 [stream goal]
 model: thinking block → tool call (read_file src/lib.rs)
 tool: result
-system: RELEVANT FACTS:
-  - [environment] clang is not installed on this machine (conf 0.9, ~2 days old)
-  - [project] iskin_tools enforces resolve_safe path checks (conf 1.0, ~1 hour old)
-  - [project] tests live in crates/iskin/tests/ (conf 0.8, ~10 days old)
+system @ 2026-07-18 00:35 UTC: RELEVANT FACTS:
+  - [environment] clang is not installed on this machine (conf 0.9, rec 2026-07-16 21:04)
+  - [project] iskin_tools enforces resolve_safe path checks (conf 1.0, rec 2026-07-17 23:12)
+  - [project] tests live in crates/iskin/tests/ (conf 0.8, rec 2026-07-08 14:30)
   ... up to 10 facts ...
 model: next thinking block → tool call
 tool: result
-system: RELEVANT FACTS:
-  - [experience] last cargo build failed on missing import (conf 0.7, ~1 hour old)
+system @ 2026-07-18 00:41 UTC: RELEVANT FACTS:
+  - [experience] last cargo build failed on missing import (conf 0.7, rec 2026-07-17 23:58)
   ... only facts NOT injected before ...
 ```
 
@@ -89,18 +89,34 @@ system: RELEVANT FACTS:
 One line per fact:
 
 ```
-- [<type>] <statement> (conf <0.0–1.0>, <coarse age>)
+- [<type>] <statement> (conf <0.0–1.0>, rec <recorded_at, UTC, minute precision>)
 ```
 
 - **Type** — where the fact belongs: project / environment / experience /
   rule / instruction / belief. Derived from `FactKind` (+ `FactSource` for the
   project-vs-environment split: `EnvObserved` → environment). Exact mapping TBD.
 - **Confidence** — the stored 0.0–1.0 value, rendered as-is.
-- **Coarse age** — bucketed, precision explicitly unimportant; the model only
-  needs a feel for staleness:
-  `just now` (<10 min) / `~1 hour` / `~N hours` / `~1 day` / `~N days` /
-  `~1 week` / `~1 month` / `~N months` / `~1 year+`.
-  Computed from `recorded_at`.
+- **Absolute `recorded_at` timestamp, never relative age (decided with
+  Nikita, 2026-07-18).** An earlier draft rendered coarse relative age
+  ("just now", "~1 hour") — rejected: messages are immutable (append-only),
+  so a relative age is true at write time and silently wrong ever after, and
+  we cannot go back and update "just now" in an old message. Absolute stamps
+  never rot.
+
+## Time and Staleness
+
+- **Every injected fact message is stamped with its injection time**
+  (`system @ <UTC timestamp>: RELEVANT FACTS:`); the same convention applies
+  to other appended message types (user input, tool results).
+- **The model infers "now" from the newest message's timestamp** and derives
+  staleness by comparing stamps: a fact message that has drifted deep into
+  the transcript reads as correspondingly old — automatically, with zero
+  edits to history. This is the same solution OpenClaw uses (an envelope
+  timestamp on every message).
+- **No current-time field anywhere in the stable prefix** (pinned context,
+  system prompt) — that would bust the KV-cache every call (see
+  `llm-and-cache.md` R2). Time enters the transcript only inside appended
+  messages.
 
 ## Selection Sketch
 

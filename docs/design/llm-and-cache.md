@@ -101,6 +101,17 @@ Hence the discipline:
   normal operation. Cleaning up the transcript is exclusively the job of
   compaction (below), which is a deliberate, rare event.
 
+**Time in an append-only transcript (decided 2026-07-18).** Because messages
+are immutable, any *relative* time rendered into a message ("just now",
+"~1 hour old") silently rots as the transcript ages — true at write time,
+wrong forever after, and unfixable without busting the cache. The compatible
+scheme: every *appended message* carries its own absolute UTC timestamp, and
+facts render absolute `recorded_at` stamps instead of relative ages. The
+model infers "now" from the newest message's stamp and derives staleness by
+comparison — old fact messages then correctly read as old, with zero edits to
+history. (OpenClaw solves this identically: an envelope timestamp on each
+message.) Details: `fact-feed.md` § Time and Staleness.
+
 This also explains why we don't rebuild the prompt from scratch each step
 (the pre-M2 `run_once` did exactly that): a freshly assembled prompt with
 re-ranked facts is a near-total cache miss every call, *and* it destroys the
@@ -191,6 +202,10 @@ step can be added later if practice shows facts alone lose too much.
   Compaction stays oblivious: it drops messages and owes nobody a report.
 - **R5 — New information is appended, never patched.** Updated facts,
   corrections, and status changes enter as new messages.
+- **R7 — Absolute timestamps only.** Appended messages carry their own UTC
+  stamp; rendered content never contains relative time ("just now",
+  "~1 hour"), because immutable messages make relative time rot. The model
+  derives staleness by comparing stamps against the newest message.
 - **R6 — Model window ≠ stored history.** Storage and UI keep everything;
   compaction only shapes what the model sees.
 
