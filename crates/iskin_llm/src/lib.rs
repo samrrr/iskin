@@ -742,4 +742,65 @@ mod tests {
             HttpRetryDecision::NonRetryable
         );
     }
+
+    // -----------------------------------------------------------------------
+    // Thinking level tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_request_body_with_max_thinking_effort() {
+        let settings = LayerSettings {
+            thinking: iskin_types::config::ThinkingLevel::Max,
+            model: "deepseek-v4-pro".to_string(),
+            temperature: 0.0,
+        };
+        let body = build_chat_completion_request_body(&settings, "test prompt", 100);
+        let json = serde_json::to_string(&body).unwrap();
+        assert!(
+            json.contains("\"reasoning_effort\":\"max\""),
+            "Max thinking should use 'max' effort"
+        );
+        assert!(
+            json.contains("\"thinking\":{\"type\":\"enabled\"}"),
+            "Max thinking should enable thinking"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // reasoning_content parsing tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_response_with_reasoning_content() {
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "9.11 is greater than 9.8",
+                    "reasoning_content": "Let me compare these numbers. 9.11 has two decimal places..."
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert_eq!(response.text, "9.11 is greater than 9.8");
+        assert_eq!(
+            response.thinking.as_deref(),
+            Some("Let me compare these numbers. 9.11 has two decimal places...")
+        );
+    }
+
+    #[test]
+    fn test_parse_response_without_reasoning_content() {
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Hello, world!"
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert_eq!(response.text, "Hello, world!");
+        assert!(response.thinking.is_none());
+    }
 }
