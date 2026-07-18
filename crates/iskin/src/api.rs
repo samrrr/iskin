@@ -288,6 +288,7 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
         let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
         if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
             eprintln!("iskin orchestrator stopped: {e}");
+            iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
         }
     })
 }

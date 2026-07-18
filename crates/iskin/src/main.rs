@@ -84,6 +84,11 @@ struct UserConfig {
 #[tokio::main]
 async fn main() {
     iskin_logger::init(LOG_FILE_PATH);
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "iskin v{} starting",
+        env!("CARGO_PKG_VERSION")
+    );
 
     let cli = Cli::parse();
 
@@ -92,12 +97,14 @@ async fn main() {
             Ok(config) => config,
             Err(message) => {
                 eprintln!("iskin demo: {message}");
+                iskin_logger::log!(iskin_logger::Level::Error, "demo config error: {message}");
                 std::process::exit(2);
             }
         };
 
         if let Err(error) = run_demo(&user_config, cli.workspace.as_str()).await {
             eprintln!("iskin demo failed: {error}");
+            iskin_logger::log!(iskin_logger::Level::Error, "demo failed: {error}");
             std::process::exit(1);
         }
     } else {
@@ -105,6 +112,7 @@ async fn main() {
             Ok(config) => config,
             Err(message) => {
                 eprintln!("iskin server: {message}");
+                iskin_logger::log!(iskin_logger::Level::Error, "config error: {message}");
                 std::process::exit(2);
             }
         };
@@ -113,6 +121,10 @@ async fn main() {
             Ok(components) => components,
             Err(error) => {
                 eprintln!("iskin server: failed to build orchestrator: {error}");
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "failed to build orchestrator: {error}"
+                );
                 std::process::exit(1);
             }
         };
@@ -123,17 +135,26 @@ async fn main() {
 
         println!("iskin Web UI listening on http://{bind_address}");
         println!("iskin WebSocket API listening on ws://{bind_address}/ws");
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "listening on {bind_address} (HTTP + WS)"
+        );
 
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
             Ok(listener) => listener,
             Err(error) => {
                 eprintln!("iskin: cannot bind {bind_address}: {error}");
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "cannot bind {bind_address}: {error}"
+                );
                 std::process::exit(1);
             }
         };
 
         if let Err(error) = axum::serve(listener, router).await {
             eprintln!("iskin: server error: {error}");
+            iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
             std::process::exit(1);
         }
     }
