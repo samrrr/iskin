@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
+use iskin_logger::Level as LogLevel;
 use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
@@ -328,6 +329,7 @@ async fn run_conversation_stream(
                 Some(message) => message,
                 None => {
                     eprintln!("[orchestrator::conversation] inbound channel closed; shutting down");
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
                     return;
                 }
             },
@@ -335,12 +337,14 @@ async fn run_conversation_stream(
                 eprintln!(
                     "[orchestrator::conversation] main stream terminated while idle; shutting down"
                 );
+                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while idle; shutting down");
                 return;
             },
             () = outbound.closed() => {
                 eprintln!(
                     "[orchestrator::conversation] outbound channel closed; shutting down"
                 );
+                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
                 return;
             },
         };
@@ -373,6 +377,7 @@ async fn run_conversation_stream(
                              forwarding raw message to Main",
                             MAX_CLARIFICATION_ROUNDS
                         );
+                        iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -384,6 +389,7 @@ async fn run_conversation_stream(
                                 "[orchestrator::conversation] outbound channel closed while \
                                  sending clarification; shutting down"
                             );
+                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending clarification; shutting down");
                             return;
                         }
                         continue;
@@ -391,6 +397,10 @@ async fn run_conversation_stream(
                 }
                 Err(error) => {
                     eprintln!(
+                        "[two_stage_decomposer] decompose error: {error}; forwarding raw message"
+                    );
+                    iskin_logger::log!(
+                        LogLevel::Error,
                         "[two_stage_decomposer] decompose error: {error}; forwarding raw message"
                     );
                     history.clear();
@@ -427,6 +437,7 @@ async fn run_conversation_stream(
                              forwarding raw message to Main",
                             MAX_CLARIFICATION_ROUNDS
                         );
+                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -440,6 +451,7 @@ async fn run_conversation_stream(
                                 "[orchestrator::conversation] outbound channel closed while \
                                  sending clarification; shutting down"
                             );
+                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending clarification; shutting down");
                             return;
                         }
                         continue;
@@ -461,6 +473,7 @@ async fn run_conversation_stream(
                  for message '{}'; shutting down",
                 user_message.id
             );
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
             return;
         }
 
@@ -470,6 +483,7 @@ async fn run_conversation_stream(
                  outcome for message '{}'; shutting down",
                 user_message.id
             );
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated before reporting outcome for message '{}'; shutting down", user_message.id);
             return;
         };
         if outcome.inbound_message_id != user_message.id {
@@ -481,12 +495,17 @@ async fn run_conversation_stream(
                  '{}', got '{}'; shutting down",
                 user_message.id, outcome.inbound_message_id
             );
+            iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
             return;
         }
 
         let response = build_outbound_response(&outcome.step_result);
         if outbound.send(response).await.is_err() {
             eprintln!("[orchestrator::conversation] outbound channel closed; shutting down");
+            iskin_logger::log!(
+                LogLevel::Warning,
+                "[orchestrator::conversation] outbound channel closed; shutting down"
+            );
             return;
         }
     }
@@ -533,6 +552,7 @@ async fn run_main_stream(
                 Some(intent) => intent,
                 None => {
                     eprintln!("[orchestrator::main] conversation stream closed; shutting down");
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::main] conversation stream closed; shutting down");
                     return;
                 }
             },
@@ -590,6 +610,7 @@ async fn run_main_stream(
                 "[orchestrator::main] conversation stream closed while reporting an outcome; \
                  shutting down"
             );
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::main] conversation stream closed while reporting outcome; shutting down");
             return;
         }
     }
@@ -620,6 +641,10 @@ async fn execute_plan_leaves(
             eprintln!(
                 "[orchestrator::main] root is not a group in planner output; \
                  this is a bug in Planner::plan"
+            );
+            iskin_logger::log!(
+                LogLevel::Critical,
+                "[orchestrator::main] root is not a group in planner output; bug in Planner::plan"
             );
             return Some(StepResult::Failure {
                 description: "Planning failed: malformed plan graph".to_string(),
@@ -711,6 +736,10 @@ async fn execute_plan_leaves(
             Ok(pair) => pair,
             Err(recv_error) => {
                 eprintln!(
+                    "[orchestrator::main] Impl worker dropped its oneshot sender: {recv_error}"
+                );
+                iskin_logger::log!(
+                    LogLevel::Error,
                     "[orchestrator::main] Impl worker dropped its oneshot sender: {recv_error}"
                 );
                 // The blocking task panicked. Since we don't know which leaf
@@ -955,6 +984,11 @@ fn leaf_goal_text(
                  this is a bug in Planner::plan",
                 leaf_id.0
             );
+            iskin_logger::log!(
+                LogLevel::Critical,
+                "[orchestrator::main] leaf '{}' not found in plan nodes; bug in Planner::plan",
+                leaf_id.0
+            );
             leaf_id.0.clone()
         }
     }
@@ -1139,6 +1173,10 @@ fn execute_impl_job_inner(
             Ok(response) => response,
             Err(IskinError::Storage(e)) => {
                 eprintln!("[orchestrator::transcript] step {step}: storage failure, aborting: {e}");
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[orchestrator::transcript] step {step}: storage failure, aborting: {e}"
+                );
                 return StepResult::Failure {
                     description: "Impl stream aborted on a storage failure".to_string(),
                     reason: e.to_string(),
@@ -1147,6 +1185,10 @@ fn execute_impl_job_inner(
             }
             Err(IskinError::Unavailable(e)) => {
                 eprintln!("[orchestrator::transcript] step {step}: LLM unavailable, aborting: {e}");
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[orchestrator::transcript] step {step}: LLM unavailable, aborting: {e}"
+                );
                 return StepResult::Failure {
                     description: "LLM API is unavailable".to_string(),
                     reason: e.to_string(),
@@ -1155,6 +1197,10 @@ fn execute_impl_job_inner(
             }
             Err(error) => {
                 eprintln!("[orchestrator::transcript] step {step} failed: {error}");
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[orchestrator::transcript] step {step} failed: {error}"
+                );
                 let now = current_unix_timestamp();
                 transcript.push(TranscriptEntry {
                     role: TranscriptRole::System,
@@ -1171,6 +1217,10 @@ fn execute_impl_job_inner(
             Ok(transition) => (response.thinking, transition),
             Err(error) => {
                 eprintln!("[orchestrator::transcript] step {step}: parse error: {error}");
+                iskin_logger::log!(
+                    LogLevel::Warning,
+                    "[orchestrator::transcript] step {step}: parse error: {error}"
+                );
                 let now = current_unix_timestamp();
                 transcript.push(TranscriptEntry {
                     role: TranscriptRole::System,
@@ -1226,6 +1276,10 @@ fn execute_impl_job_inner(
             Ok(result) => result,
             Err(error) => {
                 eprintln!("[orchestrator::transcript] step {step}: tool error: {error}");
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[orchestrator::transcript] step {step}: tool error: {error}"
+                );
                 let now = current_unix_timestamp();
                 transcript.push(TranscriptEntry {
                     role: TranscriptRole::Tool,

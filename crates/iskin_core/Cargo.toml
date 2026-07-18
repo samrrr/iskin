@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 chrono.workspace = true
 iskin_config.workspace = true
+iskin_logger.workspace = true
 iskin_prompts.workspace = true
 iskin_types.workspace = true
 serde.workspace = true

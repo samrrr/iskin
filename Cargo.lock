@@ -871,6 +871,7 @@ dependencies = [
  "chrono",
  "futures",
  "iskin_config",
+ "iskin_logger",
  "iskin_prompts",
  "iskin_types",
  "serde",

@@ -1,0 +1,155 @@
+//! Integration test for iskin_logger — verifies file output, multi-level
+//! logging, and the uninitialised fallback path.
+//!
+//! The logger is a process-global singleton (OnceLock), so all test logic
+//! touching `init` must run in one `#[test]` function — parallel tests
+//! would race on `init` (same approach as iskin_logger's own unit tests).
+
+use std::io::Read;
+use std::panic;
+
+use iskin_logger::{self, log, Level};
+
+/// Full lifecycle: init → log at all levels → read-back → verify.
+///
+/// Also covers: pre-init stderr fallback, second-init panic, emit direct
+/// call, and multi-write persistence within a single init session.
+#[test]
+fn integration_logger_full_lifecycle() {
+    let path = "/tmp/iskin-integration-logger-test.log";
+    let _ = std::fs::remove_file(path);
+
+    // ── 1. Logging before init produces stderr, NOT file ──────────
+    log!(Level::Info, "pre-init info message");
+
+    assert!(
+        !std::path::Path::new(path).exists(),
+        "log file must NOT exist before init()"
+    );
+
+    // ── 2. Init opens the file ────────────────────────────────────
+    iskin_logger::init(path);
+
+    // Verify file was created.
+    assert!(
+        std::path::Path::new(path).exists(),
+        "log file must exist after init()"
+    );
+
+    // ── 3. Log messages at every level ────────────────────────────
+    log!(Level::Debug, "debug message with {}", "arg");
+    log!(Level::Info, "info message {}", 1);
+    log!(Level::Warning, "warn: {} > {}", 5, 3);
+    log!(Level::Error, "error: {} not found", "foo");
+    log!(Level::Critical, "critical: system halted");
+
+    // ── 4. Read back and verify ───────────────────────────────────
+    let mut contents = String::new();
+    std::fs::File::open(path)
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+
+    assert!(
+        contents.contains("\"debug message with arg\""),
+        "should contain DEBUG entry"
+    );
+    assert!(
+        contents.contains("\"info message 1\""),
+        "should contain INFO entry"
+    );
+    assert!(
+        contents.contains("\"warn: 5 > 3\""),
+        "should contain WARN entry"
+    );
+    assert!(
+        contents.contains("\"error: foo not found\""),
+        "should contain ERROR entry"
+    );
+    assert!(
+        contents.contains("\"critical: system halted\""),
+        "should contain CRIT entry"
+    );
+
+    // Each level tag must appear.
+    assert!(contents.contains("DEBUG"), "must contain DEBUG tag");
+    assert!(contents.contains("INFO"), "must contain INFO tag");
+    assert!(contents.contains("WARN"), "must contain WARN tag");
+    assert!(contents.contains("ERROR"), "must contain ERROR tag");
+    assert!(contents.contains("CRIT"), "must contain CRIT tag");
+
+    // Pre-init message must NOT leak into the file.
+    assert!(
+        !contents.contains("pre-init"),
+        "pre-init message must not reach the log file"
+    );
+
+    // Each entry must contain a file name and thread name.
+    assert!(
+        contents.contains("logger_integration.rs"),
+        "must include source file name"
+    );
+    assert!(
+        contents.contains("integration_logger_full_lifecycle"),
+        "must include test thread name"
+    );
+
+    // ── 5. Persistence: more messages after initial read-back ─────
+    log!(Level::Info, "second batch message");
+    log!(Level::Error, "another error {}", 42);
+
+    let mut contents2 = String::new();
+    std::fs::File::open(path)
+        .unwrap()
+        .read_to_string(&mut contents2)
+        .unwrap();
+
+    assert!(contents2.contains("\"second batch message\""));
+    assert!(contents2.contains("\"another error 42\""));
+
+    // Lines are newline-separated — expect all 7 post-init entries.
+    let lines: Vec<&str> = contents2.lines().collect();
+    assert_eq!(
+        lines.len(),
+        7,
+        "should have exactly 7 log lines after both batches"
+    );
+
+    // ── 6. Direct emit call (not via macro) ───────────────────────
+    iskin_logger::emit(
+        Level::Warning,
+        "direct emit test",
+        "my_file.rs",
+        99,
+        "my-thread",
+    );
+
+    let mut contents3 = String::new();
+    std::fs::File::open(path)
+        .unwrap()
+        .read_to_string(&mut contents3)
+        .unwrap();
+
+    assert!(
+        contents3.contains("\"direct emit test\""),
+        "direct emit should write to file"
+    );
+    assert!(
+        contents3.contains("my_file.rs"),
+        "should use the file name passed to emit"
+    );
+    assert!(
+        contents3.contains("my-thread"),
+        "should use the thread name passed to emit"
+    );
+
+    // ── 7. Second init must panic ─────────────────────────────────
+    let second_init = panic::catch_unwind(|| iskin_logger::init(path));
+    assert!(
+        second_init.is_err(),
+        "second init() call must panic (singleton violation)"
+    );
+
+    // Clean up.
+    let _ = std::fs::remove_file(path);
+}
