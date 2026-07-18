@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
+use iskin_config;
 use iskin_logger::Level as LogLevel;
 use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
 use tokio::sync::{broadcast, mpsc};
@@ -223,7 +224,12 @@ fn send_terminal_status(
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
     stream_id: &Option<String>,
     result: &StepResult,
+    transcript: &Transcript,
 ) {
+    // Persist transcript to disk.
+    if let Some(id) = stream_id.as_deref() {
+        persist_transcript(id, transcript);
+    }
     if let (Some(tx), Some(id)) = (stream_events.as_ref(), stream_id.as_deref()) {
         let status = match result {
             StepResult::Success { description, .. } => StreamEventStatus::Completed {
@@ -1192,7 +1198,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: false,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Err(IskinError::Unavailable(e)) => {
@@ -1205,7 +1211,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: true,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Err(error) => {
@@ -1328,7 +1334,7 @@ fn execute_impl_job_inner(
                     description: summary.clone(),
                     artifacts,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Action::InsufficientData { question } => {
@@ -1336,7 +1342,7 @@ fn execute_impl_job_inner(
                     description: format!("Need more information: {question}"),
                     question: question.clone(),
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             Action::TaskFailed { reason } => {
@@ -1345,7 +1351,7 @@ fn execute_impl_job_inner(
                     reason: reason.clone(),
                     recoverable: false,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
             _ => { /* continue */ }
@@ -1365,7 +1371,7 @@ fn execute_impl_job_inner(
                 description,
                 question,
             };
-            send_terminal_status(&stream_events, &job.stream_id, &result);
+            send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
             return result;
         }
 
@@ -1379,7 +1385,7 @@ fn execute_impl_job_inner(
         reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
     };
-    send_terminal_status(&stream_events, &job.stream_id, &result);
+    send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
     result
 }
 
@@ -1555,6 +1561,51 @@ fn action_summary(action: &Action) -> String {
         Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
         Action::InsufficientData { question } => format!("InsufficientData: {question}"),
         Action::TaskFailed { reason } => format!("TaskFailed: {reason}"),
+    }
+}
+
+/// Write the Impl stream transcript to `data/transcripts/<stream_id>/transcript.json`.
+fn persist_transcript(stream_id: &str, transcript: &Transcript) {
+    let Some(paths) = iskin_config::try_paths() else {
+        return; // paths not initialised (e.g., in tests) — skip persist
+    };
+    let data_dir = paths.data_dir.clone();
+    let dir = data_dir.join("transcripts").join(stream_id);
+
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        iskin_logger::log!(
+            LogLevel::Warning,
+            "cannot create transcript dir '{}': {e}",
+            dir.display()
+        );
+        return;
+    }
+
+    let path = dir.join("transcript.json");
+    match serde_json::to_string_pretty(transcript) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&path, &json) {
+                iskin_logger::log!(
+                    LogLevel::Warning,
+                    "cannot write transcript '{}': {e}",
+                    path.display()
+                );
+            } else {
+                iskin_logger::log!(
+                    LogLevel::Info,
+                    "transcript saved: {} ({} bytes)",
+                    path.display(),
+                    json.len()
+                );
+            }
+        }
+        Err(e) => {
+            iskin_logger::log!(
+                LogLevel::Warning,
+                "cannot serialize transcript for '{}': {e}",
+                stream_id
+            );
+        }
     }
 }
 

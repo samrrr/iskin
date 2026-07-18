@@ -48,6 +48,14 @@ pub fn paths() -> &'static WorkspacePaths {
         .expect("iskin_config::init_paths must be called at startup before paths()")
 }
 
+/// Access the process-wide workspace paths, returning `None` if
+/// [`init_paths`] has not been called yet. Use when persistence is
+/// best-effort (e.g., transcript saving) and the caller can safely
+/// skip when paths are not configured.
+pub fn try_paths() -> Option<&'static WorkspacePaths> {
+    PATHS.get()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,6 +31,7 @@ pub enum TranscriptRole {
 }
 
 /// Full transcript for a reasoning stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transcript {
     pub entries: Vec<TranscriptEntry>,
     /// Pinned context entries — always at the top, never compacted away.
