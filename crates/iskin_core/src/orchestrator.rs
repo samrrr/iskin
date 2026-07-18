@@ -39,7 +39,10 @@ use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use iskin_config;
 use iskin_logger::Level as LogLevel;
-use iskin_prompts::{render_core_prompt, ACTIONS_DESCRIPTION};
+use iskin_prompts::{
+    render_core_prompt, ACTIONS_DESCRIPTION, DECOMPOSER_ASSESSMENT, DECOMPOSER_CLARIFY,
+    INTENT_DECOMPOSITION, PLANNER_PLAN_GENERATION,
+};
 use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
@@ -359,8 +362,18 @@ async fn run_conversation_stream(
 
     // Unified transcript for the Conversation stream — all user messages,
     // decomposition analysis, clarifications, and Main results are recorded.
+    let now = current_unix_timestamp();
     let mut transcript = Transcript {
-        entries: Vec::new(),
+        entries: vec![
+            TranscriptEntry {
+                role: TranscriptRole::System,
+                content: format!(
+                    "SYSTEM INSTRUCTIONS:\n{DECOMPOSER_ASSESSMENT}\n\n{DECOMPOSER_CLARIFY}\n\n{INTENT_DECOMPOSITION}"
+                ),
+                timestamp: now,
+                injected_fact_ids: vec![],
+            },
+        ],
         pinned: vec![],
         goal: "Understand and fulfil user requests".to_string(),
     };
@@ -785,8 +798,14 @@ async fn run_main_stream(
 
     // Unified transcript for the Main stream — planning, dispatch, and
     // results are recorded.
+    let now = current_unix_timestamp();
     let mut transcript = Transcript {
-        entries: Vec::new(),
+        entries: vec![TranscriptEntry {
+            role: TranscriptRole::System,
+            content: format!("SYSTEM INSTRUCTIONS:\n{PLANNER_PLAN_GENERATION}"),
+            timestamp: now,
+            injected_fact_ids: vec![],
+        }],
         pinned: vec![],
         goal: "Plan and delegate user intents".to_string(),
     };
