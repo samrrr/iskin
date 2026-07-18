@@ -139,6 +139,7 @@ fn lifecycle_of(status: &StreamEventStatus) -> &'static str {
     match status {
         StreamEventStatus::Created => "created",
         StreamEventStatus::Running => "running",
+        StreamEventStatus::Waiting => "waiting",
         StreamEventStatus::Completed { .. } => "completed",
         StreamEventStatus::Failed { .. } => "failed",
         StreamEventStatus::Escalated { .. } => "escalated",

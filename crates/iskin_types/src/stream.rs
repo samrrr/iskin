@@ -108,6 +108,7 @@ pub enum StreamEvent {
 pub enum StreamEventStatus {
     Created,
     Running,
+    Waiting,
     Completed { summary: String },
     Failed { reason: String },
     Escalated { question: String },

@@ -74,7 +74,7 @@ interface WsStreamCreatedFrame {
 interface WsStreamStatusFrame {
   type: "stream_status";
   stream_id: string;
-  status: "created" | "running" | "completed" | "failed" | "escalated";
+  status: "created" | "waiting" | "running" | "completed" | "failed" | "escalated";
   summary?: string;
   reason?: string;
   question?: string;
@@ -195,7 +195,7 @@ function wsUrl(): string {
 
 // --- Stream registry ---
 
-type StreamLifecycle = "pending" | "running" | "completed" | "failed" | "escalated";
+type StreamLifecycle = "pending" | "waiting" | "running" | "completed" | "failed" | "escalated";
 
 interface StreamView {
   id: string;
@@ -213,6 +213,7 @@ let selectedStreamId: string = CONVERSATION_STREAM_ID;
 
 const LIFECYCLE_ICONS: Record<StreamLifecycle, string> = {
   pending: "○",
+  waiting: "◌",
   running: "●",
   completed: "✓",
   failed: "✗",
@@ -391,6 +392,10 @@ function renderStreamStatus(frame: WsStreamStatusFrame): void {
   let lifecycle: StreamLifecycle;
   let text: string;
   switch (frame.status) {
+    case "waiting":
+      lifecycle = "waiting";
+      text = "waiting…";
+      break;
     case "running":
       lifecycle = "running";
       text = "running…";
@@ -415,7 +420,7 @@ function renderStreamStatus(frame: WsStreamStatusFrame): void {
   setStreamLifecycle(view, lifecycle);
   // "running…" markers for every step would spam the panel; only terminal
   // states leave a visible trace in the content.
-  if (lifecycle !== "running" && lifecycle !== "pending") {
+  if (lifecycle !== "running" && lifecycle !== "pending" && lifecycle !== "waiting") {
     const block = document.createElement("div");
     block.className = `status-block ${lifecycle}`;
     block.textContent = text;
@@ -429,6 +434,7 @@ function renderStreamStatus(frame: WsStreamStatusFrame): void {
  * "created" (and anything unknown) renders as the pending placeholder. */
 function lifecycleFromSnapshot(lifecycle: string): StreamLifecycle {
   switch (lifecycle) {
+    case "waiting":
     case "running":
     case "completed":
     case "failed":

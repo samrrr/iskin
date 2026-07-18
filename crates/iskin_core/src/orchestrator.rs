@@ -692,7 +692,7 @@ async fn execute_plan_leaves(
                 shared.stream_event_tx.as_ref(),
                 StreamEvent::StreamStatus {
                     stream_id: leaf_stream_id.clone(),
-                    status: StreamEventStatus::Running,
+                    status: StreamEventStatus::Waiting,
                 },
             );
             let step_goal = format!("{} — {}", plan.goal, leaf_goal);
@@ -1159,6 +1159,17 @@ fn execute_impl_job_inner(
 
     let mut artifacts: Vec<String> = Vec::new();
 
+    // Stream is now idle — waiting for its first LLM call.
+    if let Some(ref stream_id) = job.stream_id {
+        emit_stream_event(
+            stream_events.as_ref(),
+            StreamEvent::StreamStatus {
+                stream_id: stream_id.to_string(),
+                status: StreamEventStatus::Waiting,
+            },
+        );
+    }
+
     for step in 1..=max_impl_steps {
         // 1. Inject facts (after first iteration).
         if step > 1 {
@@ -1184,7 +1195,16 @@ fn execute_impl_job_inner(
         // 2. Build LLM prompt from transcript.
         let prompt = transcript.render_for_llm(limits.max_context_tokens);
 
-        // 3. Call LLM.
+        // 3. Call LLM — signal active processing.
+        if let Some(ref stream_id) = job.stream_id {
+            emit_stream_event(
+                stream_events.as_ref(),
+                StreamEvent::StreamStatus {
+                    stream_id: stream_id.to_string(),
+                    status: StreamEventStatus::Running,
+                },
+            );
+        }
         let request = LlmRequest::from_prompt(prompt);
         let response = match llm_caller.call(request) {
             Ok(response) => response,
@@ -1326,6 +1346,17 @@ fn execute_impl_job_inner(
             timestamp: now,
             injected_fact_ids: vec![],
         });
+
+        // Step complete — go idle until next iteration.
+        if let Some(ref stream_id) = job.stream_id {
+            emit_stream_event(
+                stream_events.as_ref(),
+                StreamEvent::StreamStatus {
+                    stream_id: stream_id.to_string(),
+                    status: StreamEventStatus::Waiting,
+                },
+            );
+        }
 
         // 8. Check termination.
         match action {
