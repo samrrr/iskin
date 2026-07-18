@@ -49,7 +49,7 @@ use iskin_types::stream::{
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId, IskinError, StepResult, Timestamp,
-    Transcript, TranscriptEntry, TranscriptRole,
+    Transcript, TranscriptEntry, TranscriptRole, Transition,
 };
 
 use crate::fact_feed::{render_fact_lines, FactFeed};
@@ -1036,12 +1036,29 @@ async fn pursue_dummy_intent(
     };
     *next_goal_number += 1;
 
+    let stream_id = format!("impl_{}", goal.id.0);
+    emit_stream_event(
+        shared.stream_event_tx.as_ref(),
+        StreamEvent::StreamCreated {
+            stream_id: stream_id.clone(),
+            label: goal.statement.clone(),
+            stream_type: "impl".to_string(),
+        },
+    );
+    emit_stream_event(
+        shared.stream_event_tx.as_ref(),
+        StreamEvent::StreamStatus {
+            stream_id: stream_id.clone(),
+            status: StreamEventStatus::Running,
+        },
+    );
+
     let _session_entity = shared.session_entity;
     let pinned_goal = goal.statement.clone();
     let job = ImplJob {
         goal,
         pinned: Some(build_impl_pinned(&pinned_goal)),
-        stream_id: None,
+        stream_id: Some(stream_id),
     };
 
     let handle = tokio::task::spawn_blocking({
@@ -1210,10 +1227,7 @@ fn execute_impl_job_inner(
         // 4. Parse response: thinking + action.
         let (thinking_text, transition) = match parse_transition(&response.text) {
             Ok(transition) => {
-                // Fall back to the raw response text when the model doesn't
-                // emit a separate `reasoning_content` field (e.g. non-reasoner
-                // models). Every step should have visible thinking in the Web UI.
-                let thinking = response.thinking.or_else(|| Some(response.text.clone()));
+                let thinking = extract_thinking_text(&response, &transition);
                 (thinking, transition)
             }
             Err(error) => {
@@ -1467,6 +1481,51 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
 // the orchestrator, the demo loop and its copies are deleted (P2/P23).
 
 /// Variant name of an action, for the Web UI `action_type` field.
+/// Extract the thinking/reasoning text from an LLM response, stripping the
+/// JSON action block so the Web UI shows only the model's reasoning.
+///
+/// When the model emits a separate `reasoning_content` field (e.g. DeepSeek
+/// reasoner), that is used directly. Otherwise, the JSON block is removed
+/// from `response.text` and whatever remains is returned as thinking.
+fn extract_thinking_text(response: &LlmResponse, transition: &Transition) -> Option<String> {
+    // If the LLM provided separate reasoning, use it.
+    if let Some(ref thinking) = response.thinking {
+        if !thinking.trim().is_empty() {
+            return Some(thinking.clone());
+        }
+    }
+
+    // Otherwise, extract the non-JSON part of the response text.
+    let text = response.text.trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    let json_block = crate::extract_json_block(text);
+    if json_block == text {
+        // Entire response IS JSON — no separate thinking.
+        return Some(format!("Action: {}", action_type_name(&transition.action)));
+    }
+
+    // Remove the JSON block from the text to get just the thinking commentary.
+    if let Some(json_start) = text.find(json_block) {
+        let before = text[..json_start].trim();
+        let after = text[json_start + json_block.len()..].trim();
+        let parts: Vec<&str> = [before, after]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            Some(format!("Action: {}", action_type_name(&transition.action)))
+        } else {
+            Some(parts.join("\n\n"))
+        }
+    } else {
+        // JSON block substring mismatch — use full text as thinking.
+        Some(response.text.clone())
+    }
+}
+
 fn action_type_name(action: &Action) -> &'static str {
     match action {
         Action::ReadFile { .. } => "ReadFile",
