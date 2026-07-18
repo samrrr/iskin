@@ -26,9 +26,10 @@ use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, WorkspacePaths};
 use iskin_types::traits::{FactStore, IskinError, LlmCaller, LlmRequest, ToolExecutor};
 
-/// Log file for the process-wide iskin_logger, relative to the startup
-/// working directory.
-const LOG_FILE_PATH: &str = "iskin.log";
+/// Log file name for the process-wide iskin_logger. Resolved to an
+/// absolute path against the startup working directory at init time, so
+/// later `set_current_dir` calls (workspace entry) cannot displace it.
+const LOG_FILE_NAME: &str = "iskin.log";
 /// Maximum pipeline iterations before giving up on the goal.
 const MAX_STEPS: usize = 8;
 
@@ -83,12 +84,25 @@ struct UserConfig {
 
 #[tokio::main]
 async fn main() {
-    iskin_logger::init(LOG_FILE_PATH);
+    // Logger init is the VERY FIRST thing — even a CLI parse failure
+    // leaves a trace. Resolve to an absolute path so the file location
+    // does not silently move when the process later enters the workspace
+    // directory (`set_current_dir` in build_orchestrator_components).
+    let log_path = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join(LOG_FILE_NAME);
+    iskin_logger::init(log_path.to_str().unwrap_or(LOG_FILE_NAME));
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "log file opened: {}",
+        log_path.display()
+    );
     iskin_logger::log!(
         iskin_logger::Level::Info,
         "iskin v{} starting",
         env!("CARGO_PKG_VERSION")
     );
+    println!("iskin log: {}", log_path.display());
 
     let cli = Cli::parse();
 
@@ -96,14 +110,14 @@ async fn main() {
         let user_config = match load_user_config(cli.config.as_deref()) {
             Ok(config) => config,
             Err(message) => {
-                eprintln!("iskin demo: {message}");
+                eprintln!("iskin demo: {message} (see iskin.log for details)");
                 iskin_logger::log!(iskin_logger::Level::Error, "demo config error: {message}");
                 std::process::exit(2);
             }
         };
 
         if let Err(error) = run_demo(&user_config, cli.workspace.as_str()).await {
-            eprintln!("iskin demo failed: {error}");
+            eprintln!("iskin demo failed: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "demo failed: {error}");
             std::process::exit(1);
         }
@@ -111,7 +125,7 @@ async fn main() {
         let user_config = match load_user_config(cli.config.as_deref()) {
             Ok(config) => config,
             Err(message) => {
-                eprintln!("iskin server: {message}");
+                eprintln!("iskin server: {message} (see iskin.log for details)");
                 iskin_logger::log!(iskin_logger::Level::Error, "config error: {message}");
                 std::process::exit(2);
             }
@@ -120,7 +134,10 @@ async fn main() {
         let components = match build_orchestrator_components(&user_config, cli.workspace.as_str()) {
             Ok(components) => components,
             Err(error) => {
-                eprintln!("iskin server: failed to build orchestrator: {error}");
+                eprintln!(
+                    "iskin server: failed to build orchestrator: {error} \
+                     (see iskin.log for details)"
+                );
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
                     "failed to build orchestrator: {error}"
@@ -143,7 +160,7 @@ async fn main() {
         let listener = match tokio::net::TcpListener::bind(&bind_address).await {
             Ok(listener) => listener,
             Err(error) => {
-                eprintln!("iskin: cannot bind {bind_address}: {error}");
+                eprintln!("iskin: cannot bind {bind_address}: {error} (see iskin.log for details)");
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
                     "cannot bind {bind_address}: {error}"
@@ -153,7 +170,7 @@ async fn main() {
         };
 
         if let Err(error) = axum::serve(listener, router).await {
-            eprintln!("iskin: server error: {error}");
+            eprintln!("iskin: server error: {error} (see iskin.log for details)");
             iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
             std::process::exit(1);
         }

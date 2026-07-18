@@ -150,6 +150,30 @@ fn integration_logger_full_lifecycle() {
         "second init() call must panic (singleton violation)"
     );
 
+    // ── 8. Exit simulation: crash message persists on disk ────────
+    //
+    // A write-and-flush logger must survive process crashes. Write a
+    // final error ("crash reason") and open the file with a fresh
+    // handle — the same view a post-mortem inspector would get after
+    // std::process::exit killed the process.
+    log!(Level::Critical, "crash: out of memory in allocator");
+
+    // Fresh read — no cached descriptor, no drop/close of the logger.
+    let mut postmortem = String::new();
+    std::fs::File::open(path)
+        .unwrap()
+        .read_to_string(&mut postmortem)
+        .unwrap();
+
+    assert!(
+        postmortem.contains("\"crash: out of memory in allocator\""),
+        "crash message must be on disk before process exit is simulated"
+    );
+    assert!(
+        postmortem.len() > 0,
+        "log file must be non-empty after crash simulation"
+    );
+
     // Clean up.
     let _ = std::fs::remove_file(path);
 }
