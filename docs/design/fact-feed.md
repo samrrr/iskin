@@ -184,3 +184,8 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
   compaction rule for old fact messages.
 - Whether `touch` (hot-score bump) should count feed injections, initial-prompt
   selections, or both.
+
+## See also
+
+- [LLM & KV-cache](llm-and-cache.md) — append-only rule, prefix caching, and
+  the compaction contract (dropped-message reporting for `injected` eviction).
