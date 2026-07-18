@@ -1598,9 +1598,13 @@ fn action_summary(action: &Action) -> String {
 /// Write the Impl stream transcript to `data/transcripts/<stream_id>/transcript.json`.
 fn persist_transcript(stream_id: &str, transcript: &Transcript) {
     let Some(paths) = iskin_config::try_paths() else {
-        return; // paths not initialised (e.g., in tests) — skip persist
+        iskin_logger::log!(
+            LogLevel::Warning,
+            "transcript not saved: iskin_config paths not initialised"
+        );
+        return;
     };
-    let data_dir = paths.data_dir.clone();
+    let data_dir = paths.data_dir;
     let dir = data_dir.join("transcripts").join(stream_id);
 
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -1654,6 +1658,7 @@ mod tests {
     use crate::test_support::{
         test_limits, MockFactStore, MockLlmCaller, MockToolExecutor, VALID_WRITE_FILE_JSON,
     };
+    use iskin_types::config::WorkspacePaths;
     use iskin_types::traits::{LlmRequest, LlmResponse};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -3251,5 +3256,85 @@ mod tests {
             "got: {}",
             response.text
         );
+    }
+
+    // ── transcript persistence tests ───────────────────────────────────
+
+    /// Unit test: `persist_transcript` writes valid JSON to
+    /// `data/transcripts/<stream_id>/transcript.json`.
+    #[test]
+    fn persist_transcript_writes_json_to_expected_path() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let config_dir = tmp.path().to_path_buf();
+        let data_dir = config_dir.join("data");
+        let project_dir = config_dir.join("project");
+        let prompts_dir = config_dir.join("prompts");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&prompts_dir).unwrap();
+
+        // Initialize iskin_config paths — this is what persist_transcript reads.
+        iskin_config::force_init_paths(WorkspacePaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            project_dir,
+            prompts_dir,
+        });
+
+        let ts = current_unix_timestamp();
+        let transcript = Transcript {
+            pinned: vec![],
+            goal: "сделай хелло ворлд на плюсах".to_string(),
+            entries: vec![TranscriptEntry {
+                role: TranscriptRole::Model,
+                content: "WriteFile hello.cpp".to_string(),
+                timestamp: ts as i64,
+                injected_fact_ids: vec![],
+            }],
+        };
+
+        persist_transcript("test_stream", &transcript);
+
+        let transcript_path = data_dir
+            .join("transcripts")
+            .join("test_stream")
+            .join("transcript.json");
+        assert!(
+            transcript_path.exists(),
+            "transcript file must exist at: {}",
+            transcript_path.display()
+        );
+
+        let content = std::fs::read_to_string(&transcript_path).unwrap();
+        assert!(
+            content.contains("\"goal\""),
+            "transcript must contain a goal field, got {} bytes",
+            content.len()
+        );
+        assert!(
+            content.contains("сделай хелло ворлд на плюсах"),
+            "transcript must contain the original goal message"
+        );
+        assert!(
+            content.contains("WriteFile hello.cpp"),
+            "transcript must contain the model entry content"
+        );
+    }
+
+    /// Unit test: `persist_transcript` logs a warning when
+    /// `iskin_config` paths are not initialised (early return without
+    /// crashing).
+    #[test]
+    fn persist_transcript_no_paths_returns_gracefully() {
+        // When no paths are set, persist_transcript must return without
+        // panicking — it's a best-effort operation.
+        let transcript = Transcript {
+            pinned: vec![],
+            goal: String::new(),
+            entries: vec![],
+        };
+
+        // This must not panic even if paths are not the ones we set up.
+        persist_transcript("nonexistent", &transcript);
     }
 }

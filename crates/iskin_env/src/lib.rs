@@ -51,7 +51,7 @@ impl Env {
     ///
     /// Panics if [`iskin_config::init_paths`] has not been called yet.
     pub fn new_default() -> Self {
-        let project_dir = iskin_config::paths().project_dir.clone();
+        let project_dir = iskin_config::paths().project_dir;
         Self::new(project_dir)
     }
 }
