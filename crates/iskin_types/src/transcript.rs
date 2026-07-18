@@ -34,7 +34,6 @@ pub struct Transcript {
     pub entries: Vec<TranscriptEntry>,
     /// Pinned context entries — always at the top, never compacted away.
     pub pinned: Vec<TranscriptEntry>,
-    pub goal: String,
 }
 
 impl Transcript {
@@ -47,9 +46,6 @@ impl Transcript {
             let role_prefix = role_prefix(entry.role);
             lines.push(format!("{role_prefix} {}", entry.content));
         }
-
-        // Goal.
-        lines.push(format!("GOAL: {}", self.goal));
 
         // Chronological entries (newest at the bottom).
         for entry in &self.entries {
@@ -148,19 +144,24 @@ mod tests {
         let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
-            goal: "Fix the build error".to_string(),
             entries: vec![
+                TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: "GOAL: Fix the build error".to_string(),
+                    timestamp: ts,
+                    injected_fact_ids: vec![],
+                },
                 TranscriptEntry {
                     role: TranscriptRole::Model,
                     content: "I will read Cargo.toml".to_string(),
-                    timestamp: ts,
+                    timestamp: ts + 1,
                     injected_fact_ids: vec![],
                 },
                 TranscriptEntry {
                     role: TranscriptRole::Tool,
                     content: "Cargo.toml: [package]\nname = \"iskin\"\nversion = \"0.1.0\""
                         .to_string(),
-                    timestamp: ts + 1,
+                    timestamp: ts + 2,
                     injected_fact_ids: vec![],
                 },
             ],
@@ -168,15 +169,15 @@ mod tests {
 
         let rendered = transcript.render_for_llm(usize::MAX);
 
-        assert!(rendered.contains("GOAL: Fix the build error"));
+        assert!(rendered.contains("System: GOAL: Fix the build error"));
         assert!(rendered.contains("Model: I will read Cargo.toml"));
         assert!(rendered.contains("Tool: Cargo.toml: [package]"));
-        // Goal comes before model entry.
-        let goal_pos = rendered.find("GOAL:").unwrap();
+        // System entry (with goal) comes before model entry.
+        let system_pos = rendered.find("System:").unwrap();
         let model_pos = rendered.find("Model:").unwrap();
         assert!(
-            goal_pos < model_pos,
-            "goal must appear before model entries"
+            system_pos < model_pos,
+            "system entry must appear before model entries"
         );
 
         // Model entry comes before tool entry.
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_pinned_entries_appear_before_goal() {
+    fn transcript_pinned_entries_appear_before_entries() {
         let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![TranscriptEntry {
@@ -195,7 +196,6 @@ mod tests {
                 timestamp: ts,
                 injected_fact_ids: vec![],
             }],
-            goal: "Write a test".to_string(),
             entries: vec![TranscriptEntry {
                 role: TranscriptRole::Model,
                 content: "I will write a test".to_string(),
@@ -207,8 +207,11 @@ mod tests {
         let rendered = transcript.render_for_llm(usize::MAX);
 
         let pinned_pos = rendered.find("Always use clippy").unwrap();
-        let goal_pos = rendered.find("GOAL:").unwrap();
-        assert!(pinned_pos < goal_pos, "pinned entries must be before goal");
+        let model_pos = rendered.find("Model:").unwrap();
+        assert!(
+            pinned_pos < model_pos,
+            "pinned entries must be before entries"
+        );
         assert!(rendered.contains("Model: I will write a test"));
     }
 
@@ -217,7 +220,6 @@ mod tests {
         let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
-            goal: "Test goal".to_string(),
             entries: vec![TranscriptEntry {
                 role: TranscriptRole::Model,
                 content: "I think I should read the file".to_string(),
@@ -249,7 +251,6 @@ mod tests {
 
         let transcript = Transcript {
             pinned: vec![],
-            goal: "Test goal".to_string(),
             entries,
         };
 
@@ -257,8 +258,6 @@ mod tests {
         let compacted = transcript.render_for_llm(100);
         // Should be compacted — the older messages are dropped.
         assert!(compacted.contains("older messages compacted"));
-        // Should still contain the goal.
-        assert!(compacted.contains("GOAL: Test goal"));
     }
 
     #[test]
@@ -274,7 +273,6 @@ mod tests {
 
         let transcript = Transcript {
             pinned: vec![],
-            goal: "Test".to_string(),
             entries: vec![entry],
         };
 
@@ -288,7 +286,6 @@ mod tests {
         let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
-            goal: "Order test".to_string(),
             entries: vec![
                 TranscriptEntry {
                     role: TranscriptRole::Model,

@@ -375,7 +375,6 @@ async fn run_conversation_stream(
             },
         ],
         pinned: vec![],
-        goal: "Understand and fulfil user requests".to_string(),
     };
 
     loop {
@@ -705,9 +704,6 @@ async fn run_conversation_stream(
             injected_fact_ids: vec![],
         });
 
-        // Track the current intent as the transcript goal.
-        transcript.goal = intent_text.clone();
-
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
             persist_transcript("conversation", &transcript);
@@ -810,7 +806,6 @@ async fn run_main_stream(
             injected_fact_ids: vec![],
         }],
         pinned: vec![],
-        goal: "Plan and delegate user intents".to_string(),
     };
 
     loop {
@@ -824,9 +819,6 @@ async fn run_main_stream(
                 }
             },
         };
-
-        // Track the current intent as the transcript goal.
-        transcript.goal = intent.intent_text.clone();
 
         let step_result = if let Some(ref planner) = planner {
             emit_stream_event(
@@ -1443,7 +1435,6 @@ fn execute_impl_job_inner(
             injected_fact_ids: vec![],
         }],
         pinned: pinned_entries,
-        goal: job.goal.statement.clone(),
     };
 
     // M1.9: surface system prompt as a regular transcript entry so the
@@ -1486,7 +1477,7 @@ fn execute_impl_job_inner(
         if step > 1 {
             let new_facts = feed.next_batch(
                 &transcript.tail(limits.fact_feed_tail_bytes),
-                &transcript.goal,
+                &job.goal.statement,
                 &fact_store,
             );
             if !new_facts.is_empty() {
@@ -3641,13 +3632,20 @@ mod tests {
         let ts = current_unix_timestamp();
         let transcript = Transcript {
             pinned: vec![],
-            goal: "сделай хелло ворлд на плюсах".to_string(),
-            entries: vec![TranscriptEntry {
-                role: TranscriptRole::Model,
-                content: "WriteFile hello.cpp".to_string(),
-                timestamp: ts as i64,
-                injected_fact_ids: vec![],
-            }],
+            entries: vec![
+                TranscriptEntry {
+                    role: TranscriptRole::System,
+                    content: "GOAL: сделай хелло ворлд на плюсах".to_string(),
+                    timestamp: ts as i64,
+                    injected_fact_ids: vec![],
+                },
+                TranscriptEntry {
+                    role: TranscriptRole::Model,
+                    content: "WriteFile hello.cpp".to_string(),
+                    timestamp: ts as i64,
+                    injected_fact_ids: vec![],
+                },
+            ],
         };
 
         persist_transcript("test_stream", &transcript);
@@ -3663,11 +3661,6 @@ mod tests {
         );
 
         let content = std::fs::read_to_string(&transcript_path).unwrap();
-        assert!(
-            content.contains("\"goal\""),
-            "transcript must contain a goal field, got {} bytes",
-            content.len()
-        );
         assert!(
             content.contains("сделай хелло ворлд на плюсах"),
             "transcript must contain the original goal message"
@@ -3687,7 +3680,6 @@ mod tests {
         // panicking — it's a best-effort operation.
         let transcript = Transcript {
             pinned: vec![],
-            goal: String::new(),
             entries: vec![],
         };
 
