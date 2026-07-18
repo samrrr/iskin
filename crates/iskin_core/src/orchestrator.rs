@@ -1713,8 +1713,8 @@ fn extract_thinking_text(response: &LlmResponse, transition: &Transition) -> Opt
 
     let json_block = crate::extract_json_block(text);
     if json_block == text {
-        // Entire response IS JSON — no separate thinking.
-        return Some(format!("Action: {}", action_type_name(&transition.action)));
+        // Entire response IS JSON — no separate thinking commentary.
+        return None;
     }
 
     // Remove the JSON block from the text to get just the thinking commentary.
@@ -1726,7 +1726,7 @@ fn extract_thinking_text(response: &LlmResponse, transition: &Transition) -> Opt
             .filter(|s| !s.is_empty())
             .collect();
         if parts.is_empty() {
-            Some(format!("Action: {}", action_type_name(&transition.action)))
+            None
         } else {
             Some(parts.join("\n\n"))
         }
