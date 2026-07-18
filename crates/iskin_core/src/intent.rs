@@ -158,13 +158,13 @@ pub enum DecomposerDecision {
 
 /// Internal Stage 2 result: deterministic classification of an assessment.
 #[derive(Debug, Clone, PartialEq)]
-struct AssessmentDecision {
-    should_clarify: bool,
+pub(crate) struct AssessmentDecision {
+    pub(crate) should_clarify: bool,
     unclear_axes: Vec<String>,
 }
 
 impl AssessmentDecision {
-    fn unclear_summary(&self) -> String {
+    pub(crate) fn unclear_summary(&self) -> String {
         self.unclear_axes.join("; ")
     }
 }
@@ -191,6 +191,7 @@ impl TwoStageDecomposer {
     /// Two-stage decomposition:
     /// 1. Assess the message → [`AssessmentResult`]
     /// 2. Decide (deterministic): clarify or forward
+    /// 3. If clarify: call the LLM again to generate a specific question
     ///
     /// On LLM or parse failure during Stage 1, falls back to a Forward
     /// decision with the raw user message as intent (graceful degradation).
@@ -199,25 +200,34 @@ impl TwoStageDecomposer {
         history: &[String],
         current_message: &str,
     ) -> Result<DecomposerDecision, String> {
-        // Stage 1: assess the message
-        let assessment = match self.assess(history, current_message) {
-            Ok(a) => a,
-            Err(error) => {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
-                );
-                return Ok(DecomposerDecision::Forward(fallback_intent_with_message(
-                    current_message,
-                )));
+        let (assessment, decision) = match self.assess_and_decide(history, current_message) {
+            Ok(ok) => ok,
+            Err(_error) => {
+                // Stage 1 failed — fall back to a raw forward.
+                return Ok(DecomposerDecision::Forward(DecomposedIntent {
+                    goal: current_message.to_string(),
+                    constraints: Vec::new(),
+                    entities: Vec::new(),
+                    clarification_needed: None,
+                }));
             }
         };
 
-        // Stage 2: decide
-        let decision = Self::decide(&assessment);
-
         if decision.should_clarify {
-            let question = self.clarify(current_message, &decision.unclear_summary())?;
+            let question = match self
+                .generate_clarification_question(current_message, &decision.unclear_summary())
+            {
+                Ok(q) => q,
+                Err(_error) => {
+                    // Clarify LLM call failed — fall back to a raw forward.
+                    return Ok(DecomposerDecision::Forward(DecomposedIntent {
+                        goal: current_message.to_string(),
+                        constraints: Vec::new(),
+                        entities: Vec::new(),
+                        clarification_needed: None,
+                    }));
+                }
+            };
             Ok(DecomposerDecision::Clarify(question))
         } else {
             Ok(DecomposerDecision::Forward(DecomposedIntent {
@@ -227,6 +237,44 @@ impl TwoStageDecomposer {
                 clarification_needed: None,
             }))
         }
+    }
+
+    /// Stage 1 + Stage 2: assess the message and decide (deterministically)
+    /// whether to clarify — WITHOUT calling the LLM for clarification.
+    ///
+    /// Use this when the caller needs to decide whether to clarify before
+    /// paying for the clarification call (e.g., when the clarification cap
+    /// is about to be reached).
+    pub fn assess_and_decide(
+        &self,
+        history: &[String],
+        current_message: &str,
+    ) -> Result<(AssessmentResult, AssessmentDecision), String> {
+        let assessment = match self.assess(history, current_message) {
+            Ok(a) => a,
+            Err(error) => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
+                );
+                return Err(error);
+            }
+        };
+        let decision = Self::decide(&assessment);
+        Ok((assessment, decision))
+    }
+
+    /// Generate a specific clarification question from the LLM.
+    ///
+    /// Only call this after [`Self::assess_and_decide`] returns a decision
+    /// that requires clarification AND the caller has verified that the
+    /// clarification cap has not been reached.
+    pub fn generate_clarification_question(
+        &self,
+        message: &str,
+        summary: &str,
+    ) -> Result<String, String> {
+        self.clarify(message, summary)
     }
 
     /// Stage 1: Call the LLM with the assessment prompt, parse the JSON

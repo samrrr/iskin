@@ -23,7 +23,7 @@ use iskin_llm::cache::CacheLayer;
 use iskin_llm::DeepSeekClient;
 use iskin_memory::WorldModel;
 use iskin_tools::ToolExecutorImpl;
-use iskin_types::config::{LayerSettings, Limits, WorkspacePaths};
+use iskin_types::config::{LayerSettings, Limits, ThinkingLevel, WorkspacePaths};
 use iskin_types::traits::{FactStore, IskinError, LlmCaller, LlmRequest, ToolExecutor};
 
 /// Log file name for the process-wide iskin_logger. Resolved against
@@ -75,6 +75,9 @@ struct Cli {
 struct UserConfig {
     /// API key for the LLM provider.
     api_key: String,
+    /// LLM model name. Default: "deepseek-v4-flash".
+    #[serde(default = "default_model")]
+    model: String,
     /// Whether RunCommand (shell) actions are allowed. Defaults to
     /// `false` when the field is missing.
     #[serde(default)]
@@ -87,6 +90,10 @@ struct UserConfig {
     /// the workspace (config) directory. Default: "project".
     #[serde(default = "default_project_dir")]
     project_dir: String,
+}
+
+fn default_model() -> String {
+    "deepseek-v4-flash".to_string()
 }
 
 fn default_data_dir() -> String {
@@ -348,7 +355,11 @@ fn build_orchestrator_components(
     };
     iskin_config::init_paths(paths);
 
-    let settings = Arc::new(LayerSettings::test_default());
+    let settings = Arc::new(LayerSettings {
+        model: user_config.model.clone(),
+        thinking: iskin_types::config::ThinkingLevel::High,
+        temperature: 0.4,
+    });
     let limits = Arc::new(Limits::test_default());
 
     // Shared world model — also serves as the entity graph (WorldModel
