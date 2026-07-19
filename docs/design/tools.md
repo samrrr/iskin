@@ -119,19 +119,7 @@ session decides what the user sees.
 `report_to_main` is the ONLY way an implementation session communicates. No other
 message tools. The three statuses cover all termination cases.
 
-### 3.4 Future Tools (M4+)
-
-| Tool | Arguments | Description |
-|------|-----------|-------------|
-| `search_code` | `query: String (required)`, `path: Path (optional)` | Search codebase (grep/ripgrep) |
-| `list_dir` | `path: Path (required)` | List directory contents |
-| `fetch_url` | `url: String (required)` | Fetch a URL (read-only) |
-| `git_status` | `path: Path (optional)` | Show git status |
-| `git_diff` | `path: Path (optional)` | Show git diff |
-| `git_commit` | `message: String (required)` | Git commit |
-| `compact` | — | Request compaction (model-initiated) |
-
-## 4. Tool Execution Flow
+### 3.4 Tool Execution Flow
 
 ```
 LLM emits:  {"tool": "read_file", "arguments": {"path": "src/main.rs"}}
@@ -179,7 +167,7 @@ Next LLM turn — model sees the error and corrects:
 {"tool": "read_file", "arguments": {"path": "src/main.rs"}}
 ```
 
-## 5. Tool Result Schema
+## 4. Tool Result Schema
 
 ```rust
 pub struct ToolResult {
