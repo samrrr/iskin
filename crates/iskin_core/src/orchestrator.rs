@@ -445,6 +445,7 @@ async fn run_conversation_stream(
         transcript.push(MessageVariant::User {
             text: user_message.text.clone(),
         });
+        persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
 
         // Transition to running state now that we have something to do.
         emit_stream_event(
