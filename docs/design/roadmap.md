@@ -92,15 +92,22 @@ Session spawns multiple implementation sessions when plan steps are independent.
 
 ---
 
-## What's Next
+## Milestone 3 — Session Model Implementation
 
-Immediate next step: implement the session model as designed.
-See [`session-engineering.md`](session-engineering.md) for the detailed plan.
+Status: 📋 PLANNED. See [`m3.md`](m3.md) for the full plan.
 
-### Future (not planned yet)
+Six items:
+1. Session data model types (Session, Message, PinnedData, Registry)
+2. Tool registry with 5-stage validation
+3. Tool rename & restructure (read/write/edit/delete/report_to_main/send_message/...)
+4. Session registry in orchestrator (Conversation + Main as persistent)
+5. Multi-file transcript with compaction
+6. Resumable implementation sessions (escalation → Passive, not terminal)
 
-- **Tribunal (M3)**: monitor LLMs that analyze failures and produce corrective facts.
-  Not planned — session model must be solid first.
-- **Fact cleanup (M4)**: deduplication, generalization, contradiction resolution,
-  temporal decay, fact compaction.
-- **Web UI session management**: suspended session display, multi-session view.
+---
+
+## Future (not planned)
+
+- **Tribunal**: monitor LLMs analyzing failures, producing corrective facts
+- **Fact cleanup**: deduplication, generalization, contradiction resolution, temporal decay
+- **Web UI session management**: suspended session display, multi-session view
