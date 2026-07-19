@@ -186,12 +186,20 @@ impl ToolRegistry {
                 reg.register(Tool {
                     name: "report_to_main".into(),
                     description: "Report findings or results back to the main session.".into(),
-                    arguments: vec![ToolArgument {
-                        name: "message".into(),
-                        kind: ArgumentKind::String,
-                        required: true,
-                        description: "The message to send to the main session.".into(),
-                    }],
+                    arguments: vec![
+                        ToolArgument {
+                            name: "kind_or_status".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
+                        },
+                        ToolArgument {
+                            name: "text".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "The report body.".into(),
+                        },
+                    ],
                 });
             }
             SessionKind::Main => {
@@ -200,13 +208,13 @@ impl ToolRegistry {
                     description: "Send a message to another session.".into(),
                     arguments: vec![
                         ToolArgument {
-                            name: "to_session_id".into(),
+                            name: "target".into(),
                             kind: ArgumentKind::String,
                             required: true,
                             description: "Target session identifier.".into(),
                         },
                         ToolArgument {
-                            name: "message".into(),
+                            name: "text".into(),
                             kind: ArgumentKind::String,
                             required: true,
                             description: "The message body.".into(),
@@ -215,37 +223,29 @@ impl ToolRegistry {
                 });
                 reg.register(Tool {
                     name: "create_plan".into(),
-                    description: "Create a goal plan with steps.".into(),
-                    arguments: vec![
-                        ToolArgument {
-                            name: "objective".into(),
-                            kind: ArgumentKind::String,
-                            required: true,
-                            description: "Plan objective.".into(),
-                        },
-                        ToolArgument {
-                            name: "steps".into(),
-                            kind: ArgumentKind::Json,
-                            required: true,
-                            description: "Ordered list of plan steps.".into(),
-                        },
-                    ],
+                    description: "Create a goal plan.".into(),
+                    arguments: vec![ToolArgument {
+                        name: "goal".into(),
+                        kind: ArgumentKind::String,
+                        required: true,
+                        description: "Goal description for the plan.".into(),
+                    }],
                 });
                 reg.register(Tool {
                     name: "spawn_impl".into(),
                     description: "Spawn an implementation sub-agent.".into(),
                     arguments: vec![
                         ToolArgument {
-                            name: "task".into(),
+                            name: "goal".into(),
                             kind: ArgumentKind::String,
                             required: true,
-                            description: "Task description for the sub-agent.".into(),
+                            description: "Goal description for the sub-agent.".into(),
                         },
                         ToolArgument {
-                            name: "cwd".into(),
-                            kind: ArgumentKind::Path,
+                            name: "files".into(),
+                            kind: ArgumentKind::Json,
                             required: false,
-                            description: "Working directory for the sub-agent.".into(),
+                            description: "Optional list of file paths the sub-agent should work with.".into(),
                         },
                     ],
                 });
@@ -254,7 +254,7 @@ impl ToolRegistry {
                     description: "Pause execution for a number of seconds.".into(),
                     arguments: vec![ToolArgument {
                         name: "seconds".into(),
-                        kind: ArgumentKind::Float,
+                        kind: ArgumentKind::Integer,
                         required: true,
                         description: "Number of seconds to sleep.".into(),
                     }],
@@ -301,6 +301,12 @@ impl ToolRegistry {
                             required: true,
                             description: "Content to write to the file.".into(),
                         },
+                        ToolArgument {
+                            name: "overwrite".into(),
+                            kind: ArgumentKind::Boolean,
+                            required: false,
+                            description: "Whether to overwrite an existing file. Defaults to false.".into(),
+                        },
                     ],
                 });
                 reg.register(Tool {
@@ -314,16 +320,10 @@ impl ToolRegistry {
                             description: "Path to the file to edit.".into(),
                         },
                         ToolArgument {
-                            name: "old_text".into(),
-                            kind: ArgumentKind::String,
+                            name: "edits".into(),
+                            kind: ArgumentKind::Json,
                             required: true,
-                            description: "Exact text to replace.".into(),
-                        },
-                        ToolArgument {
-                            name: "new_text".into(),
-                            kind: ArgumentKind::String,
-                            required: true,
-                            description: "Replacement text.".into(),
+                            description: "Array of edit operations, each with 'old_text' and 'new_text' fields.".into(),
                         },
                     ],
                 });
@@ -358,12 +358,20 @@ impl ToolRegistry {
                 reg.register(Tool {
                     name: "report_to_main".into(),
                     description: "Report findings or results back to the main session.".into(),
-                    arguments: vec![ToolArgument {
-                        name: "message".into(),
-                        kind: ArgumentKind::String,
-                        required: true,
-                        description: "The message to send to the main session.".into(),
-                    }],
+                    arguments: vec![
+                        ToolArgument {
+                            name: "kind_or_status".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
+                        },
+                        ToolArgument {
+                            name: "text".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "The report body.".into(),
+                        },
+                    ],
                 });
             }
         }
@@ -956,5 +964,61 @@ mod tests {
 
         let stage: ValidationStage = serde_json::from_str("\"tool_exists\"").unwrap();
         assert_eq!(stage, ValidationStage::ToolExists);
+    }
+
+    // ── for_session() availability matrix ────────────────────────────
+
+    #[test]
+    fn test_for_session_conversation_has_only_report_to_main() {
+        let reg = ToolRegistry::for_session(SessionKind::Conversation);
+        let names: Vec<&str> = reg.tool_names();
+        assert_eq!(names.len(), 1);
+        assert!(names.contains(&"report_to_main"));
+        // These must NOT be present for Conversation sessions.
+        assert!(!names.contains(&"send_message"));
+        assert!(!names.contains(&"create_plan"));
+        assert!(!names.contains(&"spawn_impl"));
+        assert!(!names.contains(&"sleep"));
+        assert!(!names.contains(&"read"));
+        assert!(!names.contains(&"write"));
+        assert!(!names.contains(&"edit"));
+        assert!(!names.contains(&"delete"));
+        assert!(!names.contains(&"run_command"));
+    }
+
+    #[test]
+    fn test_for_session_main_has_four_tools() {
+        let reg = ToolRegistry::for_session(SessionKind::Main);
+        let names: Vec<&str> = reg.tool_names();
+        assert_eq!(names.len(), 4);
+        assert!(names.contains(&"send_message"));
+        assert!(names.contains(&"create_plan"));
+        assert!(names.contains(&"spawn_impl"));
+        assert!(names.contains(&"sleep"));
+        // These must NOT be present for Main sessions.
+        assert!(!names.contains(&"report_to_main"));
+        assert!(!names.contains(&"read"));
+        assert!(!names.contains(&"write"));
+        assert!(!names.contains(&"edit"));
+        assert!(!names.contains(&"delete"));
+        assert!(!names.contains(&"run_command"));
+    }
+
+    #[test]
+    fn test_for_session_impl_has_six_tools() {
+        let reg = ToolRegistry::for_session(SessionKind::Impl);
+        let names: Vec<&str> = reg.tool_names();
+        assert_eq!(names.len(), 6);
+        assert!(names.contains(&"read"));
+        assert!(names.contains(&"write"));
+        assert!(names.contains(&"edit"));
+        assert!(names.contains(&"delete"));
+        assert!(names.contains(&"run_command"));
+        assert!(names.contains(&"report_to_main"));
+        // These must NOT be present for Impl sessions.
+        assert!(!names.contains(&"send_message"));
+        assert!(!names.contains(&"create_plan"));
+        assert!(!names.contains(&"spawn_impl"));
+        assert!(!names.contains(&"sleep"));
     }
 }
