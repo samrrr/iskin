@@ -2359,23 +2359,28 @@ fn persist_transcript(
     let mut session = Session::from_transcript(stream_id, transcript);
 
     // M1: Detect system-prompt change — force compaction when the prompt
-    // differs from what was previously stored.
+    // differs from what was previously stored. Uses try_read() so this
+    // function is safe to call from both sync (spawn_blocking) and async
+    // (tokio task) contexts.
     let mut force_compact = false;
     if let Some(ref registry) = session_registry {
-        let registry = registry.blocking_read();
-        if let Some(ptr) = registry.get(&session.id) {
-            let existing = ptr.blocking_read();
-            if !existing.system_prompt.is_empty() && existing.system_prompt != session.system_prompt
-            {
-                iskin_logger::log!(
-                    LogLevel::Info,
-                    "system prompt changed for '{}', forcing compaction",
-                    stream_id,
-                );
-                force_compact = true;
+        if let Ok(registry) = registry.try_read() {
+            if let Some(ptr) = registry.get(&session.id) {
+                if let Ok(existing) = ptr.try_read() {
+                    if !existing.system_prompt.is_empty()
+                        && existing.system_prompt != session.system_prompt
+                    {
+                        iskin_logger::log!(
+                            LogLevel::Info,
+                            "system prompt changed for '{}', forcing compaction",
+                            stream_id,
+                        );
+                        force_compact = true;
+                    }
+                    // Preserve system_prompt from the existing session.
+                    session.system_prompt = existing.system_prompt.clone();
+                }
             }
-            // Preserve system_prompt from the existing session.
-            session.system_prompt = existing.system_prompt.clone();
         }
     }
 
@@ -2393,27 +2398,31 @@ fn persist_transcript(
         );
         // M4: Use registry compaction when available — updates the in-memory
         // copy atomically so all holders see the compacted version.
+        let mut compacted_via_registry = false;
         if let Some(ref registry) = session_registry {
-            let registry = registry.blocking_read();
-            if registry.get(&session.id).is_some() {
-                drop(registry);
-                let did_compact = session_registry
-                    .as_ref()
-                    .unwrap()
-                    .blocking_write()
-                    .compact_sync(&session.id, limits.keep_recent_tokens);
-                if did_compact {
-                    compacted_in_registry = true;
-                    // Re-read the compacted session for disk persistence.
-                    let registry = session_registry.as_ref().unwrap().blocking_read();
-                    if let Some(ptr) = registry.get(&session.id) {
-                        session = ptr.blocking_read().clone();
+            if let Ok(registry) = registry.try_read() {
+                if registry.get(&session.id).is_some() {
+                    drop(registry);
+                    if let Ok(registry) = session_registry.as_ref().unwrap().try_write() {
+                        if registry.compact_sync(&session.id, limits.keep_recent_tokens) {
+                            compacted_via_registry = true;
+                            compacted_in_registry = true;
+                            // Re-read the compacted session for disk persistence.
+                            if let Ok(registry) =
+                                session_registry.as_ref().unwrap().try_read()
+                            {
+                                if let Some(ptr) = registry.get(&session.id) {
+                                    if let Ok(compacted) = ptr.try_read() {
+                                        session = compacted.clone();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            } else {
-                session = compact_session(&session, limits.keep_recent_tokens);
             }
-        } else {
+        }
+        if !compacted_via_registry {
             session = compact_session(&session, limits.keep_recent_tokens);
         }
         iskin_logger::log!(
