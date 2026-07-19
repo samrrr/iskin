@@ -45,15 +45,17 @@ no missing required fields, no type violations.
 
 ## 2. Tool Call Validation
 
-### 2.1 What Gets Checked
+### 2.1 Validation Stages
 
-| Check | Error message example |
-|-------|----------------------|
-| Unknown tool name | `"Unknown tool 'read_fille'. Did you mean 'read_file'?"` |
-| Missing required argument | `"Tool 'read_file' requires 'path' argument, got: {}"` |
-| Extra argument | `"Tool 'read_file' does not accept argument 'encoding'. Accepted arguments: path"` |
-| Type mismatch | `"Tool 'read_file' argument 'path' must be String, got: 42"` |
-| Path doesn't exist (read ops) | `"File not found: src/mian.rs. Did you mean 'src/main.rs'?"` |
+Every tool call passes through five stages. Any stage can reject the call.
+
+| Stage | What it checks | Error example |
+|-------|----------------|---------------|
+| 1. TOOL EXISTS | Is the tool name in the registry? | `"Unknown tool 'read_fille'. Did you mean 'read_file'?"` |
+| 2. ARGS KNOWN | Do all argument names match the tool's declared args? No hallucinated args. | `"Tool 'read_file' does not accept 'encoding'. Accepted args: path."` |
+| 3. REQUIRED PRESENT | Are all required arguments provided? | `"Tool 'read_file' requires 'path'. Provided args: {}. Missing: path."` |
+| 4. TYPES MATCH | Does each argument's value match its declared type? | `"Tool 'read_file' arg 'path' must be a string. Got: 42."` |
+| 5. PRECONDITIONS | Tool-specific checks (e.g. file exists for read, not overwriting for write). | `"File not found: src/mian.rs. Did you mean 'src/main.rs'?"` |
 
 ### 2.2 Error Format
 
@@ -127,50 +129,81 @@ Rules:
 
 ### 3.3 Tool Execution Flow
 
+Every tool call goes through a validation pipeline. Each stage either passes the call
+forward or rejects it with a specific error.
+
 ```
 LLM emits:  {"tool": "read_file", "arguments": {"path": "src/main.rs"}}
     │
     ▼
-┌─ Validate ──────────────────────────────────────────┐
-│ 1. Tool "read_file" exists in registry?     yes ✓   │
-│ 2. Required arg "path" present?             yes ✓   │
-│ 3. Extra args?                              no  ✓   │
-│ 4. "path" is Path/String?                   yes ✓   │
-│ 5. File exists?                             yes ✓   │
-└─────────────────────────────────────────────────────┘
+┌─ Stage 1: TOOL EXISTS ─────────────────────────────────────────┐
+│ "read_file" in registry?                                yes ✓  │
+└────────────────────────────────────────────────────────────────┘
     │
     ▼
-┌─ Execute ───────────────────────────────────────────┐
-│ fs::read_to_string("src/main.rs")                    │
-│ → Ok("fn main() { ... }")                           │
-└─────────────────────────────────────────────────────┘
+┌─ Stage 2: ARGS KNOWN ──────────────────────────────────────────┐
+│ All argument names match declared args?                 yes ✓  │
+│ (no hallucinated/unknown args)                                 │
+└────────────────────────────────────────────────────────────────┘
     │
     ▼
-Push ToolResult { ok: true, output: "fn main() { ... }" } to transcript
+┌─ Stage 3: REQUIRED PRESENT ────────────────────────────────────┐
+│ "path" is required — is it provided?                   yes ✓  │
+└────────────────────────────────────────────────────────────────┘
     │
     ▼
-Next LLM turn — model sees the file content
+┌─ Stage 4: TYPES MATCH ─────────────────────────────────────────┐
+│ "path" declared as Path — got String "src/main.rs"?    yes ✓  │
+└────────────────────────────────────────────────────────────────┘
+    │
+    ▼
+┌─ Stage 5: PRECONDITIONS ───────────────────────────────────────┐
+│ Tool-specific: file "src/main.rs" exists?              yes ✓  │
+└────────────────────────────────────────────────────────────────┘
+    │
+    ▼
+┌─ Execute ──────────────────────────────────────────────────────┐
+│ fs::read_to_string("src/main.rs")                              │
+│ → Ok("fn main() { ... }")                                      │
+└────────────────────────────────────────────────────────────────┘
+    │
+    ▼
+Push ToolResult { ok: true, output: "fn main() { ... }" }
+    │
+    ▼
+Next LLM turn
 ```
 
 #### Rejection Flow
+
+Each stage produces a specific, actionable error:
 
 ```
 LLM emits:  {"tool": "read_file", "arguments": {}}
     │
     ▼
-┌─ Validate ──────────────────────────────────────────┐
-│ 2. Required arg "path" present?             NO  ✗   │
-└─────────────────────────────────────────────────────┘
+┌─ Stage 1: TOOL EXISTS ───────────────── pass ──────────────────┐
+│ "read_file" in registry — yes                                  │
+└────────────────────────────────────────────────────────────────┘
     │
     ▼
-Push ToolResult {
-    ok: false,
-    error: "Tool 'read_file' requires 'path' argument, got: {}",
-} to transcript
+┌─ Stage 2: ARGS KNOWN ────────────────── pass ──────────────────┐
+│ (no args provided — nothing to check)                          │
+└────────────────────────────────────────────────────────────────┘
     │
     ▼
-Next LLM turn — model sees the error and corrects:
-{"tool": "read_file", "arguments": {"path": "src/main.rs"}}
+┌─ Stage 3: REQUIRED PRESENT ─────────── REJECT ─────────────────┐
+│ "path" is required, but not provided                           │
+│                                                                │
+│ Error: "Tool 'read_file' requires 'path'.                      │
+│         Provided args: {}. Missing: path."                     │
+└────────────────────────────────────────────────────────────────┘
+    │
+    ▼
+Push ToolResult { ok: false, error: "Tool 'read_file' requires ..." }
+    │
+    ▼
+Next LLM turn — model corrects: {"path": "src/main.rs"}
 ```
 
 ## 4. Tool Result Schema
@@ -186,21 +219,16 @@ pub struct ToolResult {
 
 ### 4.1 Error Message Template
 
-Every error follows this pattern:
+Each stage produces a specific error. All follow this pattern:
 
 ```
-Tool '{tool_name}' {problem}. {expected}. Got: {actual}.
+Tool '{tool_name}' — {stage}: {what_went_wrong}. Got: {actual}.
 ```
 
-Examples:
-
-| Scenario | Error |
-|----------|-------|
-| Unknown tool | `"Tool 'wriet_file' is unknown. Did you mean 'write_file'?"` |
-| Missing arg | `"Tool 'write_file' requires 'content' argument. Required args: path, content. Got: {\"path\": \"src/main.rs\"}"` |
-| Extra arg | `"Tool 'read_file' does not accept 'encoding'. Accepted args: path. Got: {\"path\": \"src/main.rs\", \"encoding\": \"utf-8\"}"` |
-| Type mismatch | `"Tool 'read_file' argument 'path' must be a string. Got: 42"` |
-| Path not found | `"File not found: src/mian.rs. Did you mean: src/main.rs?"` |
-
-The model learns the correct call format from the error message itself —
-no separate documentation injection needed.
+| Stage | Error pattern |
+|-------|--------------|
+| 1. TOOL EXISTS | `"Tool '{name}' is unknown. Available tools: {list}."` |
+| 2. ARGS KNOWN | `"Tool '{name}' does not accept '{bad_arg}'. Accepted args: {list}. Got: {provided}."` |
+| 3. REQUIRED PRESENT | `"Tool '{name}' requires '{missing_arg}'. Provided: {provided}. Missing: {list}."` |
+| 4. TYPES MATCH | `"Tool '{name}' arg '{arg}' must be {expected_type}. Got: {actual_value}."` |
+| 5. PRECONDITIONS | `"Tool '{name}': {specific_check_failed}. {suggestion}."` |
