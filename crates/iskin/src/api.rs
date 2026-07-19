@@ -159,6 +159,7 @@ async fn track_stream_registry(
                 stream_id,
                 label,
                 stream_type,
+                state: _,
             }) => {
                 let mut streams = registry.write().await;
                 streams.insert(
@@ -170,7 +171,11 @@ async fn track_stream_registry(
                     },
                 );
             }
-            Ok(StreamEvent::StreamStatus { stream_id, status }) => {
+            Ok(StreamEvent::StreamStatus {
+                stream_id,
+                status,
+                state: _,
+            }) => {
                 let mut streams = registry.write().await;
                 let lifecycle = lifecycle_of(&status).to_string();
                 streams
@@ -1094,6 +1099,7 @@ mod tests {
                 stream_id: "impl_s1".to_string(),
                 label: "Write main.rs".to_string(),
                 stream_type: "implementation".to_string(),
+                state: iskin_types::SessionState::Passive,
             })
             .expect("subscriber must be live");
 
@@ -1107,6 +1113,7 @@ mod tests {
                 stream_id: "impl_s1".to_string(),
                 content: "I should create a test".to_string(),
                 step: Some(1),
+                state: iskin_types::SessionState::Active,
             })
             .expect("subscriber must be live");
 
@@ -1130,6 +1137,7 @@ mod tests {
             .send(StreamEvent::StreamStatus {
                 stream_id: "main".to_string(),
                 status: iskin_types::StreamEventStatus::Running,
+                state: iskin_types::SessionState::Active,
             })
             .ok();
 

@@ -28,8 +28,8 @@ pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
 pub use stream::{
     Assessment, AssessmentAxis, AssessmentLevel, AssessmentResult, DecomposedIntent,
-    InboundUserMessage, OutboundAgentMessage, StepResult, StreamEvent, StreamEventStatus, StreamId,
-    StreamKind, StreamMessage,
+    InboundUserMessage, OutboundAgentMessage, SessionState, StepResult, StreamEvent,
+    StreamEventStatus, StreamId, StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
 pub use transcript::{Transcript, TranscriptEntry, TranscriptRole};

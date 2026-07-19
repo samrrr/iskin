@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message as ClientFrame;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use iskin::api::{build_router, spawn_conversation_stream};
-use iskin_types::{StreamEvent, StreamEventStatus};
+use iskin_types::{SessionState, StreamEvent, StreamEventStatus};
 
 type ClientSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -126,6 +126,7 @@ async fn snapshot_tracks_lifecycle_transitions() {
             stream_id: "impl_s1".to_string(),
             label: "Write main.rs".to_string(),
             stream_type: "implementation".to_string(),
+            state: SessionState::Passive,
         })
         .expect("registry tracker must be subscribed");
     await_lifecycle(&mut client, "impl_s1", "created").await;
@@ -134,6 +135,7 @@ async fn snapshot_tracks_lifecycle_transitions() {
         .send(StreamEvent::StreamStatus {
             stream_id: "impl_s1".to_string(),
             status: StreamEventStatus::Running,
+            state: SessionState::Active,
         })
         .expect("registry tracker must be subscribed");
     await_lifecycle(&mut client, "impl_s1", "running").await;
@@ -144,6 +146,7 @@ async fn snapshot_tracks_lifecycle_transitions() {
             status: StreamEventStatus::Completed {
                 summary: "done".to_string(),
             },
+            state: SessionState::Passive,
         })
         .expect("registry tracker must be subscribed");
     await_lifecycle(&mut client, "impl_s1", "completed").await;
@@ -173,6 +176,7 @@ async fn late_connecting_client_recovers_state_from_snapshot() {
             stream_id: "impl_s2".to_string(),
             label: "Refactor".to_string(),
             stream_type: "implementation".to_string(),
+            state: SessionState::Passive,
         })
         .expect("registry tracker must be subscribed");
     events
@@ -181,6 +185,7 @@ async fn late_connecting_client_recovers_state_from_snapshot() {
             status: StreamEventStatus::Failed {
                 reason: "compile error".to_string(),
             },
+            state: SessionState::Passive,
         })
         .expect("registry tracker must be subscribed");
 
@@ -201,6 +206,7 @@ async fn status_without_creation_registers_placeholder_entry() {
         .send(StreamEvent::StreamStatus {
             stream_id: "impl_orphan".to_string(),
             status: StreamEventStatus::Running,
+            state: SessionState::Active,
         })
         .expect("registry tracker must be subscribed");
     await_lifecycle(&mut client, "impl_orphan", "running").await;

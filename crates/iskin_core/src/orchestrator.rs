@@ -48,7 +48,7 @@ use tokio::sync::{broadcast, mpsc};
 use iskin_types::config::Limits;
 use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
 use iskin_types::stream::{
-    InboundUserMessage, OutboundAgentMessage, StreamEvent, StreamEventStatus,
+    InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
@@ -250,6 +250,7 @@ fn send_terminal_status(
             StreamEvent::StreamStatus {
                 stream_id: id.to_string(),
                 status,
+                state: SessionState::Passive,
             },
         );
     }
@@ -293,6 +294,7 @@ impl Orchestrator {
                 stream_id: "conversation".to_string(),
                 label: "User Conversation".to_string(),
                 stream_type: "conversation".to_string(),
+                state: SessionState::Passive,
             },
         );
         emit_stream_event(
@@ -301,6 +303,7 @@ impl Orchestrator {
                 stream_id: "main".to_string(),
                 label: "Main Session".to_string(),
                 stream_type: "main_session".to_string(),
+                state: SessionState::Passive,
             },
         );
         let planner = self.components.planner.take().map(Arc::new);
@@ -418,6 +421,7 @@ async fn run_conversation_stream(
             StreamEvent::StreamStatus {
                 stream_id: "conversation".to_string(),
                 status: StreamEventStatus::Running,
+                state: SessionState::Active,
             },
         );
 
@@ -865,6 +869,7 @@ async fn run_main_session(
                 StreamEvent::StreamStatus {
                     stream_id: "main".to_string(),
                     status: StreamEventStatus::Running,
+                    state: SessionState::Active,
                 },
             );
             emit_stream_event(
@@ -873,6 +878,7 @@ async fn run_main_session(
                     stream_id: "main".to_string(),
                     content: format!("Planning for intent: {}", intent.intent_text),
                     step: None,
+                    state: SessionState::Active,
                 },
             );
             transcript.push(TranscriptEntry {
@@ -981,6 +987,7 @@ async fn execute_plan_leaves(
             step: 0,
             action_type: "PlanCreated".to_string(),
             detail: format!("{total_leaves} step(s)"),
+            state: SessionState::Active,
         },
     );
     let max_parallel = shared.limits.max_parallel_impls.max(1);
@@ -1011,6 +1018,7 @@ async fn execute_plan_leaves(
                     stream_id: leaf_stream_id.clone(),
                     label: leaf_goal.clone(),
                     stream_type: "implementation".to_string(),
+                    state: SessionState::Passive,
                 },
             );
             emit_stream_event(
@@ -1018,6 +1026,7 @@ async fn execute_plan_leaves(
                 StreamEvent::StreamStatus {
                     stream_id: leaf_stream_id.clone(),
                     status: StreamEventStatus::Waiting,
+                    state: SessionState::Passive,
                 },
             );
             let step_goal = format!("{} — {}", plan.goal, leaf_goal);
@@ -1075,6 +1084,7 @@ async fn execute_plan_leaves(
             shared.stream_event_tx.as_ref(),
             StreamEvent::StreamStatus {
                 stream_id: format!("impl_{}", finished_id.0),
+                state: SessionState::Passive,
                 status: match &step_result {
                     StepResult::Success { description, .. } => StreamEventStatus::Completed {
                         summary: description.clone(),
@@ -1405,6 +1415,7 @@ async fn pursue_dummy_intent(
             stream_id: stream_id.clone(),
             label: goal.statement.clone(),
             stream_type: "implementation".to_string(),
+            state: SessionState::Passive,
         },
     );
     emit_stream_event(
@@ -1412,6 +1423,7 @@ async fn pursue_dummy_intent(
         StreamEvent::StreamStatus {
             stream_id: stream_id.clone(),
             status: StreamEventStatus::Running,
+            state: SessionState::Active,
         },
     );
 
@@ -1539,6 +1551,7 @@ fn execute_impl_job_inner(
             StreamEvent::StreamStatus {
                 stream_id: stream_id.to_string(),
                 status: StreamEventStatus::Waiting,
+                state: SessionState::Passive,
             },
         );
     }
@@ -1578,6 +1591,7 @@ fn execute_impl_job_inner(
                 StreamEvent::StreamStatus {
                     stream_id: stream_id.to_string(),
                     status: StreamEventStatus::Running,
+                    state: SessionState::Active,
                 },
             );
         }
@@ -1711,6 +1725,7 @@ fn execute_impl_job_inner(
                             stream_id: stream_id.to_string(),
                             content: thinking.clone(),
                             step: Some(step),
+                            state: SessionState::Active,
                         },
                     );
                 }
@@ -1722,6 +1737,7 @@ fn execute_impl_job_inner(
                     step,
                     action_type: action_type_name(action).to_string(),
                     detail: action_summary(action),
+                    state: SessionState::Active,
                 },
             );
         }
@@ -1789,6 +1805,7 @@ fn execute_impl_job_inner(
                 StreamEvent::StreamStatus {
                     stream_id: stream_id.to_string(),
                     status: StreamEventStatus::Waiting,
+                    state: SessionState::Passive,
                 },
             );
         }
@@ -2710,6 +2727,7 @@ mod tests {
                     StreamEvent::StreamStatus {
                         stream_id,
                         status: StreamEventStatus::Completed { .. },
+                        state: _,
                     } if stream_id == leaf
                 )),
                 "{leaf} must emit a Completed status"
@@ -2760,6 +2778,7 @@ mod tests {
                 stream_id,
                 content,
                 step,
+                state: _,
             } = event
             {
                 if stream_id.starts_with("impl_") {
