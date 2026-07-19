@@ -63,13 +63,14 @@ Every message has a monotonic `index: u64`. Variants:
 
 | Variant | Origin | Description |
 |---------|--------|-------------|
-| `Compaction` | Code | Synthetic message. First in every transcript file. transcript-000: `"session start"`. transcript-N (N>0): compaction summary. No metadata — the file index IS the marker. |
+| `System` | Code | Synthetic message. First in every transcript file — contains the **system prompt** active when this file was written. Also used for goals, instructions, and internal state. |
+| `Compaction` | Code | Second message in every transcript file. transcript-000: `"session start"`. transcript-N (N>0): compaction summary. |
 | `Facts` | Code | Batch of facts (`Vec<FactItem>`) injected by memory. Batched to avoid transcript noise from individual fact-insertion messages. |
 | `Thinking` | LLM API | Model's chain-of-thought / reasoning. |
 | `ToolCall` | LLM API | Model requests a tool execution. |
 | `ToolResult` | Code | Result of tool execution. `ok: false` → call was REJECTED before execution (unknown tool, missing required args, extra args, type mismatch). `error` field tells the model exactly what was wrong so it can self-correct on the next turn. |
 
-Note: `SessionStart` is NOT a separate variant. It is simply a `Compaction` with text `"session start"` — the first message of `transcript-000.jsonl`.
+Note: `SessionStart` is NOT a separate variant. It is simply a `Compaction` with text `"session start"`. Every transcript file starts with two headers: `System(system_prompt)` followed by `Compaction(marker)`. The `System` header makes each file self-describing — you know which prompt was active without consulting `index.json`.
 
 ### 1.3 Pinned Data
 
@@ -129,31 +130,57 @@ The `error` field is a human-readable explanation, e.g.:
 
 ```
 {config.data_dir}/sessions/{session_id}/
-├── index.json              # {"latest": "transcript-002.jsonl"}
-├── transcript-000.jsonl    # "session start" → compaction
-├── transcript-001.jsonl    # compaction message → next compaction
-└── transcript-002.jsonl    # current, active file
+├── index.json              # current metadata (prompt, latest file, pinned)
+├── transcript-000.jsonl    # System(prompt) + Compaction("session start") → …
+├── transcript-001.jsonl    # System(prompt) + Compaction(summary) → …
+└── transcript-002.jsonl    # System(prompt) + Compaction(summary) → current
 ```
 
-### 2.2 Why Multiple Files
+### 2.2 File Format — Self-Describing Transcript Files
 
 A single JSONL file would grow indefinitely. Instead:
 
 1. Write messages to the current `transcript-N.jsonl`.
 2. On compaction: close current file, increment `transcript_file_index`,
    open `transcript-(N+1).jsonl`.
-3. The first message of each new file is a `Compaction` message summarising
-   everything compacted from previous files.
+3. **Every transcript file starts with two header messages:**
+   - A `System` message containing the **system prompt** active when this file was written.
+   - A `Compaction` message: `"session start"` for transcript-000, or a compaction
+     summary for transcript-N (N > 0).
+
+This makes each file **self-describing** — you can determine which system prompt
+was active without consulting `index.json`. This matters because prompt changes
+trigger forced compaction, so different transcript files can have different prompts.
+
+```
+transcript-000.jsonl:
+  {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a helpful assistant."}}
+  {"variant":{"type":"compaction","text":"session start"}}
+  ...messages...
+
+transcript-001.jsonl:  ← new prompt after user update
+  {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a grumpy assistant."}}
+  {"variant":{"type":"compaction","text":"Compacted 50 messages (indices 0–49). Transcript continues at message 50."}}
+  ...messages...
+```
 
 ### 2.3 index.json
 
 ```json
 {
-  "latest": "transcript-002.jsonl"
+  "kind": "implementation",
+  "state": "active",
+  "system_prompt": "You are a grumpy assistant.",
+  "latest": "transcript-001.jsonl",
+  "pinned_data": [...],
+  "compaction_count": 1
 }
 ```
 
-Minimal. Points at the current file.
+`system_prompt` here is the **current** value — a cache for runtime lookup.
+The authoritative prompt for each file is the `System` header inside the file itself.
+`index.json` holds the latest so readers don't need to open the transcript file
+just to find the active prompt.
 
 ### 2.4 Flush Policy
 
@@ -182,9 +209,11 @@ After:
 2. **Compact everything above the keep limit** into one `Compaction` message.
    The LLM generates the summary text.
 3. **Compaction creates a new transcript file.** Current file closed, new file
-   created, `Compaction` is its first message.
-4. **`transcript-000.jsonl`** starts with `Compaction("session start")`.
-   This keeps all transcript files uniform — every file begins with a Compaction.
+   created. The new file starts with `System(prompt)` then `Compaction(summary)`.
+4. **Every transcript file begins with two headers:** first a `System` message
+   containing the active system prompt, then a `Compaction` message.
+   `transcript-000` gets `Compaction("session start")`; later files get
+   a compaction summary. This keeps all files uniform and self-describing.
 
 ### 3.3 When Compaction Fires
 
@@ -214,13 +243,14 @@ see the new data on their next `read()`. Old transcript files on disk are preser
 Every message has `index: u64`. When merging transcript files:
 
 ```
-transcript-000: messages 0..49
-transcript-001: message 0 (compaction), messages 50..99
-transcript-002: message 0 (compaction), messages 100..142
+transcript-000: System(prompt), Compaction("session start"), messages 1..49
+transcript-001: System(prompt), Compaction(summary), messages 50..99
+transcript-002: System(prompt), Compaction(summary), messages 100..142
 ```
 
 The indices allow deduplication — same index = same message. Full reconstruction:
-read all files, deduplicate by index, sort. Compaction messages are just annotations.
+read all files, deduplicate by index, sort. Header messages (System + Compaction)
+are preserved at the start of each segment.
 
 ## 4. Session Registry
 
