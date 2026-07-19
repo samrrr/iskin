@@ -68,6 +68,11 @@ Each filesystem tool has its own stage-5 checks:
 | `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: old_text '{...}' is not unique in {path}"` |
 | `delete` | File must exist | `"File not found: {path}"` |
 | `run_command` | Command must not be empty | `"Command must not be empty"` |
+| `sleep` | `seconds` must be ≥ 1 | `"Sleep requires seconds ≥ 1. Got: 0."` |
+
+**`sleep` clamping**: if `seconds > 300`, the tool succeeds but sleeps exactly 300s
+and reports `"slept for 300 seconds (requested {N}, clamped to max 300)"`. This is
+NOT an error — the tool succeeds, just with a clamped duration. Only `seconds ≤ 0` is a rejection.
 
 ### 2.2 Error Format
 
@@ -109,7 +114,7 @@ The model sees this in its next `messages` and self-corrects.
 | `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id. MAIN SESSION ONLY. |
 | `create_plan` | `goal: String (required)` | Create a plan from an intent. MAIN SESSION ONLY. |
 | `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session. MAIN SESSION ONLY. |
-| `sleep` | — | Go Passive, wait for implementation sessions. MAIN SESSION ONLY. |
+| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error. MAIN SESSION ONLY. |
 | `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. IMPL SESSION ONLY. |
 | `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. IMPL SESSION ONLY. |
 | `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist. IMPL SESSION ONLY. |
