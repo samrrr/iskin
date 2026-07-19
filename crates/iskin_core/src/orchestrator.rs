@@ -225,6 +225,9 @@ struct ImplementationJob {
     /// that escalated. The old transcript messages are pre-populated and the
     /// user's response is appended, so the LLM sees full context.
     resume_from: Option<iskin_types::session::Session>,
+    /// M3.6: the user's response to the escalation, injected into the
+    /// resumed transcript after the resumption marker so the LLM sees it.
+    user_response: Option<String>,
 }
 
 /// Emit a stream event if a sender is wired. A send error only means no
@@ -1008,6 +1011,7 @@ async fn execute_plan_leaves(
                     pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
                     stream_id: Some(leaf_stream_id),
                     resume_from: None,
+                    user_response: None,
                 };
                 let step_result = execute_impl_job(&shared, job);
                 // If the oneshot receiver was dropped, the orchestrator shut
@@ -1376,7 +1380,6 @@ fn build_impl_pinned(goal: &str, file_paths: &[String]) -> iskin_types::pinned::
 fn save_impl_session_for_resume(
     job: &ImplementationJob,
     transcript: &Transcript,
-    _session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
 ) -> Option<String> {
     let stream_id = job.stream_id.clone()?;
@@ -1505,7 +1508,7 @@ fn load_session_for_resume(
 /// full old context plus the new user message.
 async fn pursue_resume_intent(
     session_id: &str,
-    _user_response: &str,
+    user_response: &str,
     shared: &SharedComponents,
     next_goal_number: &mut u64,
 ) -> StepResult {
@@ -1559,6 +1562,7 @@ async fn pursue_resume_intent(
         pinned: Some(pinned),
         stream_id: Some(stream_id),
         resume_from: Some(old_session),
+        user_response: Some(user_response.to_string()),
     };
 
     let shared_owned = shared.to_owned_arc();
@@ -1648,6 +1652,7 @@ async fn pursue_dummy_intent(
         pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
         stream_id: Some(stream_id),
         resume_from: None,
+        user_response: None,
     };
 
     let handle = tokio::task::spawn_blocking({
@@ -1730,14 +1735,26 @@ fn execute_impl_job_inner(
     // M3.6: when resuming, pre-populate the transcript from the old session.
     let mut transcript = if let Some(ref old_session) = job.resume_from {
         let mut entries: Vec<Message> = old_session.messages.clone();
+        let mut next_idx = old_session.next_message_index;
 
         // Add a resumption marker so the LLM knows this is a continuation.
         entries.push(Message::new(
-            old_session.next_message_index,
+            next_idx,
             MessageVariant::System {
                 text: "--- Resuming previous session ---\nThe session above was suspended because it needed more information.\nThe user's response is below. Continue from where you left off.".to_string(),
             },
         ));
+        next_idx += 1;
+
+        // Inject the user's response so the LLM sees it before continuing.
+        if let Some(ref user_response) = job.user_response {
+            entries.push(Message::new(
+                next_idx,
+                MessageVariant::User {
+                    text: user_response.clone(),
+                },
+            ));
+        }
 
         Transcript {
             entries,
@@ -2031,7 +2048,6 @@ fn execute_impl_job_inner(
                 let session_id = save_impl_session_for_resume(
                     &job,
                     &transcript,
-                    &session_registry,
                     &data_dir,
                 );
                 let result = StepResult::Escalated {
@@ -3206,6 +3222,7 @@ mod tests {
             pinned,
             stream_id: None,
             resume_from: None,
+            user_response: None,
         }
     }
 
@@ -4079,6 +4096,7 @@ mod tests {
             pinned: None,
             stream_id: None,
             resume_from: None,
+            user_response: None,
         };
 
         let result = execute_impl_job(&shared, job);
@@ -4562,16 +4580,18 @@ mod tests {
         let need_info_json = r#"{"action": {"report_to_main": {"kind_or_status": "need_info", "text": "What filename?"}}, "expected_state": "waiting"}"#;
         let resume_solved_json = r#"{"action": {"report_to_main": {"kind_or_status": "solved", "text": "Created output.txt"}}, "expected_state": "done"}"#;
 
-        let counter = Arc::new(CountingLlmCaller::new(vec![
-            LlmResponse { text: need_info_json.to_string(), thinking: None },
-            LlmResponse { text: resume_solved_json.to_string(), thinking: None },
-        ]));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let scripted = ScriptedLlmCaller::new(&[need_info_json, resume_solved_json]);
+        let capturing = Arc::new(PromptCapturingLlmCaller::new(
+            Arc::clone(&prompts),
+            scripted,
+        ));
 
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
         let orchestrator = make_orchestrator_with_data_dir(
-            counter.clone(),
+            capturing.clone(),
             TEST_MAX_IMPL_STEPS,
             data_dir.clone(),
         );
@@ -4589,7 +4609,7 @@ mod tests {
             "first response must contain the escalation question, got: {}",
             escalated_response.text
         );
-        assert_eq!(counter.call_count(), 1, "one LLM call for escalation");
+        assert_eq!(prompts.lock().unwrap().len(), 1, "one LLM call for escalation");
 
         // ── Verify session saved on disk ──
         let session_dir = data_dir.join("sessions").join("impl_1");
@@ -4613,10 +4633,19 @@ mod tests {
             "resumed session must complete, got: {}",
             resumed_response.text
         );
+
+        // Verify the resumed LLM prompt contains the user's response.
+        let all_prompts = prompts.lock().unwrap();
         assert_eq!(
-            counter.call_count(),
+            all_prompts.len(),
             2,
-            "second LLM call for resumed session"
+            "expected 2 LLM calls, got {}",
+            all_prompts.len()
+        );
+        let resumed_prompt = &all_prompts[1];
+        assert!(
+            resumed_prompt.contains("output.txt please"),
+            "resumed prompt must contain the user's response to the escalation"
         );
 
         drop(inbound_sender);
@@ -4702,6 +4731,10 @@ mod tests {
         assert!(
             resumed_prompt.contains("need_info"),
             "resumed prompt must contain old tool calls"
+        );
+        assert!(
+            resumed_prompt.contains("use /tmp/out.txt"),
+            "resumed prompt must contain the user's response to the escalation"
         );
     }
 }
