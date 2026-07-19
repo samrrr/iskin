@@ -539,8 +539,8 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 /// JSON for a session (Conversation, Main, or Implementation).
 ///
 /// Reads from `data/sessions/{stream_id}/` (M3 session format):
-/// - `index.json` points to the latest `transcript-NNN.jsonl`
-/// - Each line in the JSONL file is a `Message` serialised as JSON
+/// - `index.json` points to the latest `transcript-NNN.json`
+/// - Each line in the JSON file is a `Message` serialised as JSON
 /// - Pinned context comes from `index.json`'s `pinned_data`
 ///
 /// Returns `{"messages":[],"pinned":[],"goal":""}` when the session
@@ -620,22 +620,18 @@ async fn load_transcript_from_session(session_dir: &std::path::Path) -> Result<J
         })
         .unwrap_or_default();
 
-    // Read the latest transcript JSONL file.
+    // Read the latest transcript JSON file.
     let transcript_path = session_dir.join(latest);
     let content = tokio::fs::read_to_string(&transcript_path)
         .await
         .map_err(|e| format!("failed to read transcript: {e}"))?;
 
-    let mut messages: Vec<serde_json::Value> = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            messages.push(msg);
-        }
-    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&content).map_err(|_| "invalid transcript JSON".to_string())?;
+    let messages: Vec<serde_json::Value> = parsed["messages"]
+        .as_array()
+        .map(|arr| arr.clone())
+        .unwrap_or_default();
 
     Ok(serde_json::json!({
         "messages": messages,
@@ -1391,7 +1387,7 @@ mod tests {
             "kind": "implementation",
             "state": "active",
             "system_prompt": "GOAL: Fix the build",
-            "latest": "transcript-000.jsonl",
+            "latest": "transcript-000.json",
             "pinned_data": [
                 {
                     "kind": "instruction",
@@ -1406,7 +1402,7 @@ mod tests {
         )
         .unwrap();
 
-        // Write transcript-000.jsonl — one Message per line.
+        // Write transcript-000.json — a JSON object with a messages array.
         let messages = vec![
             serde_json::json!({
                 "index": 0,
@@ -1425,12 +1421,12 @@ mod tests {
                 }
             }),
         ];
-        let jsonl = messages
-            .iter()
-            .map(|m| serde_json::to_string(m).unwrap())
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(session_dir.join("transcript-000.jsonl"), &jsonl).unwrap();
+        let transcript = serde_json::json!({ "messages": messages });
+        std::fs::write(
+            session_dir.join("transcript-000.json"),
+            serde_json::to_string_pretty(&transcript).unwrap(),
+        )
+        .unwrap();
 
         // Initialize iskin_config with the temp paths.
         iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {

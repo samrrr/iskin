@@ -107,8 +107,8 @@ pub enum MessageVariant {
 
     /// Synthetic message injected by the system.
     ///
-    /// - First message of transcript-000.jsonl: `"session start"`
-    /// - First message of transcript-N.jsonl (N > 0): compaction summary
+    /// - First message of transcript-000.json: `"session start"`
+    /// - First message of transcript-N.json (N > 0): compaction summary
     ///   of everything above the keep limit.
     ///
     /// No special metadata — the transcript file index IS the compaction marker.
@@ -269,10 +269,8 @@ impl Session {
     }
 
     pub fn current_transcript_path(&self, data_dir: &Path) -> PathBuf {
-        self.transcript_dir(data_dir).join(format!(
-            "transcript-{:03}.jsonl",
-            self.transcript_file_index
-        ))
+        self.transcript_dir(data_dir)
+            .join(format!("transcript-{:03}.json", self.transcript_file_index))
     }
 
     pub fn index_path(&self, data_dir: &Path) -> PathBuf {
@@ -357,7 +355,7 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
     let mut new_messages: Vec<Message> =
         Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
 
-    // First message of every transcript-N.jsonl (N > 0) is a Compaction marker.
+    // First message of every transcript-N.json (N > 0) is a Compaction marker.
     new_messages.push(Message::new(
         session.next_message_index,
         MessageVariant::Compaction {
@@ -428,7 +426,7 @@ impl SessionRegistry {
     }
 
     /// Scan `{data_dir}/sessions/` and load every session found on disk into
-    /// the registry. Only the latest `transcript-NNN.jsonl` is loaded into
+    /// the registry. Only the latest `transcript-NNN.json` is loaded into
     /// memory — full history stays on disk.
     ///
     /// Returns an empty registry if no sessions directory exists, or a
@@ -678,29 +676,30 @@ impl SessionRegistry {
 // ── Persistence helpers ─────────────────────────────────────────────
 
 /// Parse the segment number from a transcript file name like
-/// `"transcript-003.jsonl"` → `Some(3)`.
+/// `"transcript-003.json"` → `Some(3)`.
 fn parse_transcript_number(filename: &str) -> Option<u64> {
     let core = filename
         .strip_prefix("transcript-")?
-        .strip_suffix(".jsonl")?;
+        .strip_suffix(".json")?;
     core.parse::<u64>().ok()
 }
 
-/// Load messages from a transcript JSONL file.
+/// Load messages from a transcript JSON file.
 ///
-/// Each line is a single `Message` serialised as JSON.
+/// Format: `{ "messages": [...] }` — a single JSON object with a messages array.
 fn load_transcript_file(path: &Path) -> io::Result<Vec<Message>> {
     let content = std::fs::read_to_string(path)?;
+    let parsed: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let arr = parsed["messages"]
+        .as_array()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing 'messages' array"))?;
     let mut messages: Vec<Message> = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Message>(trimmed) {
+    for entry in arr {
+        match serde_json::from_value::<Message>(entry.clone()) {
             Ok(msg) => messages.push(msg),
             Err(_) => {
-                // One corrupt line shouldn't drop the whole file — skip it.
+                // One corrupt entry shouldn't drop the whole file — skip it.
             }
         }
     }
@@ -708,7 +707,7 @@ fn load_transcript_file(path: &Path) -> io::Result<Vec<Message>> {
 }
 
 /// Write the full session transcript to disk: `index.json` + the latest
-/// `transcript-NNN.jsonl`.
+/// `transcript-NNN.json`.
 ///
 /// Creates the session directory and parent dirs as needed.
 pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result<()> {
@@ -720,22 +719,23 @@ pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result
         kind: session.kind,
         state: session.state,
         system_prompt: session.system_prompt.clone(),
-        latest: format!("transcript-{:03}.jsonl", session.transcript_file_index),
+        latest: format!("transcript-{:03}.json", session.transcript_file_index),
         pinned_data: session.pinned_data.clone(),
         compaction_count: session.compaction_count,
     };
     let index_json = serde_json::to_string_pretty(&index).map_err(io::Error::other)?;
     std::fs::write(session.index_path(data_dir), &index_json)?;
 
-    // Write transcript-NNN.jsonl — one Message per line.
+    // Write transcript-NNN.json — a single JSON object with a `messages` array.
     let transcript_path = session.current_transcript_path(data_dir);
-    let mut lines = String::new();
-    for msg in &session.messages {
-        let line = serde_json::to_string(msg).map_err(io::Error::other)?;
-        lines.push_str(&line);
-        lines.push('\n');
-    }
-    std::fs::write(&transcript_path, &lines)?;
+    let messages_json: Vec<serde_json::Value> = session
+        .messages
+        .iter()
+        .map(|msg| serde_json::to_value(msg).map_err(io::Error::other))
+        .collect::<Result<Vec<_>, _>>()?;
+    let transcript = serde_json::json!({ "messages": messages_json });
+    let transcript_str = serde_json::to_string_pretty(&transcript).map_err(io::Error::other)?;
+    std::fs::write(&transcript_path, &transcript_str)?;
 
     Ok(())
 }
@@ -746,11 +746,11 @@ mod tests {
 
     #[test]
     fn test_parse_transcript_number() {
-        assert_eq!(parse_transcript_number("transcript-000.jsonl"), Some(0));
-        assert_eq!(parse_transcript_number("transcript-003.jsonl"), Some(3));
-        assert_eq!(parse_transcript_number("transcript-042.jsonl"), Some(42));
+        assert_eq!(parse_transcript_number("transcript-000.json"), Some(0));
+        assert_eq!(parse_transcript_number("transcript-003.json"), Some(3));
+        assert_eq!(parse_transcript_number("transcript-042.json"), Some(42));
         assert_eq!(parse_transcript_number("index.json"), None);
-        assert_eq!(parse_transcript_number("transcript-abc.jsonl"), None);
+        assert_eq!(parse_transcript_number("transcript-abc.json"), None);
     }
 
     #[test]
@@ -1201,7 +1201,7 @@ mod tests {
         }
         persist_session_to_disk(&session, data_dir).expect("persist original");
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-000.jsonl")
+            .join("sessions/roundtrip/transcript-000.json")
             .exists());
 
         // Compact.
@@ -1210,17 +1210,17 @@ mod tests {
 
         // Original file preserved.
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-000.jsonl")
+            .join("sessions/roundtrip/transcript-000.json")
             .exists());
         // New file created.
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-001.jsonl")
+            .join("sessions/roundtrip/transcript-001.json")
             .exists());
 
         // index.json points to the new file.
         let index_json =
             std::fs::read_to_string(data_dir.join("sessions/roundtrip/index.json")).unwrap();
-        assert!(index_json.contains("transcript-001.jsonl"));
+        assert!(index_json.contains("transcript-001.json"));
 
         // Reload from disk — should load the latest (compacted) version.
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");

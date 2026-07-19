@@ -131,9 +131,9 @@ The `error` field is a human-readable explanation, e.g.:
 ```
 {config.data_dir}/sessions/{session_id}/
 ├── index.json              # current metadata (prompt, latest file, pinned)
-├── transcript-000.jsonl    # System(prompt) + Compaction("session start") → …
-├── transcript-001.jsonl    # System(prompt) + Compaction(summary) → …
-└── transcript-002.jsonl    # System(prompt) + Compaction(summary) → current
+├── transcript-000.json     # { "messages": [System(prompt), Compaction("session start"), …] }
+├── transcript-001.json     # { "messages": [System(prompt), Compaction(summary), …] }
+└── transcript-002.json     # { "messages": [System(prompt), Compaction(summary), …] }
 ```
 
 ### 2.2 File Format — Self-Describing Transcript Files
@@ -153,15 +153,19 @@ was active without consulting `index.json`. This matters because prompt changes
 trigger forced compaction, so different transcript files can have different prompts.
 
 ```
-transcript-000.jsonl:
-  {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a helpful assistant."}}
-  {"variant":{"type":"compaction","text":"session start"}}
-  ...messages...
+transcript-000.json:
+  { "messages": [
+    {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a helpful assistant."}},
+    {"variant":{"type":"compaction","text":"session start"}},
+    ...messages...
+  ]}
 
-transcript-001.jsonl:  ← new prompt after user update
-  {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a grumpy assistant."}}
-  {"variant":{"type":"compaction","text":"Compacted 50 messages (indices 0–49). Transcript continues at message 50."}}
-  ...messages...
+transcript-001.json:  ← new prompt after user update
+  { "messages": [
+    {"variant":{"type":"system","text":"SYSTEM_PROMPT: You are a grumpy assistant."}},
+    {"variant":{"type":"compaction","text":"Compacted 50 messages (indices 0–49). Transcript continues at message 50."}},
+    ...messages...
+  ]}
 ```
 
 ### 2.3 index.json
@@ -171,7 +175,7 @@ transcript-001.jsonl:  ← new prompt after user update
   "kind": "implementation",
   "state": "active",
   "system_prompt": "You are a grumpy assistant.",
-  "latest": "transcript-001.jsonl",
+  "latest": "transcript-001.json",
   "pinned_data": [...],
   "compaction_count": 1
 }

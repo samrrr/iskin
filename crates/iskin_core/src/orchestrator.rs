@@ -1486,24 +1486,25 @@ fn load_session_for_resume(
     let index: serde_json::Value = serde_json::from_str(&index_json)
         .map_err(|e| format!("invalid session index JSON for {session_id}: {e}"))?;
 
-    let latest = index["latest"].as_str().unwrap_or("transcript-000.jsonl");
+    let latest = index["latest"].as_str().unwrap_or("transcript-000.json");
     let transcript_path = session_dir.join(latest);
 
-    let transcript_jsonl = std::fs::read_to_string(&transcript_path)
+    let transcript_raw = std::fs::read_to_string(&transcript_path)
         .map_err(|e| format!("cannot read transcript for {session_id}: {e}"))?;
 
+    let parsed: serde_json::Value = serde_json::from_str(&transcript_raw)
+        .map_err(|e| format!("invalid transcript JSON for {session_id}: {e}"))?;
+    let arr = parsed["messages"]
+        .as_array()
+        .ok_or_else(|| format!("transcript for {session_id}: missing 'messages' array"))?;
     let mut messages: Vec<Message> = Vec::new();
-    for line in transcript_jsonl.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Message>(trimmed) {
+    for entry in arr {
+        match serde_json::from_value::<Message>(entry.clone()) {
             Ok(msg) => messages.push(msg),
             Err(e) => {
                 iskin_logger::log!(
                     LogLevel::Warning,
-                    "skipping corrupt line in transcript {session_id}: {e}"
+                    "skipping corrupt entry in transcript {session_id}: {e}"
                 );
             }
         }
@@ -1526,7 +1527,7 @@ fn load_session_for_resume(
 
     let transcript_file_index = latest
         .strip_prefix("transcript-")
-        .and_then(|s| s.strip_suffix(".jsonl"))
+        .and_then(|s| s.strip_suffix(".json"))
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or(0);
 
@@ -4205,8 +4206,8 @@ mod tests {
 
     // ── transcript persistence tests ───────────────────────────────────
 
-    /// Unit test: `persist_transcript` writes valid JSONL to
-    /// `data/sessions/<stream_id>/transcript-NNN.jsonl` (M3 session format).
+    /// Unit test: `persist_transcript` writes valid JSON to
+    /// `data/sessions/<stream_id>/transcript-NNN.json` (M3 session format).
     #[test]
     fn persist_transcript_writes_json_to_expected_path() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
@@ -4256,7 +4257,7 @@ mod tests {
         let transcript_path = data_dir
             .join("sessions")
             .join("test_stream")
-            .join("transcript-000.jsonl");
+            .join("transcript-000.json");
         assert!(
             transcript_path.exists(),
             "transcript file must exist at: {}",
@@ -4352,8 +4353,8 @@ mod tests {
             .expect("orchestrator must shut down cleanly");
 
         // ── Verify transcripts on DISK (M3 session format) ──
-        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.jsonl");
-        let main_jsonl = data_dir.join("sessions/main/transcript-000.jsonl");
+        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.json");
+        let main_jsonl = data_dir.join("sessions/main/transcript-000.json");
         assert!(
             conv_jsonl.exists(),
             "conversation transcript not on disk: {}",
@@ -4366,20 +4367,18 @@ mod tests {
         );
 
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_jsonl = data_dir.join("sessions/impl_1/transcript-000.jsonl");
+        let impl_jsonl = data_dir.join("sessions/impl_1/transcript-000.json");
         assert!(
             impl_jsonl.exists(),
             "impl transcript not on disk: {}",
             impl_jsonl.display()
         );
 
-        // ── Verify transcript CONTENTS (JSONL, one Message per line) ──
-        let conv_lines: Vec<serde_json::Value> = std::fs::read_to_string(&conv_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        // ── Verify transcript CONTENTS (JSON, a JSON object with a messages array) ──
+        let conv_raw = std::fs::read_to_string(&conv_jsonl).unwrap();
+        let conv_parsed: serde_json::Value = serde_json::from_str(&conv_raw).unwrap();
+        let conv_lines: Vec<serde_json::Value> =
+            conv_parsed["messages"].as_array().unwrap().clone();
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"]
                 .as_str()
@@ -4388,20 +4387,16 @@ mod tests {
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
-        let main_lines: Vec<serde_json::Value> = std::fs::read_to_string(&main_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let main_raw = std::fs::read_to_string(&main_jsonl).unwrap();
+        let main_parsed: serde_json::Value = serde_json::from_str(&main_raw).unwrap();
+        let main_lines: Vec<serde_json::Value> =
+            main_parsed["messages"].as_array().unwrap().clone();
         assert!(!main_lines.is_empty());
 
-        let impl_lines: Vec<serde_json::Value> = std::fs::read_to_string(&impl_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let impl_raw = std::fs::read_to_string(&impl_jsonl).unwrap();
+        let impl_parsed: serde_json::Value = serde_json::from_str(&impl_raw).unwrap();
+        let impl_lines: Vec<serde_json::Value> =
+            impl_parsed["messages"].as_array().unwrap().clone();
         assert!(impl_lines.iter().any(|e| e["variant"]["type"] == "tool"));
     }
 
@@ -4530,8 +4525,8 @@ mod tests {
         handle.join().unwrap().unwrap();
 
         // ── Verify: transcripts on DISK (M3 session format) ─────────────
-        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.jsonl");
-        let main_jsonl = data_dir.join("sessions/main/transcript-000.jsonl");
+        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.json");
+        let main_jsonl = data_dir.join("sessions/main/transcript-000.json");
 
         assert!(
             conv_jsonl.exists(),
@@ -4546,20 +4541,18 @@ mod tests {
 
         let sessions_dir = data_dir.join("sessions");
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_jsonl = sessions_dir.join("impl_1/transcript-000.jsonl");
+        let impl_jsonl = sessions_dir.join("impl_1/transcript-000.json");
         assert!(
             impl_jsonl.exists(),
             "impl transcript not on disk: {}",
             impl_jsonl.display()
         );
 
-        // ── Verify: transcript CONTENTS (JSONL, one Message per line) ─
-        let conv_lines: Vec<serde_json::Value> = std::fs::read_to_string(&conv_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        // ── Verify: transcript CONTENTS (JSON, a JSON object with a messages array) ─
+        let conv_raw = std::fs::read_to_string(&conv_jsonl).unwrap();
+        let conv_parsed: serde_json::Value = serde_json::from_str(&conv_raw).unwrap();
+        let conv_lines: Vec<serde_json::Value> =
+            conv_parsed["messages"].as_array().unwrap().clone();
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
@@ -4578,20 +4571,16 @@ mod tests {
                 .unwrap()
                 .contains("goal complete")));
 
-        let main_lines: Vec<serde_json::Value> = std::fs::read_to_string(&main_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let main_raw = std::fs::read_to_string(&main_jsonl).unwrap();
+        let main_parsed: serde_json::Value = serde_json::from_str(&main_raw).unwrap();
+        let main_lines: Vec<serde_json::Value> =
+            main_parsed["messages"].as_array().unwrap().clone();
         assert!(!main_lines.is_empty());
 
-        let impl_lines: Vec<serde_json::Value> = std::fs::read_to_string(&impl_jsonl)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let impl_raw = std::fs::read_to_string(&impl_jsonl).unwrap();
+        let impl_parsed: serde_json::Value = serde_json::from_str(&impl_raw).unwrap();
+        let impl_lines: Vec<serde_json::Value> =
+            impl_parsed["messages"].as_array().unwrap().clone();
         assert!(impl_lines
             .iter()
             .any(|e| e["variant"]["type"] == "thinking"));
@@ -4727,7 +4716,7 @@ mod tests {
             session_dir.display()
         );
         assert!(session_dir.join("index.json").exists());
-        assert!(session_dir.join("transcript-000.jsonl").exists());
+        assert!(session_dir.join("transcript-000.json").exists());
 
         // ── Second message → user responds → resume ──
         inbound_sender
