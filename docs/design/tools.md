@@ -33,7 +33,7 @@ pub enum ArgumentKind {
 Every tool call is a JSON object:
 ```json
 {
-  "tool": "read_file",
+  "tool": "read",
   "arguments": {
     "path": "src/main.rs"
   }
@@ -51,11 +51,23 @@ Every tool call passes through five stages. Any stage can reject the call.
 
 | Stage | What it checks | Error example |
 |-------|----------------|---------------|
-| 1. TOOL EXISTS | Is the tool name in the registry? | `"Unknown tool 'read_fille'. Did you mean 'read_file'?"` |
-| 2. ARGS KNOWN | Do all argument names match the tool's declared args? No hallucinated args. | `"Tool 'read_file' does not accept 'encoding'. Accepted args: path."` |
-| 3. REQUIRED PRESENT | Are all required arguments provided? | `"Tool 'read_file' requires 'path'. Provided args: {}. Missing: path."` |
-| 4. TYPES MATCH | Does each argument's value match its declared type? | `"Tool 'read_file' arg 'path' must be a string. Got: 42."` |
-| 5. PRECONDITIONS | Tool-specific checks (e.g. file exists for read, not overwriting for write). | `"File not found: src/mian.rs. Did you mean 'src/main.rs'?"` |
+| 1. TOOL EXISTS | Is the tool name in the registry? | `"Unknown tool 'read_fille'. Did you mean 'read'?"` |
+| 2. ARGS KNOWN | Do all argument names match the tool's declared args? No hallucinated args. | `"Tool 'read' does not accept 'encoding'. Accepted args: path."` |
+| 3. REQUIRED PRESENT | Are all required arguments provided? | `"Tool 'read' requires 'path'. Provided args: {}. Missing: path."` |
+| 4. TYPES MATCH | Does each argument's value match its declared type? | `"Tool 'read' arg 'path' must be a string. Got: 42."` |
+| 5. PRECONDITIONS | Tool-specific checks. | See §2.1.1 |
+
+### 2.1.1 Filesystem Preconditions
+
+Each filesystem tool has its own stage-5 checks:
+
+| Tool | Precondition | Error if fails |
+|------|-------------|----------------|
+| `read` | File must exist | `"File not found: {path}. Did you mean '{suggestion}'?"` |
+| `write` | If `overwrite: false` (default), file must NOT exist | `"File already exists: {path}. Set overwrite: true to replace it."` |
+| `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: old_text '{...}' is not unique in {path}"` |
+| `delete` | File must exist | `"File not found: {path}"` |
+| `run_command` | Command must not be empty | `"Command must not be empty"` |
 
 ### 2.2 Error Format
 
@@ -64,10 +76,10 @@ Every rejected call produces:
 ```json
 {
   "type": "tool_result",
-  "tool": "read_file",
+  "tool": "read",
   "ok": false,
   "output": "",
-  "error": "Tool 'read_file' requires 'path' argument, got: {}"
+  "error": "Tool 'read' requires 'path' argument, got: {}"
 }
 ```
 
@@ -91,23 +103,20 @@ The model sees this in its next `messages` and self-corrects.
 
 ### 3.1 Master Tool List
 
-Every tool that exists in the system. Arguments are listed with their types.
-
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. Variants depend on who calls it: conversation session uses `kind` (`"new_task"` / `"modify_current"`), implementation session uses `status` (`"solved"` / `"need_info"` / `"failed"`). |
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message to a target. `target` = `"user"` (routes to conversation session → user) or a session_id (sends to a specific implementation session). MAIN SESSION ONLY. |
+| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. Conversation: `kind` = `"new_task"` / `"modify_current"`. Impl: `status` = `"solved"` / `"need_info"` / `"failed"`. |
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id. MAIN SESSION ONLY. |
 | `create_plan` | `goal: String (required)` | Create a plan from an intent. MAIN SESSION ONLY. |
 | `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session. MAIN SESSION ONLY. |
-| `sleep` | — | Go Passive, wait for implementation sessions to report. MAIN SESSION ONLY. |
-| `read_file` | `path: Path (required)` | Read a file from disk. IMPL SESSION ONLY. |
-| `write_file` | `path: Path (required)`, `content: String (required)` | Write a file to disk. IMPL SESSION ONLY. |
+| `sleep` | — | Go Passive, wait for implementation sessions. MAIN SESSION ONLY. |
+| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. IMPL SESSION ONLY. |
+| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. IMPL SESSION ONLY. |
+| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist. IMPL SESSION ONLY. |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. IMPL SESSION ONLY. |
-| `delete_file` | `path: Path (required)` | Delete a file (moves to trash). IMPL SESSION ONLY. |
+| `delete` | `path: Path (required)` | Delete a file (moves to trash). Fails if file doesn't exist. IMPL SESSION ONLY. |
 
 ### 3.2 Tool Availability Matrix
-
-Which sessions can call which tools.
 
 | Tool | Conversation | Main | Impl |
 |------|:---:|:---:|:---:|
@@ -116,16 +125,17 @@ Which sessions can call which tools.
 | `create_plan` | ❌ | ✅ | ❌ |
 | `spawn_impl` | ❌ | ✅ | ❌ |
 | `sleep` | ❌ | ✅ | ❌ |
-| `read_file` | ❌ | ❌ | ✅ |
-| `write_file` | ❌ | ❌ | ✅ |
+| `read` | ❌ | ❌ | ✅ |
+| `write` | ❌ | ❌ | ✅ |
+| `edit` | ❌ | ❌ | ✅ |
 | `run_command` | ❌ | ❌ | ✅ |
-| `delete_file` | ❌ | ❌ | ✅ |
+| `delete` | ❌ | ❌ | ✅ |
 
 Rules:
 
-- **Conversation** — one tool: `report_to_main`. Classifies user intent, forwards to main session. Never touches filesystem, never talks to user directly.
+- **Conversation** — one tool: `report_to_main`. Classifies user intent, forwards to main session. Never touches filesystem.
 - **Main** — manages plans and delegation. `send_message` to user or Impl sessions. Never touches filesystem.
-- **Impl** — executes concrete work. Filesystem tools + `report_to_main` for termination (three statuses). Never talks to user or other Impl sessions.
+- **Impl** — executes concrete work. Filesystem tools + `report_to_main` for termination. Never talks to user or other Impl sessions.
 
 ### 3.3 Tool Execution Flow
 
@@ -133,11 +143,11 @@ Every tool call goes through a validation pipeline. Each stage either passes the
 forward or rejects it with a specific error.
 
 ```
-LLM emits:  {"tool": "read_file", "arguments": {"path": "src/main.rs"}}
+LLM emits:  {"tool": "read", "arguments": {"path": "src/main.rs"}}
     │
     ▼
 ┌─ Stage 1: TOOL EXISTS ─────────────────────────────────────────┐
-│ "read_file" in registry?                                yes ✓  │
+│ "read" in registry?                                yes ✓  │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
@@ -179,11 +189,11 @@ Next LLM turn
 Each stage produces a specific, actionable error:
 
 ```
-LLM emits:  {"tool": "read_file", "arguments": {}}
+LLM emits:  {"tool": "read", "arguments": {}}
     │
     ▼
 ┌─ Stage 1: TOOL EXISTS ───────────────── pass ──────────────────┐
-│ "read_file" in registry — yes                                  │
+│ "read" in registry — yes                                  │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
@@ -195,12 +205,12 @@ LLM emits:  {"tool": "read_file", "arguments": {}}
 ┌─ Stage 3: REQUIRED PRESENT ─────────── REJECT ─────────────────┐
 │ "path" is required, but not provided                           │
 │                                                                │
-│ Error: "Tool 'read_file' requires 'path'.                      │
+│ Error: "Tool 'read' requires 'path'.                      │
 │         Provided args: {}. Missing: path."                     │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
-Push ToolResult { ok: false, error: "Tool 'read_file' requires ..." }
+Push ToolResult { ok: false, error: "Tool 'read' requires ..." }
     │
     ▼
 Next LLM turn — model corrects: {"path": "src/main.rs"}
