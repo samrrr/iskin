@@ -305,7 +305,8 @@ impl ToolRegistry {
                             name: "overwrite".into(),
                             kind: ArgumentKind::Boolean,
                             required: false,
-                            description: "Whether to overwrite an existing file. Defaults to false.".into(),
+                            description:
+                                "Whether to overwrite an existing file. Defaults to false.".into(),
                         },
                     ],
                 });
@@ -424,8 +425,7 @@ impl ToolRegistry {
                 tool.arguments.iter().map(|a| a.name.as_str()).collect();
             for key in args_map.keys() {
                 if !declared_names.contains(&key.as_str()) {
-                    let provided =
-                        serde_json::to_string(args_map).unwrap_or_else(|_| "?".into());
+                    let provided = serde_json::to_string(args_map).unwrap_or_else(|_| "?".into());
                     return Err(ValidationError::new(
                         ValidationStage::ArgsKnown,
                         format!(

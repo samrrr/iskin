@@ -24,6 +24,7 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -269,6 +270,9 @@ pub struct AppState {
     stream_event_tx: broadcast::Sender<StreamEvent>,
     /// Latest lifecycle per stream, served to `request_state` envelopes.
     stream_registry: StreamRegistry,
+    /// Data directory for reading transcripts. Captured at server start so
+    /// handlers don't depend on the global Mutex (test-isolation safe).
+    data_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -435,6 +439,7 @@ where
         broadcast_tx,
         stream_event_tx,
         stream_registry,
+        data_dir: iskin_config::try_paths().map(|p| p.data_dir),
     }
 }
 
@@ -507,45 +512,133 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 }
 
 /// `GET /api/stream/{stream_id}/transcript` — return the full transcript
-/// JSON for a stream (Conversation, MainSession, or Implementation). The transcript is read
-/// from `data/transcripts/<stream_id>/transcript.json` on disk.
+/// JSON for a session (Conversation, Main, or Implementation).
 ///
-/// If the file does not exist (stream hasn't started yet or no entries
-/// written), an empty transcript is returned: `{"entries":[],"pinned":[],"goal":""}`.
-async fn transcript_handler(Path(stream_id): Path<String>) -> impl IntoResponse {
-    let data_dir = match iskin_config::try_paths() {
-        Some(paths) => paths.data_dir,
+/// Reads from `data/sessions/{stream_id}/` (M3 session format):
+/// - `index.json` points to the latest `transcript-NNN.jsonl`
+/// - Each line in the JSONL file is a `Message` serialised as JSON
+/// - Pinned context comes from `index.json`'s `pinned_data`
+///
+/// Returns `{"messages":[],"pinned":[],"goal":""}` when the session
+/// directory doesn't exist or has no transcript yet.
+///
+/// Legacy fallback: if the sessions path doesn't exist, falls back to
+/// `data/transcripts/{stream_id}/transcript.json` (old M2 format).
+async fn transcript_handler(
+    Path(stream_id): Path<String>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let data_dir = match &state.data_dir {
+        Some(dir) => dir.clone(),
         None => {
             return Json(serde_json::json!({
-                "entries": [],
+                "messages": [],
                 "pinned": [],
                 "goal": ""
             }));
         }
     };
 
-    let transcript_path = data_dir
+    let session_dir = data_dir.join("sessions").join(&stream_id);
+
+    // Try new session format first.
+    if session_dir.is_dir() {
+        match load_transcript_from_session(&session_dir).await {
+            Ok(response) => return Json(response),
+            Err(_) => {
+                // Fall through to legacy fallback.
+            }
+        }
+    }
+
+    // Legacy fallback: old `data/transcripts/{stream_id}/transcript.json`.
+    let legacy_path = data_dir
         .join("transcripts")
         .join(&stream_id)
         .join("transcript.json");
 
-    match tokio::fs::read_to_string(&transcript_path).await {
+    match tokio::fs::read_to_string(&legacy_path).await {
         Ok(content) => {
             let parsed: JsonValue = serde_json::from_str(&content).unwrap_or_else(|_| {
                 serde_json::json!({
-                    "entries": [],
+                    "messages": [],
                     "pinned": [],
                     "goal": ""
                 })
             });
-            Json(parsed)
+            // Convert old format {entries, pinned, goal} → new format {messages, pinned, goal}.
+            let mut result = parsed.as_object().cloned().unwrap_or_default();
+            if let Some(entries) = result.remove("entries") {
+                result.insert("messages".to_string(), entries);
+            }
+            Json(serde_json::Value::Object(result))
         }
         Err(_) => Json(serde_json::json!({
-            "entries": [],
+            "messages": [],
             "pinned": [],
             "goal": ""
         })),
     }
+}
+
+/// Load transcript messages and pinned data from an M3 session directory.
+async fn load_transcript_from_session(session_dir: &std::path::Path) -> Result<JsonValue, String> {
+    // Read index.json to find the latest transcript file and pinned data.
+    let index_path = session_dir.join("index.json");
+    let index_json = tokio::fs::read_to_string(&index_path)
+        .await
+        .map_err(|e| format!("failed to read index.json: {e}"))?;
+
+    let index: serde_json::Value = serde_json::from_str(&index_json)
+        .map_err(|e| format!("failed to parse index.json: {e}"))?;
+
+    let latest = index["latest"]
+        .as_str()
+        .ok_or("index.json missing 'latest' field")?;
+    let goal = index["system_prompt"].as_str().unwrap_or("");
+
+    // Extract pinned_data from index.json.
+    let pinned_data = index
+        .get("pinned_data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|pd| {
+                    serde_json::json!({
+                        "index": 0,
+                        "ts": "",
+                        "variant": {
+                            "type": "system",
+                            "text": pd["content"].as_str().unwrap_or("")
+                        }
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    // Read the latest transcript JSONL file.
+    let transcript_path = session_dir.join(latest);
+    let content = tokio::fs::read_to_string(&transcript_path)
+        .await
+        .map_err(|e| format!("failed to read transcript: {e}"))?;
+
+    let mut messages: Vec<serde_json::Value> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            messages.push(msg);
+        }
+    }
+
+    Ok(serde_json::json!({
+        "messages": messages,
+        "pinned": pinned_data,
+        "goal": goal
+    }))
 }
 
 /// Per-connection loop: multiplex client frames and broadcast fan-out over
@@ -1234,50 +1327,65 @@ mod tests {
         let resp = http_get(&url, "/api/stream/nonexistent/transcript").await;
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body["entries"].as_array().unwrap().len(), 0);
+        assert_eq!(body["messages"].as_array().unwrap().len(), 0);
         assert_eq!(body["pinned"].as_array().unwrap().len(), 0);
+        assert_eq!(body["goal"], "");
     }
 
     #[tokio::test]
-    async fn transcript_endpoint_returns_transcript_for_existing_stream() {
-        // Setup paths so the handler can find transcript files on disk.
+    async fn transcript_endpoint_returns_transcript_from_session_format() {
+        // Setup paths so the handler can find session files on disk (M3 format).
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let config_dir = tmp.path().to_path_buf();
         let data_dir = config_dir.join("data");
-        let transcripts_dir = data_dir.join("transcripts").join("test_stream");
-        std::fs::create_dir_all(&transcripts_dir).unwrap();
+        let session_dir = data_dir.join("sessions").join("test_session");
+        std::fs::create_dir_all(&session_dir).unwrap();
 
-        // Write a transcript file.
-        let transcript_json = serde_json::json!({
-            "entries": [
+        // Write index.json.
+        let index_json = serde_json::json!({
+            "kind": "implementation",
+            "state": "active",
+            "system_prompt": "GOAL: Fix the build",
+            "latest": "transcript-000.jsonl",
+            "pinned_data": [
                 {
-                    "role": "Model",
-                    "content": "I will read Cargo.toml",
-                    "timestamp": 1000000,
-                    "injected_fact_ids": []
-                },
-                {
-                    "role": "Tool",
-                    "content": "[dependencies]\niskin_core = \"0.1.0\"",
-                    "timestamp": 1000001,
-                    "injected_fact_ids": []
+                    "kind": "instruction",
+                    "content": "Always use cargo fmt before committing"
                 }
             ],
-            "pinned": [
-                {
-                    "role": "System",
-                    "content": "Always use cargo fmt before committing",
-                    "timestamp": 999999,
-                    "injected_fact_ids": []
-                }
-            ],
-            "goal": "Fix the build"
+            "compaction_count": 0
         });
         std::fs::write(
-            transcripts_dir.join("transcript.json"),
-            serde_json::to_string_pretty(&transcript_json).unwrap(),
+            session_dir.join("index.json"),
+            serde_json::to_string_pretty(&index_json).unwrap(),
         )
         .unwrap();
+
+        // Write transcript-000.jsonl — one Message per line.
+        let messages = vec![
+            serde_json::json!({
+                "index": 0,
+                "ts": "2026-07-19T07:00:00Z",
+                "variant": {
+                    "type": "model",
+                    "text": "I will read Cargo.toml"
+                }
+            }),
+            serde_json::json!({
+                "index": 1,
+                "ts": "2026-07-19T07:00:01Z",
+                "variant": {
+                    "type": "tool",
+                    "text": "[dependencies]\niskin_core = \"0.1.0\""
+                }
+            }),
+        ];
+        let jsonl = messages
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(session_dir.join("transcript-000.jsonl"), &jsonl).unwrap();
 
         // Initialize iskin_config with the temp paths.
         iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {
@@ -1288,16 +1396,75 @@ mod tests {
         });
 
         let url = start_test_server(spawn_conversation_stream()).await;
-        let resp = http_get(&url, "/api/stream/test_stream/transcript").await;
+        let resp = http_get(&url, "/api/stream/test_session/transcript").await;
         assert_eq!(resp.status(), 200);
 
         let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body["goal"], "Fix the build");
-        assert_eq!(body["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(body["goal"], "GOAL: Fix the build");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 2);
         assert_eq!(body["pinned"].as_array().unwrap().len(), 1);
-        assert_eq!(body["entries"][0]["role"], "Model");
-        assert_eq!(body["entries"][1]["role"], "Tool");
-        assert_eq!(body["pinned"][0]["role"], "System");
+        assert_eq!(body["messages"][0]["variant"]["type"], "model");
+        assert_eq!(
+            body["messages"][0]["variant"]["text"],
+            "I will read Cargo.toml"
+        );
+        assert_eq!(body["messages"][1]["variant"]["type"], "tool");
+        assert_eq!(body["pinned"][0]["variant"]["type"], "system");
+        assert_eq!(
+            body["pinned"][0]["variant"]["text"],
+            "Always use cargo fmt before committing"
+        );
+
+        iskin_config::force_reset_paths();
+    }
+
+    #[tokio::test]
+    async fn transcript_endpoint_falls_back_to_legacy_format() {
+        // Setup legacy transcript path.
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let config_dir = tmp.path().to_path_buf();
+        let data_dir = config_dir.join("data");
+        let transcripts_dir = data_dir.join("transcripts").join("legacy_stream");
+        std::fs::create_dir_all(&transcripts_dir).unwrap();
+
+        // Write old-format transcript.json.
+        let transcript_json = serde_json::json!({
+            "entries": [
+                {
+                    "role": "Model",
+                    "content": "legacy message",
+                    "timestamp": 1000000,
+                    "injected_fact_ids": []
+                }
+            ],
+            "pinned": [],
+            "goal": "legacy goal"
+        });
+        std::fs::write(
+            transcripts_dir.join("transcript.json"),
+            serde_json::to_string_pretty(&transcript_json).unwrap(),
+        )
+        .unwrap();
+
+        iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            project_dir: config_dir.join("project"),
+            prompts_dir: config_dir.join("prompts"),
+        });
+
+        let url = start_test_server(spawn_conversation_stream()).await;
+        let resp = http_get(&url, "/api/stream/legacy_stream/transcript").await;
+        assert_eq!(resp.status(), 200);
+
+        let body: serde_json::Value = resp.json().await.unwrap();
+        // Legacy format is converted: entries → messages.
+        assert_eq!(body["goal"], "legacy goal");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        // Old entries are returned as-is (no variant wrapper).
+        assert_eq!(body["messages"][0]["role"], "Model");
+        assert_eq!(body["messages"][0]["content"], "legacy message");
+        assert_eq!(body["pinned"].as_array().unwrap().len(), 0);
 
         iskin_config::force_reset_paths();
     }

@@ -20,21 +20,26 @@ interface WsChatMessage {
 
 // --- Transcript types (mirror crates/iskin_types/src/transcript.rs) ---
 
-/** Role of a transcript entry, as serialized by the Rust enum. */
-type TranscriptRole = "System" | "User" | "Model" | "ModelThinking" | "Tool";
-
-/** A single entry in a stream's reasoning transcript. */
-interface TranscriptEntryJson {
-  role: TranscriptRole;
-  content: string;
-  timestamp: number;
-  injected_fact_ids: number[];
+/** A single message in a session transcript — mirrors Rust MessageVariant. */
+interface TranscriptMessageJson {
+  index: number;
+  ts: string;
+  variant: {
+    type: string;  // "thinking" | "tool_call" | "tool_result" | "compaction" | "facts" | "system" | "user" | "model" | "tool"
+    text?: string;
+    tool?: string;
+    ok?: boolean;
+    output?: string;
+    error?: string;
+    arguments?: unknown;
+    items?: Array<{ fact_id: string; content: string }>;
+  };
 }
 
 /** Full transcript returned by GET /api/stream/:id/transcript. */
 interface TranscriptJson {
-  entries: TranscriptEntryJson[];
-  pinned: TranscriptEntryJson[];
+  messages: TranscriptMessageJson[];
+  pinned: TranscriptMessageJson[];
   goal: string;
 }
 
@@ -409,15 +414,15 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     container.appendChild(goalDiv);
   }
 
-  // Entries
-  if (transcript.entries.length > 0) {
+  // Messages
+  if (transcript.messages.length > 0) {
     const entriesHeader = document.createElement("div");
     entriesHeader.className = "transcript-section-header";
-    entriesHeader.textContent = `Entries (${transcript.entries.length})`;
+    entriesHeader.textContent = `Messages (${transcript.messages.length})`;
     container.appendChild(entriesHeader);
 
-    for (const entry of transcript.entries) {
-      container.appendChild(renderTranscriptEntry(entry));
+    for (const msg of transcript.messages) {
+      container.appendChild(renderTranscriptEntry(msg));
     }
   } else if (transcript.pinned.length === 0 && !transcript.goal) {
     const empty = document.createElement("div");
@@ -431,19 +436,77 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
   }
 }
 
-function renderTranscriptEntry(entry: TranscriptEntryJson): HTMLDivElement {
+function renderTranscriptEntry(msg: TranscriptMessageJson): HTMLDivElement {
+  const v = msg.variant;
+  const vtype = v.type;
+  let cssRole: string;
+  let badgeText: string;
+  let contentText: string;
+
+  switch (vtype) {
+    case "thinking":
+      cssRole = "role-model";
+      badgeText = "Think";
+      contentText = v.text || "";
+      break;
+    case "tool_call":
+      cssRole = "role-model";
+      badgeText = "Call";
+      contentText = `${v.tool || "?"}(${JSON.stringify(v.arguments ?? {})})`;
+      break;
+    case "tool_result":
+      cssRole = "role-tool";
+      badgeText = v.ok ? "OK" : "ERR";
+      contentText = v.output || v.error || "";
+      break;
+    case "compaction":
+      cssRole = "role-system";
+      badgeText = "Comp";
+      contentText = v.text || "";
+      break;
+    case "facts":
+      cssRole = "role-system";
+      badgeText = "Facts";
+      contentText = (v.items || []).map((it) => `- [${it.fact_id}] ${it.content}`).join("\n");
+      break;
+    case "system":
+      cssRole = "role-system";
+      badgeText = "System";
+      contentText = v.text || "";
+      break;
+    case "user":
+      cssRole = "role-user";
+      badgeText = "User";
+      contentText = v.text || "";
+      break;
+    case "model":
+      cssRole = "role-model";
+      badgeText = "Model";
+      contentText = v.text || "";
+      break;
+    case "tool":
+      cssRole = "role-tool";
+      badgeText = "Tool";
+      contentText = v.text || "";
+      break;
+    default:
+      cssRole = "role-system";
+      badgeText = vtype;
+      contentText = v.text || JSON.stringify(v);
+  }
+
   const div = document.createElement("div");
-  div.className = `transcript-entry role-${entry.role.toLowerCase()}`;
+  div.className = `transcript-entry ${cssRole}`;
 
   const badge = document.createElement("span");
   badge.className = "transcript-role-badge";
-  badge.textContent = entry.role;
+  badge.textContent = badgeText;
   div.appendChild(badge);
 
-  if (entry.timestamp) {
+  if (msg.ts) {
     const time = document.createElement("span");
     time.className = "transcript-ts";
-    const date = new Date(entry.timestamp >= 1e12 ? entry.timestamp : entry.timestamp * 1000);
+    const date = new Date(msg.ts);
     if (!Number.isNaN(date.getTime())) {
       time.textContent = date.toLocaleTimeString();
     }
@@ -452,7 +515,7 @@ function renderTranscriptEntry(entry: TranscriptEntryJson): HTMLDivElement {
 
   const content = document.createElement("pre");
   content.className = "transcript-content";
-  content.textContent = entry.content;
+  content.textContent = contentText;
   div.appendChild(content);
 
   return div;

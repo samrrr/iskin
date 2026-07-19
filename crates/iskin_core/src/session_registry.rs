@@ -8,9 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use iskin_types::session::{
-    persist_session_to_disk, Session, SessionId, SessionKind,
-};
+use iskin_types::session::{persist_session_to_disk, Session, SessionId, SessionKind};
 use iskin_types::SessionState;
 
 /// Re-export the registry for convenience.
@@ -81,7 +79,11 @@ pub async fn create_impl_session(
     data_dir: &Path,
 ) -> io::Result<Arc<std::sync::RwLock<Session>>> {
     let id = SessionId(session_id.to_string());
-    let mut session = Session::new(id.clone(), SessionKind::Implementation, SessionState::Passive);
+    let mut session = Session::new(
+        id.clone(),
+        SessionKind::Implementation,
+        SessionState::Passive,
+    );
     session.system_prompt = system_prompt.to_string();
     session.push(iskin_types::MessageVariant::System {
         text: format!("GOAL: {goal}"),

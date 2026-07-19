@@ -351,7 +351,8 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
         )
     };
 
-    let mut new_messages: Vec<Message> = Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
+    let mut new_messages: Vec<Message> =
+        Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
 
     // First message of every transcript-N.jsonl (N > 0) is a Compaction marker.
     new_messages.push(Message::new(
@@ -479,8 +480,7 @@ impl SessionRegistry {
             };
 
             // Determine transcript_file_index from the latest file name.
-            let transcript_file_index = parse_transcript_number(&index.latest)
-                .unwrap_or(0);
+            let transcript_file_index = parse_transcript_number(&index.latest).unwrap_or(0);
 
             // Load the latest transcript file.
             let transcript_path = path.join(&index.latest);
@@ -493,10 +493,7 @@ impl SessionRegistry {
             };
 
             // next_message_index is one past the highest index seen.
-            let next_message_index = messages
-                .last()
-                .map(|msg| msg.index + 1)
-                .unwrap_or(0);
+            let next_message_index = messages.last().map(|msg| msg.index + 1).unwrap_or(0);
 
             let session = Session {
                 id: session_id,
@@ -579,11 +576,7 @@ impl SessionRegistry {
     ///
     /// Returns `true` if the session was found and compacted, `false` if
     /// the session is not in the registry.
-    pub async fn compact(
-        &self,
-        session_id: &SessionId,
-        keep_recent_tokens: usize,
-    ) -> bool {
+    pub async fn compact(&self, session_id: &SessionId, keep_recent_tokens: usize) -> bool {
         let Some(ptr) = self.get(session_id) else {
             return false;
         };
@@ -728,16 +721,14 @@ pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result
         pinned_data: session.pinned_data.clone(),
         compaction_count: session.compaction_count,
     };
-    let index_json = serde_json::to_string_pretty(&index)
-        .map_err(io::Error::other)?;
+    let index_json = serde_json::to_string_pretty(&index).map_err(io::Error::other)?;
     std::fs::write(session.index_path(data_dir), &index_json)?;
 
     // Write transcript-NNN.jsonl — one Message per line.
     let transcript_path = session.current_transcript_path(data_dir);
     let mut lines = String::new();
     for msg in &session.messages {
-        let line = serde_json::to_string(msg)
-            .map_err(io::Error::other)?;
+        let line = serde_json::to_string(msg).map_err(io::Error::other)?;
         lines.push_str(&line);
         lines.push('\n');
     }
@@ -912,11 +903,12 @@ mod tests {
         persist_session_to_disk(&session, data_dir).expect("persist");
 
         // Load from disk.
-        let registry =
-            SessionRegistry::load_from_disk(data_dir).expect("load");
+        let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
 
-        let loaded = registry.get(&SessionId("test-session".into())).expect("get");
+        let loaded = registry
+            .get(&SessionId("test-session".into()))
+            .expect("get");
         let loaded = loaded.read().unwrap();
         assert_eq!(loaded.id, SessionId("test-session".into()));
         assert_eq!(loaded.kind, SessionKind::Conversation);
@@ -937,8 +929,7 @@ mod tests {
     #[test]
     fn load_from_disk_empty_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let registry =
-            SessionRegistry::load_from_disk(tmp.path()).expect("load");
+        let registry = SessionRegistry::load_from_disk(tmp.path()).expect("load");
         assert!(registry.is_empty());
     }
 
@@ -961,15 +952,13 @@ mod tests {
         // Create a session dir with a corrupt index.json.
         let bad_dir = data_dir.join("sessions").join("bad");
         std::fs::create_dir_all(&bad_dir).expect("create bad dir");
-        std::fs::write(bad_dir.join("index.json"), "not valid json")
-            .expect("write corrupt index");
+        std::fs::write(bad_dir.join("index.json"), "not valid json").expect("write corrupt index");
 
         // Create a session dir with no index.json at all.
         let no_index_dir = data_dir.join("sessions").join("no-index");
         std::fs::create_dir_all(&no_index_dir).expect("create no-index dir");
 
-        let registry =
-            SessionRegistry::load_from_disk(data_dir).expect("load");
+        let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
         assert!(registry.get(&SessionId("good".into())).is_some());
         assert!(registry.get(&SessionId("bad".into())).is_none());
@@ -994,8 +983,7 @@ mod tests {
         assert!(data_dir.join("sessions").join("to-archive").is_dir());
 
         // Load into registry.
-        let mut registry =
-            SessionRegistry::load_from_disk(data_dir).expect("load");
+        let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
 
         // Archive.
@@ -1071,7 +1059,7 @@ mod tests {
         // The kept messages should be the tail of the original.
         assert!(compacted.messages.len() < session.messages.len());
         assert!(compacted.messages.len() >= 2); // compaction + at least 1 kept
-        // Original session unchanged.
+                                                // Original session unchanged.
         assert_eq!(session.transcript_file_index, 0);
     }
 
@@ -1127,8 +1115,7 @@ mod tests {
         for (i, msg) in compacted.messages.iter().skip(1).enumerate() {
             let original_idx = session.messages.len() - compacted.messages.len() + 1 + i;
             assert_eq!(
-                msg.index,
-                session.messages[original_idx].index,
+                msg.index, session.messages[original_idx].index,
                 "message at position {i} in compacted should have original index"
             );
         }
