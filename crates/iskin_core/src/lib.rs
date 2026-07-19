@@ -92,7 +92,7 @@ fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
     // Legacy LLM emits bare "NoOp" string — convert to TaskSolved.
     if let serde_json::Value::String(ref s) = value {
         if s == "NoOp" {
-            return serde_json::json!({"TaskSolved": {"summary": ""}});
+            return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": ""}});
         }
     }
 
@@ -103,12 +103,12 @@ fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
                 let is_empty =
                     content.is_null() || content.as_object().is_some_and(serde_json::Map::is_empty);
                 if is_empty {
-                    return serde_json::json!({"TaskSolved": {"summary": ""}});
+                    return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": ""}});
                 }
                 // {"NoOp": "done"} → TaskSolved with the string as summary.
                 if let Some(summary) = content.as_str() {
                     if !summary.is_empty() {
-                        return serde_json::json!({"TaskSolved": {"summary": summary}});
+                        return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": summary}});
                     }
                 }
             }
@@ -188,7 +188,9 @@ mod tests {
 
         assert_eq!(
             transition.action,
-            Action::ReadFile {
+            Action::Read {
+                offset: None,
+                limit: None,
                 path: "/tmp/test.txt".to_string()
             }
         );
@@ -201,9 +203,10 @@ mod tests {
 
         assert_eq!(
             transition.action,
-            Action::WriteFile {
+            Action::Write {
+                overwrite: None,
                 path: "/tmp/out.txt".to_string(),
-                content: "hello".to_string()
+                content: "hello".to_string(),
             }
         );
         assert_eq!(
@@ -214,7 +217,7 @@ mod tests {
 
     #[test]
     fn test_parse_transition_missing_expected_state() {
-        let result = parse_transition(r#"{"action": {"ReadFile": {"path": "/tmp/test.txt"}}}"#);
+        let result = parse_transition(r#"{"action": {"read": {"path": "/tmp/test.txt"}}}"#);
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("expected_state"));
@@ -286,8 +289,9 @@ mod tests {
             .expect("bare-string NoOp should parse as TaskSolved");
         assert_eq!(
             transition.action,
-            Action::TaskSolved {
-                summary: String::new()
+            Action::ReportToMain {
+                kind_or_status: "solved".to_string(),
+                text: String::new(),
             }
         );
         assert_eq!(transition.expected_state, "done");
@@ -299,7 +303,7 @@ mod tests {
         let transition = parse_transition(r#"{"action": {"NoOp": {}}, "expected_state": "done"}"#)
             .expect("object-wrapped NoOp should be normalized to TaskSolved");
         assert!(
-            matches!(transition.action, Action::TaskSolved { .. }),
+            matches!(transition.action, Action::ReportToMain { .. }),
             "expected TaskSolved, got {:?}",
             transition.action
         );
@@ -311,7 +315,7 @@ mod tests {
             parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
                 .expect("null-wrapped NoOp should be normalized to TaskSolved");
         assert!(
-            matches!(transition.action, Action::TaskSolved { .. }),
+            matches!(transition.action, Action::ReportToMain { .. }),
             "expected TaskSolved, got {:?}",
             transition.action
         );
@@ -326,15 +330,16 @@ mod tests {
         .expect("NoOp with string should normalize to TaskSolved");
         assert_eq!(
             transition.action,
-            Action::TaskSolved {
-                summary: "wrote all files".to_string()
+            Action::ReportToMain {
+                kind_or_status: "solved".to_string(),
+                text: "wrote all files".to_string(),
             }
         );
     }
 
     #[test]
     fn test_normalize_action_value_leaves_struct_variants_alone() {
-        let value = serde_json::json!({"ReadFile": {"path": "/tmp/x"}});
+        let value = serde_json::json!({"read": {"path": "/tmp/x"}});
         assert_eq!(normalize_action_value(value.clone()), value);
         // NoOp with unexpected non-empty object content: normalized to TaskSolved
         // (our logic normalizes anything with key "NoOp").
@@ -366,13 +371,15 @@ mod tests {
     fn test_parse_transition_json_in_markdown_fence() {
         let json = concat!(
             "```json\n",
-            r#"{"action": {"ReadFile": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
+            r#"{"action": {"read": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
             "\n```"
         );
         let transition = parse_transition(json).expect("should parse");
         assert_eq!(
             transition.action,
-            Action::ReadFile {
+            Action::Read {
+                offset: None,
+                limit: None,
                 path: "/tmp/f.md".to_string()
             }
         );
@@ -384,13 +391,15 @@ mod tests {
         // Bare ``` fence (no "json" language tag).
         let json = concat!(
             "```\n",
-            r#"{"action": {"ReadFile": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
+            r#"{"action": {"read": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
             "\n```"
         );
         let transition = parse_transition(json).expect("should parse");
         assert_eq!(
             transition.action,
-            Action::ReadFile {
+            Action::Read {
+                offset: None,
+                limit: None,
                 path: "/tmp/f.md".to_string()
             }
         );
@@ -401,14 +410,15 @@ mod tests {
     fn test_parse_transition_json_with_surrounding_text() {
         let text = concat!(
             "I think the best action is:\n",
-            r#"{"action": {"RunCommand": {"command": "cargo build"}}, "expected_state": "build succeeds"}"#,
+            r#"{"action": {"run_command": {"command": "cargo build"}}, "expected_state": "build succeeds"}"#,
             "\nLet me know if that works."
         );
         let transition = parse_transition(text).expect("should parse");
         assert_eq!(
             transition.action,
             Action::RunCommand {
-                command: "cargo build".to_string()
+                cwd: None,
+                command: "cargo build".to_string(),
             }
         );
         assert_eq!(transition.expected_state, "build succeeds");

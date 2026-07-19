@@ -181,7 +181,7 @@ struct SuccessToolExecutor;
 
 impl ToolExecutor for SuccessToolExecutor {
     fn execute(&mut self, _action: &Action) -> Result<ActionResult, IskinError> {
-        Ok(ActionResult::ReadFile(String::new()))
+        Ok(ActionResult::Read(String::new()))
     }
 }
 
@@ -196,7 +196,7 @@ impl ToolExecutor for EscalatingToolExecutor {
                 action: action.clone(),
                 reason: "shell command requires confirmation".to_string(),
             }),
-            _ => Ok(ActionResult::ReadFile(String::new())),
+            _ => Ok(ActionResult::Read(String::new())),
         }
     }
 }
@@ -267,10 +267,10 @@ const TWO_STEP_PLAN_JSON: &str = r#"{"goal": "Add unit tests for iskin_core", "s
 ]}"#;
 
 /// implementation LLM response: the task is done.
-const IMPL_TASKSOLVED_JSON: &str = r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#;
+const IMPL_TASKSOLVED_JSON: &str = r#"{"action": {"report_to_main": {"kind_or_status": "solved", "text": "goal complete"}}, "expected_state": "goal complete"}"#;
 
 /// implementation LLM response: RunCommand that the EscalatingToolExecutor will block.
-const IMPL_RUN_COMMAND_JSON: &str = r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#;
+const IMPL_RUN_COMMAND_JSON: &str = r#"{"action": {"run_command": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#;
 
 // ══════════════════════════════════════════════════════════════════════════
 // Test 1: Happy Path — user message → complete plan → success
@@ -831,7 +831,7 @@ async fn create_file_with_content_end_to_end() {
 
     // implementation worker script: write the file, then report the task solved.
     let write_file_transition = format!(
-        r#"{{"action": {{"WriteFile": {{"path": "{CREATED_FILE_NAME}", "content": "{CREATED_FILE_CONTENT}"}}}}, "expected_state": "{CREATED_FILE_NAME} contains {CREATED_FILE_CONTENT}"}}"#
+        r#"{{"action": {{"write": {{"path": "{CREATED_FILE_NAME}", "content": "{CREATED_FILE_CONTENT}"}}}}, "expected_state": "{CREATED_FILE_NAME} contains {CREATED_FILE_CONTENT}"}}"#
     );
     let impl_llm = Arc::new(ScriptedLlmCaller::new(&[
         &write_file_transition,

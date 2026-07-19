@@ -28,16 +28,16 @@ pub use goal::{Goal, GoalId};
 pub use pinned::PinnedContext;
 pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
+pub use session::{
+    FactItem, Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
+    SessionRegistry,
+};
 pub use stream::{
     Assessment, AssessmentAxis, AssessmentLevel, AssessmentResult, DecomposedIntent,
     InboundUserMessage, OutboundAgentMessage, SessionState, StepResult, StreamEvent,
     StreamEventStatus, StreamId, StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
-pub use session::{
-    FactItem, Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId,
-    SessionKind, SessionRegistry,
-};
 pub use transcript::Transcript;
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer

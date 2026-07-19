@@ -36,8 +36,8 @@ const MAX_STEPS: usize = 8;
 /// Hardcoded demo goal.
 const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current directory. \
      Write Cargo.toml and src/main.rs (paths relative to the project directory, \
-     one WriteFile action per file). Then run `cargo build` with RunCommand \
-     to verify it compiles. Once the build has succeeded, respond with TaskSolved.";
+     one write action per file). Then run `cargo build` with RunCommand \
+     to verify it compiles. Once the build has succeeded, respond with report_to_main.";
 
 // ── CLI ──────────────────────────────────────────────────────────────────
 

@@ -151,14 +151,19 @@ impl MemoryRecorder {
 /// Human-readable summary of an action for fact statements.
 fn action_summary(action: &Action) -> String {
     match action {
-        Action::ReadFile { path } => format!("read_file {path}"),
-        Action::WriteFile { path, .. } => format!("write_file {path}"),
-        Action::ListDirectory { path } => format!("list_directory {path}"),
-        Action::RunCommand { command } => format!("run_command {command}"),
-        Action::TaskSolved { summary } => format!("task_solved: {summary}"),
-        Action::InsufficientData { question } => format!("insufficient_data: {question}"),
-        Action::TaskFailed { reason } => format!("task_failed: {reason}"),
+        Action::Read { path, .. } => format!("read_file {path}"),
+        Action::Write { path, .. } => format!("write_file {path}"),
+        Action::Edit { path, .. } => format!("edit {path}"),
+        Action::RunCommand { command, .. } => format!("run_command {command}"),
+        Action::Delete { path } => format!("delete {path}"),
+        Action::ReportToMain {
+            kind_or_status,
+            text,
+        } => format!("report_to_main({kind_or_status}): {text}"),
         Action::SendMessage { target, .. } => format!("send_message to {target}"),
+        Action::CreatePlan { goal } => format!("create_plan {goal}"),
+        Action::SpawnImpl { goal, .. } => format!("spawn_impl {goal}"),
+        Action::Sleep { seconds } => format!("sleep({seconds}s)"),
     }
 }
 
@@ -221,9 +226,9 @@ mod tests {
 
     fn success_result(output: &str) -> ActionResult {
         if output.is_empty() {
-            ActionResult::ReadFile(String::new())
+            ActionResult::Read(String::new())
         } else {
-            ActionResult::ReadFile(output.to_string())
+            ActionResult::Read(output.to_string())
         }
     }
 
@@ -242,8 +247,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "/nonexistent".to_string(),
+            offset: None,
+            limit: None,
         };
         let result = error_result("No such file");
 
@@ -275,8 +282,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "/tmp/empty.txt".to_string(),
+            offset: None,
+            limit: None,
         };
         let result = success_result("");
 
@@ -295,8 +304,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "Cargo.toml".to_string(),
+            offset: None,
+            limit: None,
         };
         let large_output = "x".repeat(200);
         let result = success_result(&large_output);
@@ -324,6 +335,7 @@ mod tests {
         let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "nonexistent-cmd".to_string(),
+            cwd: None,
         };
         let result = error_result("command not found");
 
@@ -346,8 +358,10 @@ mod tests {
         };
         let mut store = TestFactStore::new();
         let entities = vec![EntityId(42)];
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "config.yaml".to_string(),
+            offset: None,
+            limit: None,
         };
         let large_output = "x".repeat(150);
         let result = success_result(&large_output);
@@ -368,9 +382,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::WriteFile {
+        let action = Action::Write {
             path: "/readonly/dir/file.txt".to_string(),
             content: "data".to_string(),
+            overwrite: None,
         };
         let result = error_result("Permission denied");
 
@@ -406,6 +421,7 @@ mod tests {
         let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "echo ok".to_string(),
+            cwd: None,
         };
         let result = success_result("ok");
 
@@ -423,8 +439,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "medium.txt".to_string(),
+            offset: None,
+            limit: None,
         };
         // Exactly 100 chars — not above the threshold.
         let output = "x".repeat(100);
@@ -443,8 +461,10 @@ mod tests {
             min_confidence: 0.0,
         };
         let mut store = TestFactStore::new();
-        let action = Action::ReadFile {
+        let action = Action::Read {
             path: "large.txt".to_string(),
+            offset: None,
+            limit: None,
         };
         let output = "x".repeat(101);
         let result = success_result(&output);
@@ -467,6 +487,7 @@ mod tests {
         let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "false".to_string(),
+            cwd: None,
         };
         let result = error_result("exit status 1");
 

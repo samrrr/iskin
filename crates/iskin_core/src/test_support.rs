@@ -12,9 +12,9 @@ use iskin_types::traits::{
 };
 use iskin_types::{Action, ActionResult, Fact, FactId, IskinError};
 
-pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"ReadFile": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
+pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"read": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
 
-pub(crate) const VALID_WRITE_FILE_JSON: &str = r#"{"action": {"WriteFile": {"path": "/tmp/out.txt", "content": "hello"}}, "expected_state": "File /tmp/out.txt contains hello"}"#;
+pub(crate) const VALID_WRITE_FILE_JSON: &str = r#"{"action": {"write": {"path": "/tmp/out.txt", "content": "hello"}}, "expected_state": "File /tmp/out.txt contains hello"}"#;
 
 pub(crate) struct MockFactStore {
     facts: HashMap<FactId, Fact>,
@@ -98,7 +98,7 @@ impl MockToolExecutor {
 impl ToolExecutor for MockToolExecutor {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
         self.calls.push(action.clone());
-        Ok(ActionResult::ReadFile(String::new()))
+        Ok(ActionResult::Read(String::new()))
     }
 }
 

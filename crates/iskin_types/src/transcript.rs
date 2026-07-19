@@ -233,7 +233,12 @@ mod tests {
             })
             .collect();
 
-        let entry = Message::new(0, MessageVariant::Facts { items: items.clone() });
+        let entry = Message::new(
+            0,
+            MessageVariant::Facts {
+                items: items.clone(),
+            },
+        );
 
         let transcript = Transcript {
             pinned: vec![],

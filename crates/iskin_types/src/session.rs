@@ -85,24 +85,16 @@ impl Message {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MessageVariant {
     /// Synthetic system-level message: goal, instructions, internal state.
-    System {
-        text: String,
-    },
+    System { text: String },
 
     /// User message text.
-    User {
-        text: String,
-    },
+    User { text: String },
 
     /// Model text response (not thinking).
-    Model {
-        text: String,
-    },
+    Model { text: String },
 
     /// Markdown or plain-text content rendered by a tool (action log, result record).
-    Tool {
-        text: String,
-    },
+    Tool { text: String },
 
     /// Synthetic message injected by the system.
     ///
@@ -111,21 +103,15 @@ pub enum MessageVariant {
     ///   of everything above the keep limit.
     ///
     /// No special metadata — the transcript file index IS the compaction marker.
-    Compaction {
-        text: String,
-    },
+    Compaction { text: String },
 
     /// One or more facts injected by the memory layer (selector).
     /// Batched into one message so the transcript doesn't blow up with
     /// individual fact-insertion noise.
-    Facts {
-        items: Vec<FactItem>,
-    },
+    Facts { items: Vec<FactItem> },
 
     /// Model's chain-of-thought / reasoning.
-    Thinking {
-        text: String,
-    },
+    Thinking { text: String },
 
     /// Model requested a tool.
     ToolCall {
@@ -256,8 +242,10 @@ impl Session {
     }
 
     pub fn current_transcript_path(&self, data_dir: &Path) -> PathBuf {
-        self.transcript_dir(data_dir)
-            .join(format!("transcript-{:03}.jsonl", self.transcript_file_index))
+        self.transcript_dir(data_dir).join(format!(
+            "transcript-{:03}.jsonl",
+            self.transcript_file_index
+        ))
     }
 
     pub fn index_path(&self, data_dir: &Path) -> PathBuf {
@@ -302,38 +290,23 @@ mod tests {
     #[test]
     fn message_variant_role_prefix() {
         assert_eq!(
-            MessageVariant::System {
-                text: "".into()
-            }
-            .role_prefix(),
+            MessageVariant::System { text: "".into() }.role_prefix(),
             "System:"
         );
         assert_eq!(
-            MessageVariant::User {
-                text: "".into()
-            }
-            .role_prefix(),
+            MessageVariant::User { text: "".into() }.role_prefix(),
             "User:"
         );
         assert_eq!(
-            MessageVariant::Model {
-                text: "".into()
-            }
-            .role_prefix(),
+            MessageVariant::Model { text: "".into() }.role_prefix(),
             "Model:"
         );
         assert_eq!(
-            MessageVariant::Tool {
-                text: "".into()
-            }
-            .role_prefix(),
+            MessageVariant::Tool { text: "".into() }.role_prefix(),
             "Tool:"
         );
         assert_eq!(
-            MessageVariant::Thinking {
-                text: "".into()
-            }
-            .role_prefix(),
+            MessageVariant::Thinking { text: "".into() }.role_prefix(),
             "Thinking:"
         );
     }
@@ -378,12 +351,7 @@ mod tests {
             }),
             0
         );
-        assert_eq!(
-            session.push(MessageVariant::Model {
-                text: "hi".into()
-            }),
-            1
-        );
+        assert_eq!(session.push(MessageVariant::Model { text: "hi".into() }), 1);
         assert_eq!(session.len(), 2);
         assert_eq!(session.messages[0].index, 0);
         assert_eq!(session.messages[1].index, 1);

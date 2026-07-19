@@ -18,7 +18,7 @@
 //!   via `FuturesUnordered` up to [`Limits::max_parallel_impls`] cap.
 //! - **Implementation** wraps the `AgentCore::run_once` pipeline in a feedback loop
 //!   (pending facts → run_once → feedback fact → repeat) until the LLM
-//!   reports completion (`TaskSolved`) or the step cap is reached. Each
+//!   reports completion (report_to_main with status "solved") or the step cap is reached. Each
 //!   job runs on its own `spawn_blocking` task so independent leaves can
 //!   execute concurrently (M2.9).
 //!
@@ -52,8 +52,8 @@ use iskin_types::stream::{
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId, IskinError,
-    FactItem, Message, MessageVariant, StepResult, Timestamp, Transcript,
+    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, FactItem, Goal, GoalId,
+    IskinError, Message, MessageVariant, StepResult, Timestamp, Transcript,
 };
 
 use crate::fact_feed::FactFeed;
@@ -403,7 +403,9 @@ async fn run_conversation_stream(
         );
 
         // Record user message in the Conversation transcript.
-        transcript.push(MessageVariant::User { text: user_message.text.clone() });
+        transcript.push(MessageVariant::User {
+            text: user_message.text.clone(),
+        });
 
         // Transition to running state now that we have something to do.
         emit_stream_event(
@@ -440,10 +442,14 @@ async fn run_conversation_stream(
                     LogLevel::Error,
                     "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
                 );
-                transcript.push(MessageVariant::System { text: format!(
+                transcript.push(MessageVariant::System {
+                    text: format!(
                         "Intent analysis: assessment error ({error}), forwarding raw message"
-                    ) });
-                transcript.push(MessageVariant::Thinking { text: "Decomposer unavailable — falling back to raw forwarding.".to_string() });
+                    ),
+                });
+                transcript.push(MessageVariant::Thinking {
+                    text: "Decomposer unavailable — falling back to raw forwarding.".to_string(),
+                });
                 history.clear();
                 clarification_rounds = 0;
                 (user_message.text.clone(), Vec::new())
@@ -453,10 +459,12 @@ async fn run_conversation_stream(
 
                 if decision.should_clarify {
                     clarification_rounds += 1;
-                    transcript.push(MessageVariant::System { text: format!(
+                    transcript.push(MessageVariant::System {
+                        text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
                             user_message.text
-                        ) });
+                        ),
+                    });
 
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached BEFORE calling clarify — skip the LLM
@@ -465,8 +473,10 @@ async fn run_conversation_stream(
                         transcript.push(MessageVariant::System { text: format!(
                                 "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
                             ) });
-                        transcript.push(MessageVariant::Thinking { text: "Too many clarification rounds — falling back to raw forwarding."
-                                    .to_string() });
+                        transcript.push(MessageVariant::Thinking {
+                            text: "Too many clarification rounds — falling back to raw forwarding."
+                                .to_string(),
+                        });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -484,7 +494,8 @@ async fn run_conversation_stream(
                             Ok(question) => {
                                 if question.is_empty()
                                     || transcript.entries.iter().any(|e| {
-                                        matches!(e.variant, MessageVariant::Model { .. }) && e.variant.body() == question
+                                        matches!(e.variant, MessageVariant::Model { .. })
+                                            && e.variant.body() == question
                                     })
                                 {
                                     // Empty or duplicate question — fall
@@ -493,11 +504,15 @@ async fn run_conversation_stream(
                                     clarification_rounds = 0;
                                     (user_message.text.clone(), Vec::new())
                                 } else {
-                                    transcript.push(MessageVariant::Thinking { text: format!(
+                                    transcript.push(MessageVariant::Thinking {
+                                        text: format!(
                                             "Request is ambiguous — asking clarification: {}",
                                             question
-                                        ) });
-                                    transcript.push(MessageVariant::Model { text: question.clone() });
+                                        ),
+                                    });
+                                    transcript.push(MessageVariant::Model {
+                                        text: question.clone(),
+                                    });
                                     history.push(format!("Agent: {question}"));
                                     let response = build_clarification_response(&question);
                                     if outbound.send(response).await.is_err() {
@@ -535,9 +550,11 @@ async fn run_conversation_stream(
                     let intent_text = format_decomposed_intent(&decomposed);
                     let analysis = format!("Intent: {restated_goal}\nClarity: CLEAR");
                     transcript.push(MessageVariant::System { text: analysis });
-                    transcript.push(MessageVariant::Thinking { text: format!(
+                    transcript.push(MessageVariant::Thinking {
+                        text: format!(
                             "Decomposed user intent:\n  Goal: {restated_goal}\n  Clarity: CLEAR"
-                        ) });
+                        ),
+                    });
                     (intent_text, decomposed.entities)
                 }
             }
@@ -572,24 +589,29 @@ async fn run_conversation_stream(
                     );
                     transcript.push(MessageVariant::System { text: analysis });
                     // Record the decomposer's reasoning as thinking.
-                    transcript.push(MessageVariant::Thinking { text: format!(
+                    transcript.push(MessageVariant::Thinking {
+                        text: format!(
                             "Decomposed user intent:\n  Goal: {}\n  Constraints: {}",
                             decomposed.goal,
                             decomposed.constraints.join(", ")
-                        ) });
+                        ),
+                    });
                     (intent_text, decomposed.entities)
                 }
                 IntentResult::Clarify(question) => {
                     clarification_rounds += 1;
-                    transcript.push(MessageVariant::System { text: format!(
+                    transcript.push(MessageVariant::System {
+                        text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
                             user_message.text
-                        ) });
-                    transcript.push(MessageVariant::Thinking { text: format!(
-                            "Request is ambiguous — asking clarification: {}",
-                            question
-                        ) });
-                    transcript.push(MessageVariant::Model { text: question.clone() });
+                        ),
+                    });
+                    transcript.push(MessageVariant::Thinking {
+                        text: format!("Request is ambiguous — asking clarification: {}", question),
+                    });
+                    transcript.push(MessageVariant::Model {
+                        text: question.clone(),
+                    });
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached — give up clarifying, forward the raw
                         // message to the main session instead (P17).
@@ -597,8 +619,10 @@ async fn run_conversation_stream(
                         transcript.push(MessageVariant::System { text: format!(
                                 "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
                             ) });
-                        transcript.push(MessageVariant::Thinking { text: "Too many clarification rounds — falling back to raw forwarding."
-                                    .to_string() });
+                        transcript.push(MessageVariant::Thinking {
+                            text: "Too many clarification rounds — falling back to raw forwarding."
+                                .to_string(),
+                        });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -632,8 +656,10 @@ async fn run_conversation_stream(
         };
 
         // Record the forwarding as a tool call — same semantics as
-        // WriteFile/RunCommand in implementation sessions.
-        transcript.push(MessageVariant::Tool { text: format!("Sent to main session: {}", intent_text) });
+        // write/run_command in implementation sessions.
+        transcript.push(MessageVariant::Tool {
+            text: format!("Sent to main session: {}", intent_text),
+        });
 
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
@@ -725,7 +751,12 @@ async fn run_main_session(
     // results are recorded.
     let _now = current_unix_timestamp();
     let mut transcript = Transcript {
-        entries: vec![Message::new(0, MessageVariant::System { text: format!("SYSTEM INSTRUCTIONS:\n{PLANNER_PLAN_GENERATION}") })],
+        entries: vec![Message::new(
+            0,
+            MessageVariant::System {
+                text: format!("SYSTEM INSTRUCTIONS:\n{PLANNER_PLAN_GENERATION}"),
+            },
+        )],
         pinned: vec![],
     };
 
@@ -759,7 +790,9 @@ async fn run_main_session(
                     state: SessionState::Active,
                 },
             );
-            transcript.push(MessageVariant::Tool { text: format!("Planning: {}", intent.intent_text) });
+            transcript.push(MessageVariant::Tool {
+                text: format!("Planning: {}", intent.intent_text),
+            });
             let planner = Arc::clone(planner);
             let intent_text = intent.intent_text.clone();
             let mut entities = intent.entities;
@@ -1322,7 +1355,7 @@ async fn pursue_dummy_intent(
 /// 5. Add thinking to the transcript.
 /// 6. Execute the tool.
 /// 7. Add tool result to the transcript.
-/// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
+/// 8. Check for termination (report_to_main).
 fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepResult {
     let tool_executor = SharedToolExecutor {
         inner: Arc::clone(&shared.tool_executor),
@@ -1356,7 +1389,7 @@ fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepRe
 /// 5. Add thinking to the transcript.
 /// 6. Execute the tool.
 /// 7. Add tool result to the transcript.
-/// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
+/// 8. Check for termination (report_to_main).
 #[allow(clippy::too_many_arguments)]
 fn execute_impl_job_inner(
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
@@ -1379,7 +1412,12 @@ fn execute_impl_job_inner(
         .unwrap_or_default();
 
     let mut transcript = Transcript {
-        entries: vec![Message::new(0, MessageVariant::System { text: format!("GOAL: {}", job.goal.statement) })],
+        entries: vec![Message::new(
+            0,
+            MessageVariant::System {
+                text: format!("GOAL: {}", job.goal.statement),
+            },
+        )],
         pinned: pinned_entries,
     };
 
@@ -1391,7 +1429,9 @@ fn execute_impl_job_inner(
     // assembled by build_impl_pinned().
     if let Some(pinned_ctx) = &job.pinned {
         if !pinned_ctx.instructions.trim().is_empty() {
-            transcript.push(MessageVariant::System { text: format!("SYSTEM PROMPT:\n{}", pinned_ctx.instructions.trim()) });
+            transcript.push(MessageVariant::System {
+                text: format!("SYSTEM PROMPT:\n{}", pinned_ctx.instructions.trim()),
+            });
         }
     }
 
@@ -1424,7 +1464,13 @@ fn execute_impl_job_inner(
             );
             if !new_facts.is_empty() {
                 let fact_ids: Vec<FactId> = new_facts.iter().map(|f| f.id).collect();
-                let _fact_items: Vec<FactItem> = new_facts.iter().map(|f| FactItem { fact_id: f.id.0.to_string(), content: f.statement.clone() }).collect();
+                let _fact_items: Vec<FactItem> = new_facts
+                    .iter()
+                    .map(|f| FactItem {
+                        fact_id: f.id.0.to_string(),
+                        content: f.statement.clone(),
+                    })
+                    .collect();
                 transcript.push(MessageVariant::Facts { items: _fact_items });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
@@ -1482,7 +1528,9 @@ fn execute_impl_job_inner(
                     "[orchestrator::transcript] step {step} failed: {error}"
                 );
                 let _now = current_unix_timestamp();
-                transcript.push(MessageVariant::System { text: format!("Step {step} failed with error: {error}") });
+                transcript.push(MessageVariant::System {
+                    text: format!("Step {step} failed with error: {error}"),
+                });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1506,10 +1554,14 @@ fn execute_impl_job_inner(
                     &response.text
                 );
                 let _now = current_unix_timestamp();
-                transcript.push(MessageVariant::System { text: format!("Step {step}: failed to parse model response: {error}") });
+                transcript.push(MessageVariant::System {
+                    text: format!("Step {step}: failed to parse model response: {error}"),
+                });
                 // Always capture the raw model output in the transcript
                 // so the saved file is a complete record.
-                transcript.push(MessageVariant::Tool { text: response.text.clone() });
+                transcript.push(MessageVariant::Tool {
+                    text: response.text.clone(),
+                });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1523,16 +1575,22 @@ fn execute_impl_job_inner(
         if let Some(ref thinking) = thinking_text {
             if !thinking.trim().is_empty() {
                 let _now = current_unix_timestamp();
-                transcript.push(MessageVariant::Thinking { text: thinking.clone() });
+                transcript.push(MessageVariant::Thinking {
+                    text: thinking.clone(),
+                });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
             }
         }
         let _now = current_unix_timestamp();
-        transcript.push(MessageVariant::Tool { text: format!("Action: {}", action_type_name(action)) });
+        transcript.push(MessageVariant::Tool {
+            text: format!("Action: {}", action_type_name(action)),
+        });
         // Always capture the raw model output for a complete record.
-        transcript.push(MessageVariant::Tool { text: response.text.clone() });
+        transcript.push(MessageVariant::Tool {
+            text: response.text.clone(),
+        });
         if let Some(ref id) = job.stream_id {
             persist_transcript(id, &transcript);
         }
@@ -1573,7 +1631,9 @@ fn execute_impl_job_inner(
                     "[orchestrator::transcript] step {step}: tool error: {error}"
                 );
                 let _now = current_unix_timestamp();
-                transcript.push(MessageVariant::Tool { text: format!("Error executing action: {error}") });
+                transcript.push(MessageVariant::Tool {
+                    text: format!("Error executing action: {error}"),
+                });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1585,21 +1645,20 @@ fn execute_impl_job_inner(
         let result_summary = action_result.summary();
         let truncated = crate::truncate_chars(&result_summary, RESULT_SUMMARY_MAX_CHARS);
         let _now = current_unix_timestamp();
-        transcript.push(MessageVariant::Tool { text: format!("Action {}: {}", action_type_name(action), truncated) });
+        transcript.push(MessageVariant::Tool {
+            text: format!("Action {}: {}", action_type_name(action), truncated),
+        });
         if let Some(ref id) = job.stream_id {
             persist_transcript(id, &transcript);
         }
 
         // After every non-terminal action, nudge the LLM to consider
-        // stopping. Without this, models loop (8× WriteFile, never
+        // stopping. Without this, models loop (8× write, never
         // TaskSolved) because the raw "wrote N bytes" summary carries
         // no completion signal.
-        if !matches!(
-            action,
-            Action::TaskSolved { .. } | Action::TaskFailed { .. } | Action::InsufficientData { .. }
-        ) {
+        if !matches!(action, Action::ReportToMain { .. }) {
             let _now = current_unix_timestamp();
-            transcript.push(MessageVariant::System { text: "Action succeeded. If the goal is now achieved, call TaskSolved with a summary. Otherwise continue with the next step.".to_string() });
+            transcript.push(MessageVariant::System { text: "Action succeeded. If the goal is now achieved, call report_to_main with status \"solved\" and a summary. Otherwise continue with the next step.".to_string() });
             if let Some(ref id) = job.stream_id {
                 persist_transcript(id, &transcript);
             }
@@ -1619,7 +1678,10 @@ fn execute_impl_job_inner(
 
         // 8. Check termination.
         match action {
-            Action::TaskSolved { summary } => {
+            Action::ReportToMain {
+                kind_or_status,
+                text: summary,
+            } if kind_or_status == "solved" => {
                 let result = StepResult::Success {
                     description: summary.clone(),
                     artifacts,
@@ -1627,7 +1689,10 @@ fn execute_impl_job_inner(
                 send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
-            Action::InsufficientData { question } => {
+            Action::ReportToMain {
+                kind_or_status,
+                text: question,
+            } if kind_or_status == "need_info" => {
                 let result = StepResult::Escalated {
                     description: format!("Need more information: {question}"),
                     question: question.clone(),
@@ -1635,7 +1700,10 @@ fn execute_impl_job_inner(
                 send_terminal_status(&stream_events, &job.stream_id, &result, &transcript);
                 return result;
             }
-            Action::TaskFailed { reason } => {
+            Action::ReportToMain {
+                kind_or_status,
+                text: reason,
+            } if kind_or_status == "failed" => {
                 let result = StepResult::Failure {
                     description: format!("Task failed: {reason}"),
                     reason: reason.clone(),
@@ -1665,7 +1733,7 @@ fn execute_impl_job_inner(
             return result;
         }
 
-        if let Action::WriteFile { path, .. } = action {
+        if let Action::Write { path, .. } = action {
             artifacts.push(path.clone());
         }
     }
@@ -1688,16 +1756,31 @@ fn build_pinned_entries(
     let mut entries: Vec<Message> = Vec::new();
 
     if !pinned.instructions.trim().is_empty() {
-        entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned instructions: {}", pinned.instructions.trim()) }));
+        entries.push(Message::new(
+            0,
+            MessageVariant::System {
+                text: format!("Pinned instructions: {}", pinned.instructions.trim()),
+            },
+        ));
     }
 
     for path in &pinned.files {
         match std::fs::read_to_string(path) {
             Ok(content) => {
-                entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned file '{}':\n{content}", path) }));
+                entries.push(Message::new(
+                    0,
+                    MessageVariant::System {
+                        text: format!("Pinned file '{}':\n{content}", path),
+                    },
+                ));
             }
             Err(error) => {
-                entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned file '{}': (could not read: {error})", path) }));
+                entries.push(Message::new(
+                    0,
+                    MessageVariant::System {
+                        text: format!("Pinned file '{}': (could not read: {error})", path),
+                    },
+                ));
             }
         }
     }
@@ -1764,46 +1847,52 @@ fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
 /// Variant name of an action, for the Web UI `action_type` field.
 fn action_type_name(action: &Action) -> &'static str {
     match action {
-        Action::ReadFile { .. } => "ReadFile",
-        Action::WriteFile { .. } => "WriteFile",
-        Action::ListDirectory { .. } => "ListDirectory",
-        Action::RunCommand { .. } => "RunCommand",
-        Action::TaskSolved { .. } => "TaskSolved",
-        Action::InsufficientData { .. } => "InsufficientData",
-        Action::TaskFailed { .. } => "TaskFailed",
-        Action::SendMessage { .. } => "SendMessage",
+        Action::Read { .. } => "read",
+        Action::Write { .. } => "write",
+        Action::Edit { .. } => "edit",
+        Action::RunCommand { .. } => "run_command",
+        Action::Delete { .. } => "delete",
+        Action::ReportToMain { .. } => "report_to_main",
+        Action::SendMessage { .. } => "send_message",
+        Action::CreatePlan { .. } => "create_plan",
+        Action::SpawnImpl { .. } => "spawn_impl",
+        Action::Sleep { .. } => "sleep",
     }
 }
 
 /// Human-readable one-line summary of an action.
+/// Human-readable one-line summary of an action.
 fn action_summary(action: &Action) -> String {
     match action {
-        Action::ReadFile { path } => format!("ReadFile {path}"),
-        Action::WriteFile { path, content } => {
+        Action::Read { path, .. } => format!("read {path}"),
+        Action::Write { path, content, .. } => {
             let preview: String = content.chars().take(100).collect();
             if content.len() > 100 {
-                format!("WriteFile {path}: \"{preview}...\"")
+                format!("write {path}: \"{preview}...\"")
             } else {
-                format!("WriteFile {path}: \"{preview}\"")
+                format!("write {path}: \"{preview}\"")
             }
         }
-        Action::ListDirectory { path } => format!("ListDirectory {path}"),
-        Action::RunCommand { command } => format!("RunCommand `{command}`"),
-        Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
-        Action::InsufficientData { question } => format!("InsufficientData: {question}"),
-        Action::TaskFailed { reason } => format!("TaskFailed: {reason}"),
+        Action::Edit { path, .. } => format!("edit {path}"),
+        Action::RunCommand { command, .. } => format!("run_command `{command}`"),
+        Action::Delete { path } => format!("delete {path}"),
+        Action::ReportToMain {
+            kind_or_status,
+            text,
+        } => format!("report_to_main({kind_or_status}): {text}"),
         Action::SendMessage { target, text } => {
             let preview: String = text.chars().take(100).collect();
             if text.len() > 100 {
-                format!("SendMessage to {target}: \"{preview}...\"")
+                format!("send_message to {target}: \"{preview}...\"")
             } else {
-                format!("SendMessage to {target}: \"{preview}\"")
+                format!("send_message to {target}: \"{preview}\"")
             }
         }
+        Action::CreatePlan { goal } => format!("create_plan {goal}"),
+        Action::SpawnImpl { goal, .. } => format!("spawn_impl {goal}"),
+        Action::Sleep { seconds } => format!("sleep({seconds}s)"),
     }
 }
-
-/// Write the implementation session transcript to `data/transcripts/<stream_id>/transcript.json`.
 fn persist_transcript(stream_id: &str, transcript: &Transcript) {
     let Some(paths) = iskin_config::try_paths() else {
         iskin_logger::log!(
@@ -1872,7 +1961,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    const TASKSOLVED_TRANSITION_JSON: &str = r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#;
+    const TASKSOLVED_TRANSITION_JSON: &str = r#"{"action": {"report_to_main": {"kind_or_status": "solved", "text": "goal complete"}}, "expected_state": "goal complete"}"#;
     const TEST_MAX_IMPL_STEPS: usize = 4;
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
     const TEST_CHANNEL_CAPACITY: usize = 8;
@@ -2509,9 +2598,9 @@ mod tests {
                 events.iter().any(|event| matches!(
                     event,
                     StreamEvent::Action { stream_id, action_type, .. }
-                        if stream_id == leaf && action_type == "TaskSolved"
+                        if stream_id == leaf && action_type == "report_to_main"
                 )),
-                "{leaf} must emit a TaskSolved action"
+                "{leaf} must emit a report_to_main action"
             );
             assert!(
                 events.iter().any(|event| matches!(
@@ -2658,7 +2747,7 @@ mod tests {
 
     #[test]
     fn pinned_facts_are_reinjected_on_every_step() {
-        // WriteFile then TaskSolved → the job takes two steps.
+        // write then report_to_main → the job takes two steps.
         // Pinned instructions persist in every prompt.
         let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
         // Use capturing LLM to verify pinned content in prompts.
@@ -3168,7 +3257,7 @@ mod tests {
         }
     }
 
-    /// LLM caller that always returns a WriteFile action (never a termination action),
+    /// LLM caller that always returns a write action (never a termination action),
     /// causing every leaf to exhaust its step cap and fail.
     struct NeverCompleteLlmCaller;
 
@@ -3245,7 +3334,7 @@ mod tests {
 
     // ── M2.7 failure & escalation tests ─────────────────────────────
 
-    /// An implementation LLM that always returns WriteFile (never a termination action), plus a
+    /// An implementation LLM that always returns write (never a termination action), plus a
     /// MockToolExecutor that returns ConfirmationRequired for RunCommand.
     /// This simulates a leaf that escalates due to a blocked action.
     struct EscalatingLlmCaller;
@@ -3254,7 +3343,7 @@ mod tests {
         fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
             // Emit a RunCommand that the mock executor will block.
             Ok(LlmResponse {
-                text: r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#.to_string(),
+                text: r#"{"action": {"run_command": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#.to_string(),
                 thinking: None,
             })
         }
@@ -3271,13 +3360,13 @@ mod tests {
                     action: action.clone(),
                     reason: "shell command requires confirmation".to_string(),
                 }),
-                Action::WriteFile { path, .. } if path.contains("..") => {
+                Action::Write { path, .. } if path.contains("..") => {
                     Ok(ActionResult::ConfirmationRequired {
                         action: action.clone(),
                         reason: "path escapes workspace".to_string(),
                     })
                 }
-                _ => Ok(ActionResult::ReadFile(String::new())),
+                _ => Ok(ActionResult::Read(String::new())),
             }
         }
     }
@@ -3348,12 +3437,12 @@ mod tests {
                 *count += 1;
                 if *count == 1 {
                     Ok(LlmResponse {
-                        text: r#"{"action": {"RunCommand": {"command": "rm -rf cache"}}, "expected_state": "cleared"}"#.to_string(),
+                        text: r#"{"action": {"run_command": {"command": "rm -rf cache"}}, "expected_state": "cleared"}"#.to_string(),
                         thinking: None,
                     })
                 } else {
                     Ok(LlmResponse {
-                        text: r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#
+                        text: r#"{"action": {"report_to_main": {"kind_or_status": "solved", "text": "goal complete"}}, "expected_state": "goal complete"}"#
                             .to_string(),
                         thinking: None,
                     })
@@ -3548,8 +3637,18 @@ mod tests {
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                Message::new(0, MessageVariant::System { text: "GOAL: сделай хелло ворлд на плюсах".to_string() }),
-                Message::new(0, MessageVariant::Model { text: "WriteFile hello.cpp".to_string() }),
+                Message::new(
+                    0,
+                    MessageVariant::System {
+                        text: "GOAL: сделай хелло ворлд на плюсах".to_string(),
+                    },
+                ),
+                Message::new(
+                    0,
+                    MessageVariant::Model {
+                        text: "WriteFile hello.cpp".to_string(),
+                    },
+                ),
             ],
         };
 
@@ -3674,9 +3773,8 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("create hello world")));
-        assert!(entries
-            .iter()
-            .any(|e| e["variant"]["type"] == "system" && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+            && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
         let main: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
@@ -3692,7 +3790,7 @@ mod tests {
     fn build_write_file_json(path: &str, content: &str) -> String {
         serde_json::json!({
             "action": {
-                "WriteFile": { "path": path, "content": content }
+                "write": { "path": path, "content": content }
             },
             "expected_state": format!("{} created", path)
         })
@@ -3709,16 +3807,20 @@ mod tests {
         impl ToolExecutor for FileWritingToolExecutor {
             fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
                 match action {
-                    Action::WriteFile { path, content } => {
+                    Action::Write {
+                        path,
+                        content,
+                        overwrite: None,
+                    } => {
                         let target = self.project_dir.join(path);
                         if let Some(parent) = target.parent() {
                             std::fs::create_dir_all(parent).unwrap();
                         }
                         let bytes = content.len();
                         std::fs::write(&target, content).unwrap();
-                        Ok(ActionResult::WriteFile(bytes))
+                        Ok(ActionResult::Write(bytes))
                     }
-                    _ => Ok(ActionResult::ReadFile(String::new())),
+                    _ => Ok(ActionResult::Read(String::new())),
                 }
             }
         }
@@ -3833,21 +3935,21 @@ mod tests {
         let conv: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
         let entries = conv["entries"].as_array().unwrap();
-        assert!(entries
-            .iter()
-            .any(|e| e["variant"]["type"] == "user" && e["variant"]["text"].as_str().unwrap().contains("C++17")));
-        assert!(entries
-            .iter()
-            .any(|e| e["variant"]["type"] == "system" && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+            && e["variant"]["text"].as_str().unwrap().contains("C++17")));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+            && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
         assert!(entries.iter().any(|e| e["variant"]["type"] == "thinking"));
         assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("Sent to main session")));
-        assert!(entries.iter().any(
-            |e| e["variant"]["type"] == "tool" && e["variant"]["text"].as_str().unwrap().contains("goal complete")
-        ));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+            && e["variant"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("goal complete")));
 
         let main: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
@@ -3856,10 +3958,11 @@ mod tests {
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
         let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "thinking"));
         assert!(impl_entries
             .iter()
-            .any(|e| e["variant"]["type"] == "tool" && e["variant"]["text"].as_str().unwrap().contains("WriteFile")));
+            .any(|e| e["variant"]["type"] == "thinking"));
+        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"
+            && e["variant"]["text"].as_str().unwrap().contains("write")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────
         let cpp_file = project_dir.join("hello.cpp");

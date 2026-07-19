@@ -186,9 +186,7 @@ impl ToolRegistry {
             let names = self.tool_names().join(", ");
             ValidationError::new(
                 ValidationStage::ToolExists,
-                format!(
-                    "Tool '{tool_name}' is unknown. Available tools: {names}.",
-                ),
+                format!("Tool '{tool_name}' is unknown. Available tools: {names}.",),
             )
         })?;
 
@@ -215,8 +213,12 @@ impl ToolRegistry {
             _ => {
                 // If arguments isn't an object but tool expects args,
                 // treat as all required args missing.
-                let required: Vec<&str> =
-                    tool.arguments.iter().filter(|a| a.required).map(|a| a.name.as_str()).collect();
+                let required: Vec<&str> = tool
+                    .arguments
+                    .iter()
+                    .filter(|a| a.required)
+                    .map(|a| a.name.as_str())
+                    .collect();
                 if !required.is_empty() {
                     return Err(ValidationError::new(
                         ValidationStage::RequiredPresent,
@@ -679,7 +681,9 @@ mod tests {
             }],
         });
         // Non-object with no required args — should pass.
-        assert!(reg.validate("ping", &serde_json::json!("irrelevant")).is_ok());
+        assert!(reg
+            .validate("ping", &serde_json::json!("irrelevant"))
+            .is_ok());
     }
 
     #[test]
@@ -710,10 +714,7 @@ mod tests {
 
     #[test]
     fn test_validation_error_display() {
-        let err = ValidationError::new(
-            ValidationStage::ToolExists,
-            "Tool 'x' is unknown.",
-        );
+        let err = ValidationError::new(ValidationStage::ToolExists, "Tool 'x' is unknown.");
         assert_eq!(err.to_string(), "Tool 'x' is unknown.");
     }
 

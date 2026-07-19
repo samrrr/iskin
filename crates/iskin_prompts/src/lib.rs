@@ -12,9 +12,6 @@
 
 // ===== INGRESS: Fact extraction =====
 
-/// Template for extracting structured facts from a raw input message.
-///
-/// Placeholder: `{message}` — the raw input message.
 pub const INGRESS_FACT_EXTRACTION: &str = r#"You are a fact extraction engine. Extract every discrete fact from the input message below.
 
 Respond with ONLY a JSON array — no markdown fences, no commentary, no text outside the array. Each element must be an object with exactly these fields:
@@ -47,18 +44,12 @@ If the message contains no extractable facts, respond with [].
 Input message:
 {message}"#;
 
-/// Render the fact extraction prompt for one input message.
 pub fn render_ingress_prompt(message: &str) -> String {
     INGRESS_FACT_EXTRACTION.replace("{message}", message)
 }
 
 // ===== CORE: Action selection / transition =====
 
-/// Template for the typed state transition: given a goal, context facts and
-/// available actions, the LLM picks the next action and predicts the
-/// resulting world state.
-///
-/// Placeholders: `{goal}`, `{context}`, `{actions}`.
 pub const CORE_ACTION_SELECTION: &str = r#"You are a strictly structured AI agent. You MUST respond with ONLY a single JSON object — no explanations, no markdown, no conversation. Your current goal:
 
 {goal}
@@ -70,33 +61,28 @@ Available actions:
 {actions}
 
 Respond with exactly one JSON object with these fields:
-- "action": a variant of Action (ReadFile, WriteFile, ListDirectory, RunCommand, TaskSolved, InsufficientData, or TaskFailed) with its parameters.
+- "action": a variant of Action (read, write, edit, delete, run_command, or report_to_main) with its parameters.
 - "expected_state": a description of what the world should look like after the action succeeds.
 
 Example response for a file read:
-{"action": {"ReadFile": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}
+{"action": {"read": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}
 
-Terminating the task — you MUST use one of these three actions when done:
-- TaskSolved: {"action": {"TaskSolved": {"summary": "what was accomplished"}}, "expected_state": "task completed"}
-- InsufficientData: {"action": {"InsufficientData": {"question": "what do you need to know?"}}, "expected_state": "clarification needed"}
-- TaskFailed: {"action": {"TaskFailed": {"reason": "why it cannot be done"}}, "expected_state": "task cannot be completed"}
+Terminating the task — you MUST use report_to_main when done:
+- report_to_main: {"action": {"report_to_main": {"kind_or_status": "solved", "text": "what was accomplished"}}, "expected_state": "task completed"}
+- Need info: {"action": {"report_to_main": {"kind_or_status": "need_info", "text": "what do you need to know?"}}, "expected_state": "clarification needed"}
+- Failed: {"action": {"report_to_main": {"kind_or_status": "failed", "text": "why it cannot be done"}}, "expected_state": "task cannot be completed"}
 
 Rules for termination:
-1. TaskSolved — you completed the goal. Summarise concisely.
-2. InsufficientData — you need information you cannot get yourself (missing files,
+1. report_to_main with status "solved" — you completed the goal. Summarise concisely.
+2. report_to_main with status "need_info" — you need information you cannot get yourself (missing files,
    unknown paths, ambiguous instructions, need user decision). Formulate ONE clear question.
-3. TaskFailed — you tried and hit an unrecoverable problem (tool error, permission denied,
+3. report_to_main with status "failed" — you tried and hit an unrecoverable problem (tool error, permission denied,
    not possible). Describe the blocker honestly.
 
-You may also continue working by choosing ReadFile, WriteFile, etc.
+You may also continue working by choosing read, write, edit, delete, or run_command.
 
 CRITICAL: Your ENTIRE response must be valid JSON. Do NOT include any text outside the JSON object. Do NOT wrap the JSON in markdown fences. Do NOT explain your reasoning. Just the JSON object."#;
 
-/// Render the action selection prompt.
-///
-/// `context` is the pre-formatted fact list (one `- statement` per line, or
-/// `(none)`), `actions` is usually [`ACTIONS_DESCRIPTION`]. Formatting typed
-/// data into these strings is the caller's job — this crate is pure text.
 pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
     CORE_ACTION_SELECTION
         .replace("{goal}", goal)
@@ -106,24 +92,16 @@ pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
 
 // ===== CORE: Available actions description =====
 
-/// Description of every `Action` variant for the LLM prompt.
 pub const ACTIONS_DESCRIPTION: &str = "\
-ReadFile { path: String } — read a file at the given path.
-WriteFile { path: String, content: String } — write content to a file.
-ListDirectory { path: String } — list files and directories at the given path.
-RunCommand { command: String } — execute a shell command.
-TaskSolved { summary: String } — task completed successfully, report what was done.
-InsufficientData { question: String } — need more information, ask a question.
-TaskFailed { reason: String } — unrecoverable problem, explain the failure.";
+read { path: String, offset?: Integer, limit?: Integer } — read a file at the given path. Without offset/limit — whole file. With offset — starts at line N. With limit — max N lines.
+write { path: String, content: String, overwrite?: Boolean } — write content to a file. By default fails if file exists. Set overwrite: true to replace.
+edit { path: String, edits: [{old_text: String, new_text: String}] } — targeted text replacements. Each old_text must be unique in the file.
+delete { path: String } — delete a file.
+run_command { command: String, cwd?: String } — execute a shell command. Optional cwd sets working directory.
+report_to_main { kind_or_status: String, text: String } — report to the main session. For Impl: status = \"solved\"|\"need_info\"|\"failed\". For Conversation: kind = \"new_task\"|\"modify_current\".";
 
 // ===== MAIN: Plan generation =====
 
-/// Template for turning a user intent into an ordered plan of steps.
-///
-/// Placeholder: `{intent}` — the user's intent, as forwarded by the
-/// Conversation stream. The LLM must answer with one JSON object:
-/// `{ "goal": "...", "steps": [{ "id": "s1", "description": "..." }] }`.
-/// M2.4b: a flat ordered list — no DAG edges yet (M2.9).
 pub const PLANNER_PLAN_GENERATION: &str = r#"You are the planning agent of a coding agent. Given a user's intent, produce an ordered list of steps as JSON.
 
 Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object:
@@ -141,22 +119,12 @@ User intent: {intent}
 
 Produce a plan as JSON with an ordered list of steps."#;
 
-/// Render the plan generation prompt for one user intent.
 pub fn render_planner_prompt(intent: &str) -> String {
     PLANNER_PLAN_GENERATION.replace("{intent}", intent)
 }
 
 // ===== CONVERSATION: Intent decomposition (M2.6) =====
 
-/// Template for decomposing a raw user request into a concrete intent, or
-/// asking one clarifying question when the request is too vague.
-///
-/// Placeholder: `{message}` — the conversation so far (most recent message
-/// last). Multi-turn clarification passes the accumulated history here.
-///
-/// The LLM must answer with one JSON object, either:
-/// `{"status": "ready", "intent": "...", "constraints": [...]}` or
-/// `{"status": "clarify", "question": "..."}`.
 pub const INTENT_DECOMPOSITION: &str = r#"You are the intent decomposition front-end of a coding agent. The user sends a request in natural language. Your job is to turn it into a single, concrete, self-contained intent for the planning agent — or, if the request is too vague to act on, ask ONE clarifying question.
 
 Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object.
@@ -177,18 +145,12 @@ Rules:
 Conversation:
 {message}"#;
 
-/// Render the intent decomposition prompt for the conversation so far.
 pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
     INTENT_DECOMPOSITION.replace("{message}", conversation)
 }
 
 // ===== CONVERSATION: Two-stage decomposer (M3) =====
 
-/// System prompt for the Stage 1 assessment LLM call.
-///
-/// The LLM rates the latest user message on five axes — clarity,
-/// completeness, correctness, consistency, and actionability — then
-/// returns a JSON [`AssessmentResult`](iskin_types::AssessmentResult).
 pub const DECOMPOSER_ASSESSMENT: &str = r#"You are an intent analysis agent. Given a conversation history and the latest user message, assess the message on 5 axes: clarity, completeness, correctness, consistency, and actionability.
 
 For each axis, rate the current message as "none", "low", "medium", or "high":
@@ -223,11 +185,6 @@ Provide an optional comment for each axis explaining your rating. Output ONLY va
 
 Set "overall" to "clear" when the message is actionable without clarification, or "unclear" when it is not."#;
 
-/// Render the Stage 1 assessment user prompt from conversation history and
-/// the current user message.
-///
-/// `history` is newline-joined conversation; `current_message` is the
-/// latest message, marked clearly so the LLM knows what to assess.
 pub fn render_assessment_prompt(history: &str, current_message: &str) -> String {
     format!(
         "Conversation history:\n{history}\n\n\
@@ -236,19 +193,11 @@ pub fn render_assessment_prompt(history: &str, current_message: &str) -> String 
     )
 }
 
-/// System prompt for the Stage 2 clarification LLM call.
-///
-/// When Stage 1 found the message unclear, this prompt asks the LLM to
-/// produce exactly one specific follow-up question.
 pub const DECOMPOSER_CLARIFY: &str = "You are clarifying a user's intent. \
     The user said something ambiguous. Ask ONE specific question to \
     resolve the ambiguity. Do NOT apologize or explain. Do NOT provide \
     any other text. Just the question.";
 
-/// Render the Stage 2 clarification user prompt.
-///
-/// `original_message` is what the user said; `unclear_summary` is a
-/// summary of the axes that scored poorly.
 pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> String {
     format!(
         "User said: {original_message}\n\n\
@@ -259,9 +208,6 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
 
 // ===== RECORDER: Decision prompt (for future LLM-based classification) =====
 
-/// Template for deciding what an action + result taught the agent.
-///
-/// Placeholders: `{action_description}`, `{result_description}`.
 pub const RECORDER_CLASSIFICATION: &str = r#"You are a memory recorder. Given an action and its result, decide what is worth remembering.
 
 Action: {action_description}
@@ -275,10 +221,6 @@ For each learnable observation, output a JSON object with:
 
 If nothing is worth remembering, output an empty JSON array []."#;
 
-/// Render the recorder classification prompt.
-///
-/// Stub: will be used when iskin_recorder switches to LLM-based
-/// classification.
 pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
     RECORDER_CLASSIFICATION
         .replace("{action_description}", action_desc)
@@ -289,7 +231,6 @@ pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Every placeholder key used by any template in this crate.
     const ALL_PLACEHOLDER_KEYS: &[&str] = &[
         "{message}",
         "{goal}",
@@ -300,7 +241,6 @@ mod tests {
         "{result_description}",
     ];
 
-    // Templates without placeholders that must still be non-empty.
     const STATIC_TEMPLATES: &[(&str, &str)] = &[
         ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT),
         ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
@@ -309,7 +249,6 @@ mod tests {
     #[test]
     fn test_render_ingress_prompt() {
         let prompt = render_ingress_prompt("I live in Saint Petersburg");
-
         assert!(prompt.contains("I live in Saint Petersburg"));
         assert!(prompt.contains("JSON array"));
         assert!(prompt.contains("\"World\""));
@@ -323,20 +262,16 @@ mod tests {
             "- build.rs line 42 fails",
             ACTIONS_DESCRIPTION,
         );
-
         assert!(prompt.contains("Fix the build error"));
         assert!(prompt.contains("- build.rs line 42 fails"));
-        assert!(prompt.contains("ReadFile { path: String }"));
+        assert!(prompt.contains("read { path: String"));
         assert!(prompt.contains("expected_state"));
-        assert!(prompt.contains("TaskSolved"));
-        assert!(prompt.contains("InsufficientData"));
-        assert!(prompt.contains("TaskFailed"));
+        assert!(prompt.contains("report_to_main"));
     }
 
     #[test]
     fn test_render_planner_prompt() {
         let prompt = render_planner_prompt("create a hello world crate");
-
         assert!(prompt.contains("User intent: create a hello world crate"));
         assert!(prompt.contains("\"goal\""));
         assert!(prompt.contains("\"steps\""));
@@ -347,7 +282,6 @@ mod tests {
     #[test]
     fn test_render_intent_decomposition_prompt() {
         let prompt = render_intent_decomposition_prompt("fix it");
-
         assert!(prompt.contains("Conversation:\nfix it"));
         assert!(prompt.contains("\"status\": \"ready\""));
         assert!(prompt.contains("\"status\": \"clarify\""));
@@ -356,9 +290,8 @@ mod tests {
 
     #[test]
     fn test_render_recorder_prompt() {
-        let prompt = render_recorder_prompt("ReadFile /etc/hosts", "file contained 3 host entries");
-
-        assert!(prompt.contains("Action: ReadFile /etc/hosts"));
+        let prompt = render_recorder_prompt("read /etc/hosts", "file contained 3 host entries");
+        assert!(prompt.contains("Action: read /etc/hosts"));
         assert!(prompt.contains("Result: file contained 3 host entries"));
         assert!(prompt.contains("worth_remembering"));
     }
@@ -366,13 +299,12 @@ mod tests {
     #[test]
     fn test_actions_description_is_not_empty() {
         assert!(!ACTIONS_DESCRIPTION.is_empty());
-        assert!(ACTIONS_DESCRIPTION.contains("ReadFile"));
-        assert!(ACTIONS_DESCRIPTION.contains("WriteFile"));
-        assert!(ACTIONS_DESCRIPTION.contains("ListDirectory"));
-        assert!(ACTIONS_DESCRIPTION.contains("RunCommand"));
-        assert!(ACTIONS_DESCRIPTION.contains("TaskSolved"));
-        assert!(ACTIONS_DESCRIPTION.contains("InsufficientData"));
-        assert!(ACTIONS_DESCRIPTION.contains("TaskFailed"));
+        assert!(ACTIONS_DESCRIPTION.contains("read"));
+        assert!(ACTIONS_DESCRIPTION.contains("write"));
+        assert!(ACTIONS_DESCRIPTION.contains("edit"));
+        assert!(ACTIONS_DESCRIPTION.contains("delete"));
+        assert!(ACTIONS_DESCRIPTION.contains("run_command"));
+        assert!(ACTIONS_DESCRIPTION.contains("report_to_main"));
     }
 
     #[test]
@@ -384,7 +316,6 @@ mod tests {
             render_intent_decomposition_prompt("some conversation"),
             render_recorder_prompt("some action", "some result"),
         ];
-
         for prompt in &rendered_prompts {
             for placeholder_key in ALL_PLACEHOLDER_KEYS {
                 assert!(
