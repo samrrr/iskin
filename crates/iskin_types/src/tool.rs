@@ -706,7 +706,7 @@ mod tests {
         // Whole number stored as f64 (via JSON parsing of "42.0").
         assert!(is_integer(&json!(42.0)));
         // Fractional.
-        assert!(!is_integer(&json!(3.14)));
+        assert!(!is_integer(&json!(2.5)));
         // Non-numbers.
         assert!(!is_integer(&json!("42")));
         assert!(!is_integer(&json!(true)));
