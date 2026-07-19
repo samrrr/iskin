@@ -663,14 +663,22 @@ impl SessionRegistry {
 
     /// Synchronous version of [`Self::compact`] for callers without an
     /// async runtime (e.g. `persist_transcript` in the orchestrator).
+    ///
+    /// Uses `try_read`/`try_write` to avoid panicking when called from
+    /// a tokio runtime context. Returns `false` if the lock cannot be
+    /// acquired (compaction is best-effort).
     pub fn compact_sync(&self, session_id: &SessionId, keep_recent_tokens: usize) -> bool {
         let Some(ptr) = self.get(session_id) else {
             return false;
         };
-        let old_session = ptr.blocking_read();
+        let Ok(old_session) = ptr.try_read() else {
+            return false;
+        };
         let new_session = compact_session(&old_session, keep_recent_tokens);
         drop(old_session);
-        let mut lock = ptr.blocking_write();
+        let Ok(mut lock) = ptr.try_write() else {
+            return false;
+        };
         *lock = new_session;
         true
     }
@@ -686,13 +694,17 @@ impl SessionRegistry {
             return false;
         };
         let needs = {
-            let session = ptr.blocking_read();
+            let Ok(session) = ptr.try_read() else {
+                return false;
+            };
             session_needs_compaction(&session, max_context_tokens)
         };
         if !needs {
             return false;
         }
-        let mut lock = ptr.blocking_write();
+        let Ok(mut lock) = ptr.try_write() else {
+            return false;
+        };
         let new_session = compact_session(&lock, keep_recent_tokens);
         *lock = new_session;
         true
@@ -1278,5 +1290,35 @@ mod tests {
             SessionState::Active,
         );
         assert_eq!(session.messages_token_estimate(), 0);
+    }
+
+    /// compact_sync must not panic when called from a tokio async context
+    /// (it uses try_read/try_write, not blocking_read/blocking_write).
+    #[tokio::test]
+    async fn compact_sync_does_not_panic_in_async_context() {
+        let mut registry = SessionRegistry::new();
+        let mut session = Session::new(
+            SessionId("big".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        // Fill with many messages to ensure it exceeds any token budget.
+        for i in 0..200 {
+            session.push(MessageVariant::Model {
+                text: format!(
+                    "This is a very verbose message number {i} with lots of padding text to fill up the transcript"
+                ),
+            });
+        }
+        registry.insert(session);
+
+        // Call compact_sync from within a tokio async task — must not panic.
+        let did_compact = registry.compact_sync(&SessionId("big".into()), 100);
+        assert!(did_compact, "compact_sync should succeed");
+
+        // Verify the session was compacted.
+        let ptr = registry.get(&SessionId("big".into())).unwrap();
+        let compacted = ptr.read().await;
+        assert!(compacted.messages.len() < 200, "session should be compacted");
     }
 }
