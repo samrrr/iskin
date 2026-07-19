@@ -70,6 +70,11 @@ pub enum StepResult {
     Escalated {
         description: String,
         question: String,
+        /// When set, the session state was saved and can be resumed
+        /// with this id. Main passes this to the next ImplementationJob
+        /// so the new worker inherits the old transcript (M3.6).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
 }
 
@@ -303,6 +308,7 @@ mod tests {
         let escalated = StepResult::Escalated {
             description: "needs credentials".into(),
             question: "Which API key should I use?".into(),
+            session_id: None,
         };
         let json = serde_json::to_string(&escalated).unwrap();
         assert!(json.contains("\"escalated\""), "got: {json}");
@@ -311,7 +317,7 @@ mod tests {
             StepResult::Escalated {
                 description,
                 question,
-                ..
+                session_id: _,
             } => {
                 assert_eq!(description, "needs credentials");
                 assert_eq!(question, "Which API key should I use?");
