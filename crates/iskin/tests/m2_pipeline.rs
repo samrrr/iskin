@@ -251,6 +251,8 @@ fn make_components(
         two_stage_decomposer: None,
         stream_event_tx: None,
         query_llm: Arc::new(FixedLlmCaller::new("")),
+        session_registry: None,
+        data_dir: std::path::PathBuf::from("."),
     }
 }
 

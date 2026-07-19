@@ -4,6 +4,7 @@
 //! entry carries a monotonic index, explicit variant, and a rich timestamp.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,8 +52,8 @@ pub struct Session {
     pub messages: Vec<Message>,
 
     // ── Persistence ──
-    next_message_index: u64,
-    transcript_file_index: u64,
+    pub next_message_index: u64,
+    pub transcript_file_index: u64,
 }
 
 // ── Message ─────────────────────────────────────────────────────────
@@ -222,6 +223,23 @@ pub enum PinnedDataKind {
 // ── Session methods ────────────────────────────────────────────────
 
 impl Session {
+    /// Create a new session with the given id, kind, and state.
+    ///
+    /// The system prompt is empty and must be set separately.
+    /// `next_message_index` starts at 0; `transcript_file_index` starts at 0.
+    pub fn new(id: SessionId, kind: SessionKind, state: SessionState) -> Self {
+        Self {
+            id,
+            kind,
+            state,
+            system_prompt: String::new(),
+            pinned_data: Vec::new(),
+            messages: Vec::new(),
+            next_message_index: 0,
+            transcript_file_index: 0,
+        }
+    }
+
     pub fn push(&mut self, variant: MessageVariant) -> u64 {
         let index = self.next_message_index;
         let msg = Message::new(index, variant);
@@ -255,6 +273,19 @@ impl Session {
     }
 }
 
+// ── Session index (on-disk metadata) ─────────────────────────────━
+
+/// Serialised form of `index.json` — the on-disk metadata for a session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionIndex {
+    kind: SessionKind,
+    state: SessionState,
+    system_prompt: String,
+    latest: String,
+    #[serde(default)]
+    pinned_data: Vec<PinnedData>,
+}
+
 // ── Registry ────────────────────────────────────────────────────────
 
 #[derive(Default)]
@@ -267,6 +298,122 @@ impl SessionRegistry {
         Self {
             sessions: HashMap::new(),
         }
+    }
+
+    /// Scan `{data_dir}/sessions/` and load every session found on disk into
+    /// the registry. Only the latest `transcript-NNN.jsonl` is loaded into
+    /// memory — full history stays on disk.
+    ///
+    /// Returns the number of sessions loaded.
+    pub fn load_from_disk(data_dir: &Path) -> io::Result<Self> {
+        let sessions_dir = data_dir.join("sessions");
+        let mut registry = Self::new();
+
+        let entries = match std::fs::read_dir(&sessions_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // No sessions directory yet — return empty registry.
+                return Ok(registry);
+            }
+            Err(err) => return Err(err),
+        };
+
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+
+            // Only process directories (each dir is one session).
+            // Skip the archive directory.
+            if !path.is_dir() {
+                continue;
+            }
+            let dir_name = match path.file_name().and_then(|s| s.to_str()) {
+                Some(name) => name,
+                None => continue,
+            };
+            if dir_name == "archive" {
+                continue;
+            }
+
+            let session_id = SessionId(dir_name.to_string());
+
+            // Read index.json.
+            let index_path = path.join("index.json");
+            let index_json = match std::fs::read_to_string(&index_path) {
+                Ok(json) => json,
+                Err(_) => {
+                    // No readable index.json — skip this session.
+                    continue;
+                }
+            };
+            let index: SessionIndex = match serde_json::from_str(&index_json) {
+                Ok(idx) => idx,
+                Err(_) => {
+                    // Invalid index.json — skip this session.
+                    continue;
+                }
+            };
+
+            // Determine transcript_file_index from the latest file name.
+            let transcript_file_index = parse_transcript_number(&index.latest)
+                .unwrap_or(0);
+
+            // Load the latest transcript file.
+            let transcript_path = path.join(&index.latest);
+            let messages = match load_transcript_file(&transcript_path) {
+                Ok(msgs) => msgs,
+                Err(_) => {
+                    // Could not load transcript — skip this session.
+                    continue;
+                }
+            };
+
+            // next_message_index is one past the highest index seen.
+            let next_message_index = messages
+                .last()
+                .map(|msg| msg.index + 1)
+                .unwrap_or(0);
+
+            let session = Session {
+                id: session_id,
+                kind: index.kind,
+                state: index.state,
+                system_prompt: index.system_prompt,
+                pinned_data: index.pinned_data,
+                messages,
+                next_message_index,
+                transcript_file_index,
+            };
+
+            registry.insert(session);
+        }
+
+        Ok(registry)
+    }
+
+    /// Move a session directory to the archive (`sessions/archive/{id}/`),
+    /// then remove it from the registry.
+    ///
+    /// Returns `Ok(())` if the session was archived; `Ok(())` if it wasn't
+    /// in the registry (no-op). Errors indicate filesystem problems.
+    pub fn archive(&mut self, session_id: &SessionId, data_dir: &Path) -> io::Result<()> {
+        let sessions_dir = data_dir.join("sessions");
+        let session_dir = sessions_dir.join(&session_id.0);
+        let archive_dir = sessions_dir.join("archive").join(&session_id.0);
+
+        // Remove from in-memory registry first — if the move fails, the
+        // session is still on disk and can be re-loaded.
+        self.sessions.remove(session_id);
+
+        if session_dir.is_dir() {
+            // Ensure the archive parent exists.
+            if let Some(parent) = archive_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&session_dir, &archive_dir)?;
+        }
+
+        Ok(())
     }
 
     pub fn insert(&mut self, session: Session) -> Arc<RwLock<Session>> {
@@ -283,11 +430,101 @@ impl SessionRegistry {
     pub fn remove(&mut self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
         self.sessions.remove(id)
     }
+
+    /// Number of sessions currently in the registry.
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Whether the registry is empty.
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    /// Return an iterator over all session ids currently in the registry.
+    pub fn ids(&self) -> impl Iterator<Item = &SessionId> {
+        self.sessions.keys()
+    }
+}
+
+// ── Persistence helpers ─────────────────────────────────────────────
+
+/// Parse the segment number from a transcript file name like
+/// `"transcript-003.jsonl"` → `Some(3)`.
+fn parse_transcript_number(filename: &str) -> Option<u64> {
+    let core = filename
+        .strip_prefix("transcript-")?
+        .strip_suffix(".jsonl")?;
+    core.parse::<u64>().ok()
+}
+
+/// Load messages from a transcript JSONL file.
+///
+/// Each line is a single `Message` serialised as JSON.
+fn load_transcript_file(path: &Path) -> io::Result<Vec<Message>> {
+    let content = std::fs::read_to_string(path)?;
+    let mut messages: Vec<Message> = Vec::new();
+    for (_line_num, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Message>(trimmed) {
+            Ok(msg) => messages.push(msg),
+            Err(_) => {
+                // One corrupt line shouldn't drop the whole file — skip it.
+            }
+        }
+    }
+    Ok(messages)
+}
+
+/// Write the full session transcript to disk: `index.json` + the latest
+/// `transcript-NNN.jsonl`.
+///
+/// Creates the session directory and parent dirs as needed.
+pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result<()> {
+    let dir = session.transcript_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+
+    // Write index.json.
+    let index = SessionIndex {
+        kind: session.kind,
+        state: session.state,
+        system_prompt: session.system_prompt.clone(),
+        latest: format!("transcript-{:03}.jsonl", session.transcript_file_index),
+        pinned_data: session.pinned_data.clone(),
+    };
+    let index_json = serde_json::to_string_pretty(&index)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    std::fs::write(session.index_path(data_dir), &index_json)?;
+
+    // Write transcript-NNN.jsonl — one Message per line.
+    let transcript_path = session.current_transcript_path(data_dir);
+    let mut lines = String::new();
+    for msg in &session.messages {
+        let line = serde_json::to_string(msg)
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        lines.push_str(&line);
+        lines.push('\n');
+    }
+    std::fs::write(&transcript_path, &lines)?;
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_transcript_number() {
+        assert_eq!(parse_transcript_number("transcript-000.jsonl"), Some(0));
+        assert_eq!(parse_transcript_number("transcript-003.jsonl"), Some(3));
+        assert_eq!(parse_transcript_number("transcript-042.jsonl"), Some(42));
+        assert_eq!(parse_transcript_number("index.json"), None);
+        assert_eq!(parse_transcript_number("transcript-abc.jsonl"), None);
+    }
 
     #[test]
     fn message_variant_role_prefix() {
@@ -335,17 +572,29 @@ mod tests {
     }
 
     #[test]
+    fn session_new_constructor() {
+        let session = Session::new(
+            SessionId("s1".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        );
+        assert_eq!(session.id, SessionId("s1".into()));
+        assert_eq!(session.kind, SessionKind::Conversation);
+        assert_eq!(session.state, SessionState::Active);
+        assert!(session.system_prompt.is_empty());
+        assert!(session.pinned_data.is_empty());
+        assert!(session.messages.is_empty());
+        assert_eq!(session.next_message_index, 0);
+        assert_eq!(session.transcript_file_index, 0);
+    }
+
+    #[test]
     fn session_push_increments_index() {
-        let mut session = Session {
-            id: SessionId("test".into()),
-            kind: SessionKind::Implementation,
-            state: SessionState::Active,
-            system_prompt: String::new(),
-            pinned_data: vec![],
-            messages: vec![],
-            next_message_index: 0,
-            transcript_file_index: 0,
-        };
+        let mut session = Session::new(
+            SessionId("test".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
 
         assert_eq!(
             session.push(MessageVariant::System {
@@ -362,16 +611,11 @@ mod tests {
     #[test]
     fn session_registry_roundtrip() {
         let mut reg = SessionRegistry::new();
-        let session = Session {
-            id: SessionId("s1".into()),
-            kind: SessionKind::Main,
-            state: SessionState::Passive,
-            system_prompt: String::new(),
-            pinned_data: vec![],
-            messages: vec![],
-            next_message_index: 0,
-            transcript_file_index: 0,
-        };
+        let session = Session::new(
+            SessionId("s1".into()),
+            SessionKind::Main,
+            SessionState::Passive,
+        );
         let ptr = reg.insert(session);
         assert!(reg.get(&SessionId("s1".into())).is_some());
         assert!(reg.get(&SessionId("s2".into())).is_none());
@@ -382,6 +626,175 @@ mod tests {
 
         // ptr still valid — Arc strong count > 0
         drop(ptr);
+    }
+
+    #[test]
+    fn registry_len_and_is_empty() {
+        let mut reg = SessionRegistry::new();
+        assert!(reg.is_empty());
+        assert_eq!(reg.len(), 0);
+
+        reg.insert(Session::new(
+            SessionId("a".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        ));
+        assert!(!reg.is_empty());
+        assert_eq!(reg.len(), 1);
+
+        reg.insert(Session::new(
+            SessionId("b".into()),
+            SessionKind::Implementation,
+            SessionState::Passive,
+        ));
+        assert_eq!(reg.len(), 2);
+
+        let ids: Vec<String> = reg.ids().map(|id| id.0.clone()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&"a".to_string()));
+        assert!(ids.contains(&"b".to_string()));
+    }
+
+    #[test]
+    fn persist_and_load_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path();
+
+        let mut session = Session::new(
+            SessionId("test-session".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        );
+        session.system_prompt = "You are helpful.".to_string();
+        session.push(MessageVariant::System {
+            text: "session start".into(),
+        });
+        session.push(MessageVariant::User {
+            text: "hello".into(),
+        });
+        session.push(MessageVariant::Model {
+            text: "hi there".into(),
+        });
+
+        persist_session_to_disk(&session, data_dir).expect("persist");
+
+        // Load from disk.
+        let mut registry =
+            SessionRegistry::load_from_disk(data_dir).expect("load");
+        assert_eq!(registry.len(), 1);
+
+        let loaded = registry.get(&SessionId("test-session".into())).expect("get");
+        let loaded = loaded.blocking_read();
+        assert_eq!(loaded.id, SessionId("test-session".into()));
+        assert_eq!(loaded.kind, SessionKind::Conversation);
+        assert_eq!(loaded.state, SessionState::Active);
+        assert_eq!(loaded.system_prompt, "You are helpful.");
+        assert_eq!(loaded.messages.len(), 3);
+        assert_eq!(loaded.next_message_index, 3);
+        assert_eq!(loaded.transcript_file_index, 0);
+
+        // Verify message content.
+        match &loaded.messages[1].variant {
+            MessageVariant::User { text } => assert_eq!(text, "hello"),
+            _ => panic!("expected User variant"),
+        }
+    }
+
+    #[test]
+    fn load_from_disk_empty_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let registry =
+            SessionRegistry::load_from_disk(tmp.path()).expect("load");
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn load_from_disk_skips_corrupt_sessions() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path();
+
+        // Create a valid session.
+        let mut session = Session::new(
+            SessionId("good".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        );
+        session.push(MessageVariant::System {
+            text: "start".into(),
+        });
+        persist_session_to_disk(&session, data_dir).expect("persist good");
+
+        // Create a session dir with a corrupt index.json.
+        let bad_dir = data_dir.join("sessions").join("bad");
+        std::fs::create_dir_all(&bad_dir).expect("create bad dir");
+        std::fs::write(bad_dir.join("index.json"), "not valid json")
+            .expect("write corrupt index");
+
+        // Create a session dir with no index.json at all.
+        let no_index_dir = data_dir.join("sessions").join("no-index");
+        std::fs::create_dir_all(&no_index_dir).expect("create no-index dir");
+
+        let registry =
+            SessionRegistry::load_from_disk(data_dir).expect("load");
+        assert_eq!(registry.len(), 1);
+        assert!(registry.get(&SessionId("good".into())).is_some());
+        assert!(registry.get(&SessionId("bad".into())).is_none());
+        assert!(registry.get(&SessionId("no-index".into())).is_none());
+    }
+
+    #[test]
+    fn archive_moves_session_to_archive() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path();
+
+        // Persist a session.
+        let mut session = Session::new(
+            SessionId("to-archive".into()),
+            SessionKind::Implementation,
+            SessionState::Passive,
+        );
+        session.push(MessageVariant::System {
+            text: "done".into(),
+        });
+        persist_session_to_disk(&session, data_dir).expect("persist");
+        assert!(data_dir.join("sessions").join("to-archive").is_dir());
+
+        // Load into registry.
+        let mut registry =
+            SessionRegistry::load_from_disk(data_dir).expect("load");
+        assert_eq!(registry.len(), 1);
+
+        // Archive.
+        registry
+            .archive(&SessionId("to-archive".into()), data_dir)
+            .expect("archive");
+
+        // Gone from registry.
+        assert!(registry.is_empty());
+
+        // Session dir moved to archive.
+        assert!(
+            !data_dir.join("sessions").join("to-archive").exists(),
+            "original session dir should be moved"
+        );
+        assert!(
+            data_dir
+                .join("sessions")
+                .join("archive")
+                .join("to-archive")
+                .is_dir(),
+            "session dir should be in archive"
+        );
+    }
+
+    #[test]
+    fn archive_nonexistent_session_is_noop() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut registry = SessionRegistry::new();
+        registry
+            .archive(&SessionId("ghost".into()), tmp.path())
+            .expect("archive should not error");
+        assert!(registry.is_empty());
     }
 
     #[test]

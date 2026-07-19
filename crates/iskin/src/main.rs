@@ -417,6 +417,26 @@ fn build_orchestrator_components(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
     )));
 
+    // M3.4: load sessions from disk on startup.
+    let mut session_registry = iskin_types::session::SessionRegistry::load_from_disk(data_dir)
+        .unwrap_or_else(|err| {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "cannot load sessions from disk: {err}; starting with empty registry"
+            );
+            iskin_types::session::SessionRegistry::new()
+        });
+
+    iskin_core::session_registry::ensure_orchestrator_sessions(&mut session_registry);
+
+    let session_count = session_registry.len();
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "session registry initialised: {session_count} session(s) loaded"
+    );
+
+    let session_registry = Arc::new(tokio::sync::RwLock::new(session_registry));
+
     Ok(OrchestratorComponents {
         fact_store: Arc::new(Mutex::new(
             Box::new(world_model) as Box<dyn FactStore + Send>
@@ -431,6 +451,8 @@ fn build_orchestrator_components(
         two_stage_decomposer: None,
         stream_event_tx: None,
         query_llm,
+        session_registry: Some(session_registry),
+        data_dir: data_dir.to_path_buf(),
     })
 }
 

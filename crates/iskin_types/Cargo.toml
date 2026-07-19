@@ -13,3 +13,4 @@ tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
