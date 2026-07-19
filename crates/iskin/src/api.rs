@@ -489,7 +489,6 @@ pub fn spawn_echo_placeholder() -> AppState {
 /// This replaces [`spawn_conversation_stream`] as the production wiring —
 /// the simple echo loop is kept only for tests.
 pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppState {
-    let log_rx = components.log_rx.take();
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, stream_events| async move {
             components.stream_event_tx = Some(stream_events);
@@ -498,7 +497,7 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
                 iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
             }
         },
-        log_rx,
+        None,
     )
 }
 

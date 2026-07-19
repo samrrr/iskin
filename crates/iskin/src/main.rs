@@ -22,6 +22,7 @@ use iskin_env::Env;
 use iskin_llm::cache::CacheLayer;
 use iskin_llm::DeepSeekClient;
 use iskin_memory::WorldModel;
+use iskin_prompts::SystemPrompts;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, ThinkingLevel, WorkspacePaths};
 use iskin_types::traits::{FactStore, IskinError, LlmCaller, LlmRequest, ToolExecutor};
@@ -355,7 +356,7 @@ fn build_orchestrator_components(
         config_dir: config_dir.to_path_buf(),
         data_dir: data_dir.to_path_buf(),
         project_dir: project_dir.to_path_buf(),
-        prompts_dir,
+        prompts_dir: prompts_dir.clone(),
     };
     iskin_config::init_paths(paths);
 
@@ -367,7 +368,7 @@ fn build_orchestrator_components(
     let limits = Arc::new(Limits::test_default());
 
     // Shared channel for API interaction logs → Web UI.
-    let (log_tx, log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
     // Shared world model — also serves as the entity graph (WorldModel
     // implements both FactStore and EntityGraph). A session entity is
@@ -434,7 +435,21 @@ fn build_orchestrator_components(
             iskin_types::session::SessionRegistry::new()
         });
 
-    iskin_core::session_registry::ensure_orchestrator_sessions(&mut session_registry);
+    // Load system prompts from .md files in prompts_dir (M3.6).
+    let prompts_dir_for_load = prompts_dir.clone();
+    let system_prompts = SystemPrompts::load(&prompts_dir_for_load).unwrap_or_else(|err| {
+        iskin_logger::log!(
+            iskin_logger::Level::Warning,
+            "cannot load system prompts from '{}': {err}; using defaults",
+            prompts_dir_for_load.display()
+        );
+        SystemPrompts::defaults()
+    });
+
+    iskin_core::session_registry::ensure_orchestrator_sessions(
+        &mut session_registry,
+        &system_prompts,
+    );
 
     let session_count = session_registry.len();
     iskin_logger::log!(
@@ -442,7 +457,7 @@ fn build_orchestrator_components(
         "session registry initialised: {session_count} session(s) loaded"
     );
 
-    let session_registry = Arc::new(std::sync::RwLock::new(session_registry));
+    let session_registry = Arc::new(tokio::sync::RwLock::new(session_registry));
 
     Ok(OrchestratorComponents {
         fact_store: Arc::new(Mutex::new(
@@ -460,7 +475,6 @@ fn build_orchestrator_components(
         query_llm,
         session_registry: Some(session_registry),
         data_dir: data_dir.to_path_buf(),
-        log_rx: Some(log_rx),
     })
 }
 

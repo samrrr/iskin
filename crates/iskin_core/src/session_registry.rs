@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use iskin_prompts::SystemPrompts;
 use iskin_types::session::{persist_session_to_disk, Session, SessionId, SessionKind};
 use iskin_types::SessionState;
 
@@ -19,14 +20,14 @@ pub use iskin_types::session::SessionRegistry;
 ///
 /// After loading from disk, this guarantees the registry always has
 /// `"conversation"` and `"main"` session entries.
-pub fn ensure_orchestrator_sessions(registry: &mut SessionRegistry) {
+pub fn ensure_orchestrator_sessions(registry: &mut SessionRegistry, prompts: &SystemPrompts) {
     if registry.get(&SessionId("conversation".into())).is_none() {
         let mut session = Session::new(
             SessionId("conversation".into()),
             SessionKind::Conversation,
             SessionState::Passive,
         );
-        session.system_prompt = "You are a helpful assistant.".to_string();
+        session.system_prompt = prompts.conversation.clone();
         registry.insert(session);
     }
 
@@ -36,7 +37,7 @@ pub fn ensure_orchestrator_sessions(registry: &mut SessionRegistry) {
             SessionKind::Main,
             SessionState::Passive,
         );
-        session.system_prompt = "Plan and delegate. Never act directly.".to_string();
+        session.system_prompt = prompts.main.clone();
         registry.insert(session);
     }
 }
@@ -59,7 +60,7 @@ pub async fn persist_registry_session(
     let Some(ptr) = registry.get(session_id) else {
         return Ok(());
     };
-    let session = ptr.read().unwrap();
+    let session = ptr.read().await;
     persist_session_to_disk(&session, data_dir)
 }
 
@@ -75,22 +76,22 @@ pub async fn create_impl_session(
     registry: &mut SessionRegistry,
     session_id: &str,
     goal: &str,
-    system_prompt: &str,
+    prompts: &SystemPrompts,
     data_dir: &Path,
-) -> io::Result<Arc<std::sync::RwLock<Session>>> {
+) -> io::Result<Arc<tokio::sync::RwLock<Session>>> {
     let id = SessionId(session_id.to_string());
     let mut session = Session::new(
         id.clone(),
         SessionKind::Implementation,
         SessionState::Passive,
     );
-    session.system_prompt = system_prompt.to_string();
+    session.system_prompt = prompts.impl_template.clone();
     session.push(iskin_types::MessageVariant::System {
         text: format!("GOAL: {goal}"),
     });
     let ptr = registry.insert(session);
     {
-        let s = ptr.read().unwrap();
+        let s = ptr.read().await;
         persist_session_to_disk(&s, data_dir)?;
     }
     Ok(ptr)
@@ -100,28 +101,38 @@ pub async fn create_impl_session(
 mod tests {
     use super::*;
 
+    fn test_prompts() -> SystemPrompts {
+        SystemPrompts::new(
+            "conv system prompt",
+            "main system prompt",
+            "impl system prompt",
+        )
+    }
+
     #[test]
     fn ensure_creates_missing_sessions() {
         let mut registry = SessionRegistry::new();
         assert!(registry.is_empty());
 
-        ensure_orchestrator_sessions(&mut registry);
+        let prompts = test_prompts();
+        ensure_orchestrator_sessions(&mut registry, &prompts);
         assert_eq!(registry.len(), 2);
 
         let conv = registry
             .get(&SessionId("conversation".into()))
             .expect("conversation should exist");
-        let conv = conv.read().unwrap();
+        let conv = conv.blocking_read();
         assert_eq!(conv.kind, SessionKind::Conversation);
         assert_eq!(conv.state, SessionState::Passive);
-        assert!(!conv.system_prompt.is_empty());
+        assert_eq!(conv.system_prompt, "conv system prompt");
 
         let main = registry
             .get(&SessionId("main".into()))
             .expect("main should exist");
-        let main = main.read().unwrap();
+        let main = main.blocking_read();
         assert_eq!(main.kind, SessionKind::Main);
         assert_eq!(main.state, SessionState::Passive);
+        assert_eq!(main.system_prompt, "main system prompt");
     }
 
     #[test]
@@ -138,13 +149,14 @@ mod tests {
         });
         registry.insert(session);
 
-        ensure_orchestrator_sessions(&mut registry);
+        let prompts = test_prompts();
+        ensure_orchestrator_sessions(&mut registry, &prompts);
         assert_eq!(registry.len(), 2);
 
         let conv = registry
             .get(&SessionId("conversation".into()))
             .expect("conversation still exists");
-        let conv = conv.read().unwrap();
+        let conv = conv.blocking_read();
         assert_eq!(conv.state, SessionState::Active);
         assert_eq!(conv.system_prompt, "custom prompt");
         assert_eq!(conv.messages.len(), 1);
@@ -156,11 +168,12 @@ mod tests {
         let data_dir = tmp.path();
 
         let mut registry = SessionRegistry::new();
+        let prompts = test_prompts();
         let ptr = create_impl_session(
             &mut registry,
             "impl_test_1",
             "Write tests",
-            "You are a Rust developer.",
+            &prompts,
             data_dir,
         )
         .await
@@ -171,12 +184,13 @@ mod tests {
         // Check on disk.
         let session_dir = data_dir.join("sessions").join("impl_test_1");
         assert!(session_dir.join("index.json").exists());
-        assert!(session_dir.join("transcript-000.json").exists());
+        assert!(session_dir.join("transcript-000.jsonl").exists());
 
         // Check in memory.
-        let s = ptr.read().unwrap();
+        let s = ptr.read().await;
         assert_eq!(s.id, SessionId("impl_test_1".into()));
         assert_eq!(s.kind, SessionKind::Implementation);
+        assert_eq!(s.system_prompt, "impl system prompt");
         assert_eq!(s.messages.len(), 1);
     }
 }
