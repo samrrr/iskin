@@ -261,6 +261,15 @@ type ViewMode = "live" | "transcript" | "logs";
 let viewMode: ViewMode = "live";
 let transcriptPollTimer: number | undefined;
 
+/** True when the next renderTranscript should always scroll to bottom
+  * (tab switch, stream switch, initial open). Consumed and reset on use. */
+let transcriptForceScroll = false;
+
+/** True if the element is within 5 px of its scroll bottom. */
+function isScrolledToBottom(element: HTMLElement): boolean {
+  return element.scrollHeight - element.scrollTop - element.clientHeight < 5;
+}
+
 function setViewMode(mode: ViewMode): void {
   viewMode = mode;
   tabLive.classList.toggle("active", mode === "live");
@@ -283,6 +292,7 @@ function setViewMode(mode: ViewMode): void {
     stopTranscriptPolling();
     logContainer.scrollTop = logContainer.scrollHeight;
   } else if (mode === "transcript") {
+    transcriptForceScroll = true;
     const view = streams.get(selectedStreamId);
     if (view !== undefined) {
       refreshStreamDisplay(view);
@@ -381,6 +391,7 @@ function selectStream(id: string): void {
   }
   // If in transcript mode, fetch transcript for newly selected stream.
   if (viewMode === "transcript") {
+    transcriptForceScroll = true;
     refreshStreamDisplay(target);
     startTranscriptPolling(target);
   } else {
@@ -468,7 +479,10 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     container.appendChild(empty);
   }
 
-  if (view.id === selectedStreamId && viewMode === "transcript") {
+  const shouldScroll = transcriptForceScroll || isScrolledToBottom(container);
+  transcriptForceScroll = false;
+
+  if (view.id === selectedStreamId && viewMode === "transcript" && shouldScroll) {
     container.scrollTop = container.scrollHeight;
   }
 }
