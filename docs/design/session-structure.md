@@ -5,12 +5,30 @@ Supersedes: the implicit "list of messages" model from M1/M2.
 
 ## 1. What Is a Session?
 
-A session is **the data structure you send to the LLM** plus its backing store.
+A session is **the data structure you send to the LLM** plus its on-disk transcript.
 
-LLM API call layout:
-```
-system_prompt → pinned_data → messages
-```
+### 1.0 Conceptual Model
+
+A session is a persistent **stream of consciousness** — a sequence of messages flowing
+from session start to the current moment. Each message is either:
+
+- **From the model** — thinking or a tool call (LLM API output)
+- **From the system** — tool results, injected facts, compaction markers (our code)
+
+The session records EVERYTHING: system prompt, pinned context, every thought,
+every tool call, every tool result — both successful and rejected. This is the
+**full transcript** — the complete history of the session's reasoning.
+
+Conceptually it's a single continuous log. On disk it's split into multiple files
+to bound individual file sizes, but semantically it's one stream. Message indices
+allow reconstructing the full stream from any set of transcript files.
+
+When the model calls a tool incorrectly, the rejection IS recorded in the transcript —
+the model sees what went wrong and why, and self-corrects. Nothing is silently dropped.
+
+The system prompt is NOT fixed — it can change mid-session (user update, IskIn update).
+When it does, a forced compaction creates a new transcript file. Old files are immutable
+history (generated under the old prompt), new files are governed by the new prompt.
 
 ### 1.1 In-Memory Structure
 
@@ -30,6 +48,14 @@ Session {
     transcript_file_index: u64,            // current transcript file (0, 1, 2...)
 }
 ```
+
+LLM API call layout:
+```
+system_prompt → pinned_data → messages
+```
+
+The system prompt and pinned data are passed to the LLM API as the first messages
+in the prompt array, followed by the actual `messages` transcript.
 
 ### 1.2 Message Variants
 
