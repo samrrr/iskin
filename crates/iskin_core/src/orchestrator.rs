@@ -178,13 +178,10 @@ pub struct OrchestratorComponents {
     /// Optional session registry for M3.4. When `Some`, sessions are loaded
     /// from disk on startup and persisted through the registry.
     /// When `None` (tests, CLI mode), falls back to direct filesystem writes.
-    pub session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    pub session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     /// Resolved data directory for persisting session transcripts.
     /// Defaults to `.` when not configured.
     pub data_dir: std::path::PathBuf,
-    /// Optional receiver for API interaction log lines (→ Web UI log panel).
-    /// Each entry is one line; received lines are forwarded to WS clients.
-    pub log_rx: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
 }
 
 /// The three-session orchestrator. Constructed once, then consumed by
@@ -252,7 +249,7 @@ fn send_terminal_status(
     stream_id: &Option<String>,
     result: &StepResult,
     transcript: &Transcript,
-    session_registry: &Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
@@ -391,7 +388,7 @@ async fn run_conversation_stream(
     intent_decomposer: Option<Arc<IntentDecomposer>>,
     two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
     limits: Arc<Limits>,
 ) {
@@ -448,13 +445,6 @@ async fn run_conversation_stream(
         transcript.push(MessageVariant::User {
             text: user_message.text.clone(),
         });
-        persist_transcript(
-            "conversation",
-            &transcript,
-            &session_registry,
-            &data_dir,
-            &limits,
-        );
 
         // Transition to running state now that we have something to do.
         emit_stream_event(
@@ -1357,7 +1347,7 @@ struct SharedComponents {
     /// LLM for FactFeed query generation.
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
     /// Session registry for persistence (M3.4).
-    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     /// Data directory for session persistence.
     data_dir: std::path::PathBuf,
 }
@@ -1486,25 +1476,24 @@ fn load_session_for_resume(
     let index: serde_json::Value = serde_json::from_str(&index_json)
         .map_err(|e| format!("invalid session index JSON for {session_id}: {e}"))?;
 
-    let latest = index["latest"].as_str().unwrap_or("transcript-000.json");
+    let latest = index["latest"].as_str().unwrap_or("transcript-000.jsonl");
     let transcript_path = session_dir.join(latest);
 
-    let transcript_raw = std::fs::read_to_string(&transcript_path)
+    let transcript_jsonl = std::fs::read_to_string(&transcript_path)
         .map_err(|e| format!("cannot read transcript for {session_id}: {e}"))?;
 
-    let parsed: serde_json::Value = serde_json::from_str(&transcript_raw)
-        .map_err(|e| format!("invalid transcript JSON for {session_id}: {e}"))?;
-    let arr = parsed["messages"]
-        .as_array()
-        .ok_or_else(|| format!("transcript for {session_id}: missing 'messages' array"))?;
     let mut messages: Vec<Message> = Vec::new();
-    for entry in arr {
-        match serde_json::from_value::<Message>(entry.clone()) {
+    for line in transcript_jsonl.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Message>(trimmed) {
             Ok(msg) => messages.push(msg),
             Err(e) => {
                 iskin_logger::log!(
                     LogLevel::Warning,
-                    "skipping corrupt entry in transcript {session_id}: {e}"
+                    "skipping corrupt line in transcript {session_id}: {e}"
                 );
             }
         }
@@ -1527,7 +1516,7 @@ fn load_session_for_resume(
 
     let transcript_file_index = latest
         .strip_prefix("transcript-")
-        .and_then(|s| s.strip_suffix(".json"))
+        .and_then(|s| s.strip_suffix(".jsonl"))
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or(0);
 
@@ -1767,7 +1756,7 @@ fn execute_impl_job_inner(
     max_impl_steps: usize,
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
 ) -> StepResult {
     // Build pinned transcript entries from the pinned context.
@@ -2036,7 +2025,7 @@ fn execute_impl_job_inner(
             Ok(result) => result,
             Err(error) => {
                 iskin_logger::log!(
-                    LogLevel::Warning,
+                    LogLevel::Error,
                     "[orchestrator::transcript] step {step}: tool error: {error}"
                 );
                 transcript.push(MessageVariant::ToolResult {
@@ -2363,27 +2352,21 @@ fn action_summary(action: &Action) -> String {
 fn persist_transcript(
     stream_id: &str,
     transcript: &Transcript,
-    session_registry: &Option<Arc<std::sync::RwLock<SessionRegistry>>>,
+    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
-    // Convert the in-memory Transcript to a Session for persistence.
+    // Convert the legacy Transcript to a Session for the new persistence format.
     let mut session = transcript_to_session(stream_id, transcript);
 
     // M1: Detect system-prompt change — force compaction when the prompt
-    // genuinely changes to a new non-empty value.
+    // differs from what was previously stored.
     let mut force_compact = false;
     if let Some(ref registry) = session_registry {
-        let registry = registry.read().unwrap();
+        let registry = registry.blocking_read();
         if let Some(ptr) = registry.get(&session.id) {
-            let existing = ptr.read().unwrap();
-            if session.system_prompt.is_empty() {
-                // New session has no system prompt (e.g. converted from
-                // old Transcript) — inherit the existing one without
-                // forcing compaction.
-                session.system_prompt = existing.system_prompt.clone();
-            } else if !existing.system_prompt.is_empty()
-                && existing.system_prompt != session.system_prompt
+            let existing = ptr.blocking_read();
+            if !existing.system_prompt.is_empty() && existing.system_prompt != session.system_prompt
             {
                 iskin_logger::log!(
                     LogLevel::Info,
@@ -2391,8 +2374,9 @@ fn persist_transcript(
                     stream_id,
                 );
                 force_compact = true;
-                // Keep the new system prompt — it replaces the old one.
             }
+            // Preserve system_prompt from the existing session.
+            session.system_prompt = existing.system_prompt.clone();
         }
     }
 
@@ -2410,20 +2394,19 @@ fn persist_transcript(
         // M4: Use registry compaction when available — updates the in-memory
         // copy atomically so all holders see the compacted version.
         if let Some(ref registry) = session_registry {
-            let registry = registry.read().unwrap();
+            let registry = registry.blocking_read();
             if registry.get(&session.id).is_some() {
                 drop(registry);
                 let did_compact = session_registry
                     .as_ref()
                     .unwrap()
-                    .write()
-                    .unwrap()
+                    .blocking_write()
                     .compact_sync(&session.id, limits.keep_recent_tokens);
                 if did_compact {
                     // Re-read the compacted session for disk persistence.
-                    let registry = session_registry.as_ref().unwrap().read().unwrap();
+                    let registry = session_registry.as_ref().unwrap().blocking_read();
                     if let Some(ptr) = registry.get(&session.id) {
-                        session = ptr.read().unwrap().clone();
+                        session = ptr.blocking_read().clone();
                     }
                 }
             } else {
@@ -2456,20 +2439,54 @@ fn persist_transcript(
         transcript.entries.len()
     );
 
+    // Also write to the legacy transcripts/ directory for backward compatibility.
+    // TODO(m3.5): remove legacy path after full migration.
+    let legacy_dir = data_dir.join("transcripts").join(stream_id);
+    if let Err(e) = std::fs::create_dir_all(&legacy_dir) {
+        iskin_logger::log!(
+            LogLevel::Warning,
+            "cannot create legacy transcript dir '{}': {e}",
+            legacy_dir.display()
+        );
+        return;
+    }
+    let legacy_path = legacy_dir.join("transcript.json");
+    match serde_json::to_string_pretty(transcript) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&legacy_path, &json) {
+                iskin_logger::log!(
+                    LogLevel::Warning,
+                    "cannot write legacy transcript '{}': {e}",
+                    legacy_path.display()
+                );
+            }
+        }
+        Err(e) => {
+            iskin_logger::log!(
+                LogLevel::Warning,
+                "cannot serialize transcript for '{}': {e}",
+                stream_id
+            );
+        }
+    }
+
     // M3.5: Keep the in-memory registry in sync with disk. Non-blocking
     // try_write is used so the runtime thread is never blocked — if the
     // lock is momentarily held (e.g. by archive), we skip and the next
     // persist call will catch up.
     if let Some(registry) = session_registry {
+        let session_id = SessionId(stream_id.to_string());
         if let Ok(mut guard) = registry.try_write() {
-            if guard.get(&session.id).is_some() {
+            // Only update if the session is already in the registry (don't
+            // create new entries here — that's the orchestrator's job).
+            if guard.get(&session_id).is_some() {
                 guard.insert(session);
             }
         }
     }
 }
 
-/// Convert an in-memory [`Transcript`] to a [`Session`] for persistence.
+/// Convert a legacy [`Transcript`] to a [`Session`] for the new persistence format.
 fn transcript_to_session(stream_id: &str, transcript: &Transcript) -> Session {
     // Determine session kind from the stream_id prefix.
     let kind = if stream_id == "conversation" {
@@ -2689,7 +2706,6 @@ mod tests {
             two_stage_decomposer: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
-            log_rx: None,
             session_registry: None,
             data_dir: std::path::PathBuf::from("."),
         })
@@ -3056,7 +3072,6 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
-            log_rx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
             session_registry: None,
             data_dir: std::path::PathBuf::from("."),
@@ -3398,7 +3413,6 @@ mod tests {
             planner: None,
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
-            log_rx: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
             session_registry: None,
@@ -4207,7 +4221,7 @@ mod tests {
     // ── transcript persistence tests ───────────────────────────────────
 
     /// Unit test: `persist_transcript` writes valid JSON to
-    /// `data/sessions/<stream_id>/transcript-NNN.json` (M3 session format).
+    /// `data/transcripts/<stream_id>/transcript.json`.
     #[test]
     fn persist_transcript_writes_json_to_expected_path() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
@@ -4227,7 +4241,7 @@ mod tests {
             prompts_dir,
         });
 
-        let _ts = current_unix_timestamp();
+        let ts = current_unix_timestamp();
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
@@ -4255,9 +4269,9 @@ mod tests {
         );
 
         let transcript_path = data_dir
-            .join("sessions")
+            .join("transcripts")
             .join("test_stream")
-            .join("transcript-000.json");
+            .join("transcript.json");
         assert!(
             transcript_path.exists(),
             "transcript file must exist at: {}",
@@ -4352,52 +4366,48 @@ mod tests {
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
 
-        // ── Verify transcripts on DISK (M3 session format) ──
-        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.json");
-        let main_jsonl = data_dir.join("sessions/main/transcript-000.json");
+        // ── Verify transcripts on DISK ──
+        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
+        let main_path = data_dir.join("transcripts/main/transcript.json");
         assert!(
-            conv_jsonl.exists(),
+            conversation_path.exists(),
             "conversation transcript not on disk: {}",
-            conv_jsonl.display()
+            conversation_path.display()
         );
         assert!(
-            main_jsonl.exists(),
+            main_path.exists(),
             "main transcript not on disk: {}",
-            main_jsonl.display()
+            main_path.display()
         );
 
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_jsonl = data_dir.join("sessions/impl_1/transcript-000.json");
+        let impl_path = data_dir.join("transcripts/impl_1/transcript.json");
         assert!(
-            impl_jsonl.exists(),
+            impl_path.exists(),
             "impl transcript not on disk: {}",
-            impl_jsonl.display()
+            impl_path.display()
         );
 
-        // ── Verify transcript CONTENTS (JSON, a JSON object with a messages array) ──
-        let conv_raw = std::fs::read_to_string(&conv_jsonl).unwrap();
-        let conv_parsed: serde_json::Value = serde_json::from_str(&conv_raw).unwrap();
-        let conv_lines: Vec<serde_json::Value> =
-            conv_parsed["messages"].as_array().unwrap().clone();
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
+        // ── Verify transcript CONTENTS ──
+        let conv: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
+        let entries = conv["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("create hello world")));
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
-        let main_raw = std::fs::read_to_string(&main_jsonl).unwrap();
-        let main_parsed: serde_json::Value = serde_json::from_str(&main_raw).unwrap();
-        let main_lines: Vec<serde_json::Value> =
-            main_parsed["messages"].as_array().unwrap().clone();
-        assert!(!main_lines.is_empty());
+        let main: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
+        assert!(!main["entries"].as_array().unwrap().is_empty());
 
-        let impl_raw = std::fs::read_to_string(&impl_jsonl).unwrap();
-        let impl_parsed: serde_json::Value = serde_json::from_str(&impl_raw).unwrap();
-        let impl_lines: Vec<serde_json::Value> =
-            impl_parsed["messages"].as_array().unwrap().clone();
-        assert!(impl_lines.iter().any(|e| e["variant"]["type"] == "tool"));
+        let impl_t: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
+        let impl_entries = impl_t["entries"].as_array().unwrap();
+        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"));
     }
 
     /// Build a JSON string for a WriteFile action.
@@ -4493,7 +4503,6 @@ mod tests {
             max_impl_steps: 4,
             planner: None,
             intent_decomposer: None,
-            log_rx: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
@@ -4524,67 +4533,61 @@ mod tests {
         let _response = outbound_rx.blocking_recv().unwrap();
         handle.join().unwrap().unwrap();
 
-        // ── Verify: transcripts on DISK (M3 session format) ─────────────
-        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.json");
-        let main_jsonl = data_dir.join("sessions/main/transcript-000.json");
+        // ── Verify: transcripts on DISK ─────────────────────────────────
+        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
+        let main_path = data_dir.join("transcripts/main/transcript.json");
 
         assert!(
-            conv_jsonl.exists(),
+            conversation_path.exists(),
             "conversation transcript not on disk: {}",
-            conv_jsonl.display()
+            conversation_path.display()
         );
         assert!(
-            main_jsonl.exists(),
+            main_path.exists(),
             "main transcript not on disk: {}",
-            main_jsonl.display()
+            main_path.display()
         );
 
-        let sessions_dir = data_dir.join("sessions");
+        let transcripts_dir = data_dir.join("transcripts");
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_jsonl = sessions_dir.join("impl_1/transcript-000.json");
+        let impl_path = transcripts_dir.join("impl_1/transcript.json");
         assert!(
-            impl_jsonl.exists(),
+            impl_path.exists(),
             "impl transcript not on disk: {}",
-            impl_jsonl.display()
+            impl_path.display()
         );
 
-        // ── Verify: transcript CONTENTS (JSON, a JSON object with a messages array) ─
-        let conv_raw = std::fs::read_to_string(&conv_jsonl).unwrap();
-        let conv_parsed: serde_json::Value = serde_json::from_str(&conv_raw).unwrap();
-        let conv_lines: Vec<serde_json::Value> =
-            conv_parsed["messages"].as_array().unwrap().clone();
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
+        // ── Verify: transcript CONTENTS (real JSON files) ───────────────
+        let conv: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
+        let entries = conv["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
-        assert!(conv_lines
-            .iter()
-            .any(|e| e["variant"]["type"] == "thinking"));
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "thinking"));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("Sent to main session")));
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("goal complete")));
 
-        let main_raw = std::fs::read_to_string(&main_jsonl).unwrap();
-        let main_parsed: serde_json::Value = serde_json::from_str(&main_raw).unwrap();
-        let main_lines: Vec<serde_json::Value> =
-            main_parsed["messages"].as_array().unwrap().clone();
-        assert!(!main_lines.is_empty());
+        let main: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
+        assert!(!main["entries"].as_array().unwrap().is_empty());
 
-        let impl_raw = std::fs::read_to_string(&impl_jsonl).unwrap();
-        let impl_parsed: serde_json::Value = serde_json::from_str(&impl_raw).unwrap();
-        let impl_lines: Vec<serde_json::Value> =
-            impl_parsed["messages"].as_array().unwrap().clone();
-        assert!(impl_lines
+        let impl_t: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
+        let impl_entries = impl_t["entries"].as_array().unwrap();
+        assert!(impl_entries
             .iter()
             .any(|e| e["variant"]["type"] == "thinking"));
-        assert!(impl_lines.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"].as_str().unwrap().contains("write")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────
@@ -4642,7 +4645,6 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
             planner: None,
-            log_rx: None,
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
@@ -4716,7 +4718,7 @@ mod tests {
             session_dir.display()
         );
         assert!(session_dir.join("index.json").exists());
-        assert!(session_dir.join("transcript-000.json").exists());
+        assert!(session_dir.join("transcript-000.jsonl").exists());
 
         // ── Second message → user responds → resume ──
         inbound_sender

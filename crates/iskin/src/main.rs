@@ -457,7 +457,7 @@ fn build_orchestrator_components(
         "session registry initialised: {session_count} session(s) loaded"
     );
 
-    let session_registry = Arc::new(std::sync::RwLock::new(session_registry));
+    let session_registry = Arc::new(tokio::sync::RwLock::new(session_registry));
 
     Ok(OrchestratorComponents {
         fact_store: Arc::new(Mutex::new(
