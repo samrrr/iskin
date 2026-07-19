@@ -36,6 +36,8 @@ pub enum SessionKind {
 
 /// A session is the data you send to the LLM, plus its on-disk transcript.
 ///
+/// REPLACEMENT for Transcript — Session owns message index + persistence paths.
+///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
 pub struct Session {

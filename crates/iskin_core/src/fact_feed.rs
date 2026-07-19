@@ -153,6 +153,7 @@ fn keyword_overlap_score(query: &str, statement: &str) -> usize {
 /// ```text
 /// - [<type>] <statement> (conf <0.0–1.0>, <coarse age>)
 /// ```
+#[allow(dead_code)]
 pub fn render_fact_lines(facts: &[Fact]) -> String {
     let now = current_unix_timestamp();
     facts

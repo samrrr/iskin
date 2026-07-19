@@ -7,6 +7,8 @@
 use crate::session::{Message, MessageVariant};
 
 /// Full transcript for a reasoning stream.
+///
+/// DEPRECATED: will be replaced by Session (session.rs). Scheduled for removal in M3.4.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Transcript {
     pub entries: Vec<Message>,
@@ -252,6 +254,12 @@ mod tests {
             MessageVariant::Facts { items: stored } => {
                 assert_eq!(stored.len(), 3);
                 assert_eq!(stored[0].fact_id, "1");
+                // Verify the full fact_id mapping: all three fact IDs
+                // must be preserved in order.
+                assert!(stored
+                    .iter()
+                    .enumerate()
+                    .all(|(i, f)| f.fact_id == (i + 1).to_string()));
             }
             _ => panic!("expected Facts variant"),
         }

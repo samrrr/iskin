@@ -1402,7 +1402,6 @@ fn execute_impl_job_inner(
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
 ) -> StepResult {
-    let _now = current_unix_timestamp();
 
     // Build pinned transcript entries from the pinned context.
     let pinned_entries: Vec<Message> = job
@@ -1527,7 +1526,6 @@ fn execute_impl_job_inner(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step} failed: {error}"
                 );
-                let _now = current_unix_timestamp();
                 transcript.push(MessageVariant::System {
                     text: format!("Step {step} failed with error: {error}"),
                 });
@@ -1553,7 +1551,6 @@ fn execute_impl_job_inner(
                     "step {step}: full LLM response: {}",
                     &response.text
                 );
-                let _now = current_unix_timestamp();
                 transcript.push(MessageVariant::System {
                     text: format!("Step {step}: failed to parse model response: {error}"),
                 });
@@ -1574,7 +1571,6 @@ fn execute_impl_job_inner(
         // 5. Add thinking and action to transcript as separate entries.
         if let Some(ref thinking) = thinking_text {
             if !thinking.trim().is_empty() {
-                let _now = current_unix_timestamp();
                 transcript.push(MessageVariant::Thinking {
                     text: thinking.clone(),
                 });
@@ -1583,9 +1579,9 @@ fn execute_impl_job_inner(
                 }
             }
         }
-        let _now = current_unix_timestamp();
-        transcript.push(MessageVariant::Tool {
-            text: format!("Action: {}", action_type_name(action)),
+        transcript.push(MessageVariant::ToolCall {
+            tool: action_type_name(action).to_string(),
+            arguments: serde_json::to_value(action).unwrap_or_default(),
         });
         // Always capture the raw model output for a complete record.
         transcript.push(MessageVariant::Tool {
@@ -1630,9 +1626,11 @@ fn execute_impl_job_inner(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step}: tool error: {error}"
                 );
-                let _now = current_unix_timestamp();
-                transcript.push(MessageVariant::Tool {
-                    text: format!("Error executing action: {error}"),
+                transcript.push(MessageVariant::ToolResult {
+                    tool: action_type_name(action).to_string(),
+                    ok: false,
+                    output: String::new(),
+                    error: Some(error.to_string()),
                 });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
@@ -1644,9 +1642,11 @@ fn execute_impl_job_inner(
         // 7. Add tool result to transcript.
         let result_summary = action_result.summary();
         let truncated = crate::truncate_chars(&result_summary, RESULT_SUMMARY_MAX_CHARS);
-        let _now = current_unix_timestamp();
-        transcript.push(MessageVariant::Tool {
-            text: format!("Action {}: {}", action_type_name(action), truncated),
+        transcript.push(MessageVariant::ToolResult {
+            tool: action_type_name(action).to_string(),
+            ok: true,
+            output: truncated,
+            error: None,
         });
         if let Some(ref id) = job.stream_id {
             persist_transcript(id, &transcript);
@@ -1657,7 +1657,6 @@ fn execute_impl_job_inner(
         // TaskSolved) because the raw "wrote N bytes" summary carries
         // no completion signal.
         if !matches!(action, Action::ReportToMain { .. }) {
-            let _now = current_unix_timestamp();
             transcript.push(MessageVariant::System { text: "Action succeeded. If the goal is now achieved, call report_to_main with status \"solved\" and a summary. Otherwise continue with the next step.".to_string() });
             if let Some(ref id) = job.stream_id {
                 persist_transcript(id, &transcript);
@@ -1752,23 +1751,24 @@ fn build_pinned_entries(
     pinned: &iskin_types::PinnedContext,
     _session_entity: EntityId,
 ) -> Vec<Message> {
-    let _now = current_unix_timestamp();
     let mut entries: Vec<Message> = Vec::new();
+    let mut idx: u64 = 0;
 
     if !pinned.instructions.trim().is_empty() {
         entries.push(Message::new(
-            0,
+            idx,
             MessageVariant::System {
                 text: format!("Pinned instructions: {}", pinned.instructions.trim()),
             },
         ));
+        idx += 1;
     }
 
     for path in &pinned.files {
         match std::fs::read_to_string(path) {
             Ok(content) => {
                 entries.push(Message::new(
-                    0,
+                    idx,
                     MessageVariant::System {
                         text: format!("Pinned file '{}':\n{content}", path),
                     },
@@ -1776,13 +1776,14 @@ fn build_pinned_entries(
             }
             Err(error) => {
                 entries.push(Message::new(
-                    0,
+                    idx,
                     MessageVariant::System {
                         text: format!("Pinned file '{}': (could not read: {error})", path),
                     },
                 ));
             }
         }
+        idx += 1;
     }
 
     entries
@@ -1942,6 +1943,7 @@ fn persist_transcript(stream_id: &str, transcript: &Transcript) {
 }
 
 /// Current wall-clock time as a Unix timestamp in seconds.
+#[allow(dead_code)]
 fn current_unix_timestamp() -> Timestamp {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
