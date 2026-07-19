@@ -47,7 +47,8 @@ use tokio::sync::{broadcast, mpsc};
 use iskin_types::config::Limits;
 use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
 use iskin_types::session::{
-    persist_session_to_disk, Session, SessionId, SessionKind, SessionRegistry,
+    compact_session, persist_session_to_disk, session_needs_compaction, Session, SessionId,
+    SessionKind, SessionRegistry,
 };
 use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
@@ -240,10 +241,11 @@ fn send_terminal_status(
     transcript: &Transcript,
     session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
+    limits: &Limits,
 ) {
     // Persist transcript to disk.
     if let Some(id) = stream_id.as_deref() {
-        persist_transcript(id, transcript, session_registry, data_dir);
+        persist_transcript(id, transcript, session_registry, data_dir, limits);
     }
     if let (Some(tx), Some(id)) = (stream_events.as_ref(), stream_id.as_deref()) {
         let status = match result {
@@ -349,6 +351,7 @@ impl Orchestrator {
             shared.stream_event_tx.clone(),
             shared.session_registry.clone(),
             shared.data_dir.clone(),
+            shared.limits.clone(),
         );
         let main = run_main_session(
             intent_receiver,
@@ -376,6 +379,7 @@ async fn run_conversation_stream(
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
     session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
+    limits: Arc<Limits>,
 ) {
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
@@ -401,18 +405,18 @@ async fn run_conversation_stream(
                 Some(message) => message,
                 None => {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
-                    persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+                    persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
                     return;
                 }
             },
             () = intent_sender.closed() => {
                                 iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while idle; shutting down");
-                persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+                persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
                 return;
             },
             () = outbound.closed() => {
                                 iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
-                persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+                persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
                 return;
             },
         };
@@ -537,7 +541,7 @@ async fn run_conversation_stream(
                                     let response = build_clarification_response(&question);
                                     if outbound.send(response).await.is_err() {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
-                                        persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+                                        persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
                                         return;
                                     }
                                     continue;
@@ -653,7 +657,7 @@ async fn run_conversation_stream(
                         let response = build_clarification_response(&question);
                         if outbound.send(response).await.is_err() {
                             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending m2.6 clarification; shutting down");
-                            persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+                            persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
                             return;
                         }
                         continue;
@@ -683,13 +687,13 @@ async fn run_conversation_stream(
 
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
-            persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+            persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
             return;
         }
 
         let Some(outcome) = outcome_receiver.recv().await else {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated before reporting outcome for message '{}'; shutting down", user_message.id);
-            persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+            persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
             return;
         };
         if outcome.inbound_message_id != user_message.id {
@@ -697,7 +701,7 @@ async fn run_conversation_stream(
             // stream wiring is broken — stop instead of answering the wrong
             // message (P17).
             iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
-            persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+            persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
             return;
         }
 
@@ -723,11 +727,11 @@ async fn run_conversation_stream(
                 LogLevel::Warning,
                 "[orchestrator::conversation] outbound channel closed; shutting down"
             );
-            persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+            persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
             return;
         }
         // Persist transcript after each completed request (in addition to shutdown).
-        persist_transcript("conversation", &transcript, &session_registry, &data_dir);
+        persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
     }
 }
 
@@ -786,7 +790,7 @@ async fn run_main_session(
                 Some(intent) => intent,
                 None => {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::main_session] conversation stream closed; shutting down");
-                    persist_transcript("main", &transcript, &shared.session_registry, &shared.data_dir);
+                    persist_transcript("main", &transcript, &shared.session_registry, &shared.data_dir, &shared.limits);
                     return;
                 }
             },
@@ -1502,7 +1506,7 @@ fn execute_impl_job_inner(
                     .collect();
                 transcript.push(MessageVariant::Facts { items: _fact_items });
                 if let Some(ref id) = job.stream_id {
-                    persist_transcript(id, &transcript, &session_registry, &data_dir);
+                    persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
                 }
                 feed.mark_injected(&fact_ids);
             }
@@ -1535,7 +1539,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: false,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
                 return result;
             }
             Err(IskinError::Unavailable(e)) => {
@@ -1548,7 +1552,7 @@ fn execute_impl_job_inner(
                     reason: e.to_string(),
                     recoverable: true,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
                 return result;
             }
             Err(error) => {
@@ -1560,7 +1564,7 @@ fn execute_impl_job_inner(
                     text: format!("Step {step} failed with error: {error}"),
                 });
                 if let Some(ref id) = job.stream_id {
-                    persist_transcript(id, &transcript, &session_registry, &data_dir);
+                    persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
                 }
                 continue;
             }
@@ -1590,7 +1594,7 @@ fn execute_impl_job_inner(
                     text: response.text.clone(),
                 });
                 if let Some(ref id) = job.stream_id {
-                    persist_transcript(id, &transcript, &session_registry, &data_dir);
+                    persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
                 }
                 continue;
             }
@@ -1605,7 +1609,7 @@ fn execute_impl_job_inner(
                     text: thinking.clone(),
                 });
                 if let Some(ref id) = job.stream_id {
-                    persist_transcript(id, &transcript, &session_registry, &data_dir);
+                    persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
                 }
             }
         }
@@ -1618,7 +1622,7 @@ fn execute_impl_job_inner(
             text: response.text.clone(),
         });
         if let Some(ref id) = job.stream_id {
-            persist_transcript(id, &transcript, &session_registry, &data_dir);
+            persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
         }
 
         // Surface thinking to Web UI.
@@ -1663,7 +1667,7 @@ fn execute_impl_job_inner(
                     error: Some(error.to_string()),
                 });
                 if let Some(ref id) = job.stream_id {
-                    persist_transcript(id, &transcript, &session_registry, &data_dir);
+                    persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
                 }
                 continue;
             }
@@ -1679,7 +1683,7 @@ fn execute_impl_job_inner(
             error: None,
         });
         if let Some(ref id) = job.stream_id {
-            persist_transcript(id, &transcript, &session_registry, &data_dir);
+            persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
         }
 
         // After every non-terminal action, nudge the LLM to consider
@@ -1689,7 +1693,7 @@ fn execute_impl_job_inner(
         if !matches!(action, Action::ReportToMain { .. }) {
             transcript.push(MessageVariant::System { text: "Action succeeded. If the goal is now achieved, call report_to_main with status \"solved\" and a summary. Otherwise continue with the next step.".to_string() });
             if let Some(ref id) = job.stream_id {
-                persist_transcript(id, &transcript, &session_registry, &data_dir);
+                persist_transcript(id, &transcript, &session_registry, &data_dir, &limits);
             }
         }
 
@@ -1715,7 +1719,7 @@ fn execute_impl_job_inner(
                     description: summary.clone(),
                     artifacts,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
                 return result;
             }
             Action::ReportToMain {
@@ -1726,7 +1730,7 @@ fn execute_impl_job_inner(
                     description: format!("Need more information: {question}"),
                     question: question.clone(),
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
                 return result;
             }
             Action::ReportToMain {
@@ -1738,7 +1742,7 @@ fn execute_impl_job_inner(
                     reason: reason.clone(),
                     recoverable: false,
                 };
-                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+                send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
                 return result;
             }
             _ => { /* continue */ }
@@ -1758,7 +1762,7 @@ fn execute_impl_job_inner(
                 description,
                 question,
             };
-            send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+            send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
             return result;
         }
 
@@ -1772,7 +1776,7 @@ fn execute_impl_job_inner(
         reason: "step limit reached before the LLM reported completion".to_string(),
         recoverable: true,
     };
-    send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir);
+    send_terminal_status(&stream_events, &job.stream_id, &result, &transcript, &session_registry, &data_dir, &limits);
     result
 }
 
@@ -1928,14 +1932,42 @@ fn action_summary(action: &Action) -> String {
 ///
 /// When a `session_registry` is available, the session is also updated
 /// in the registry and archived if the result is terminal.
+///
+/// M3.5: Checks the token budget after each persistence. If the
+/// transcript exceeds `max_context_tokens`, triggers compaction — the
+/// old file is preserved as immutable history, and a new file with an
+/// incremented index is created.
 fn persist_transcript(
     stream_id: &str,
     transcript: &Transcript,
     _session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
+    limits: &Limits,
 ) {
     // Convert the legacy Transcript to a Session for the new persistence format.
-    let session = transcript_to_session(stream_id, transcript);
+    let mut session = transcript_to_session(stream_id, transcript);
+
+    // M3.5: Check if compaction is needed and apply it.
+    if session_needs_compaction(&session, limits.max_context_tokens) {
+        iskin_logger::log!(
+            LogLevel::Info,
+            "transcript '{}' exceeded token budget ({} > {}), compacting; {} messages → keeping ~{} tokens",
+            stream_id,
+            session.messages_token_estimate(),
+            limits.max_context_tokens,
+            session.messages.len(),
+            limits.keep_recent_tokens,
+        );
+        session = compact_session(&session, limits.keep_recent_tokens);
+        iskin_logger::log!(
+            LogLevel::Info,
+            "transcript '{}' compacted: {} messages after compaction, file index now {}",
+            stream_id,
+            session.messages.len(),
+            session.transcript_file_index,
+        );
+    }
+
     if let Err(e) = persist_session_to_disk(&session, data_dir) {
         iskin_logger::log!(
             LogLevel::Warning,
@@ -3752,7 +3784,7 @@ mod tests {
             ],
         };
 
-        persist_transcript("test_stream", &transcript, &None, &data_dir);
+        persist_transcript("test_stream", &transcript, &None, &data_dir, &Limits::test_default());
 
         let transcript_path = data_dir
             .join("transcripts")
@@ -3788,7 +3820,7 @@ mod tests {
         };
 
         // This must not panic even if paths are not the ones we set up.
-        persist_transcript("nonexistent", &transcript, &None, &std::path::PathBuf::from("."));
+        persist_transcript("nonexistent", &transcript, &None, &std::path::PathBuf::from("."), &Limits::test_default());
     }
 
     /// Integration test: all three streams produce and persist transcripts.

@@ -41,6 +41,8 @@ const DEFAULT_FACT_FEED_BATCH_SIZE: usize = 10;
 const DEFAULT_FACT_FEED_TAIL_BYTES: usize = 2048;
 /// Default max context window in tokens.
 const DEFAULT_MAX_CONTEXT_TOKENS: usize = 65536;
+/// Default recent-token budget kept after compaction (session-structure.md §3.2).
+const DEFAULT_KEEP_RECENT_TOKENS: usize = 40000;
 
 fn default_fact_feed_batch_size() -> usize {
     DEFAULT_FACT_FEED_BATCH_SIZE
@@ -52,6 +54,10 @@ fn default_fact_feed_tail_bytes() -> usize {
 
 fn default_max_context_tokens() -> usize {
     DEFAULT_MAX_CONTEXT_TOKENS
+}
+
+fn default_keep_recent_tokens() -> usize {
+    DEFAULT_KEEP_RECENT_TOKENS
 }
 
 /// Workspace paths — process-wide infrastructure. Identical for every
@@ -168,6 +174,11 @@ pub struct Limits {
     /// Maximum context window in tokens for transcript rendering.
     #[serde(default = "default_max_context_tokens")]
     pub max_context_tokens: usize,
+    /// Recent-token budget kept after compaction — messages from the tail
+    /// that stay unchanged. Measured in tokens, not message count
+    /// (session-structure.md §3.2).
+    #[serde(default = "default_keep_recent_tokens")]
+    pub keep_recent_tokens: usize,
 }
 
 impl Limits {
@@ -184,6 +195,7 @@ impl Limits {
             fact_feed_batch_size: DEFAULT_FACT_FEED_BATCH_SIZE,
             fact_feed_tail_bytes: DEFAULT_FACT_FEED_TAIL_BYTES,
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
+            keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
         }
     }
 }

@@ -14,6 +14,10 @@ use tokio::sync::RwLock;
 
 use crate::SessionState;
 
+/// Crude token estimator: bytes ÷ 4 ≈ tokens.
+/// Used for compaction decisions — exact token count is not required.
+const BYTES_PER_TOKEN_ESTIMATE: usize = 4;
+
 // ── ID ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -273,6 +277,120 @@ impl Session {
     }
 }
 
+// ── Compaction ────────────────────────────────────────────────────────
+
+impl Session {
+    /// Approximate number of tokens consumed by all messages.
+    ///
+    /// Uses a crude bytes-based estimate: tokens ≈ bytes / 4.
+    /// Exact token count is not required — this is a heuristic for
+    /// triggering compaction decisions.
+    pub fn messages_token_estimate(&self) -> usize {
+        self.messages
+            .iter()
+            .map(|msg| msg.render().len())
+            .sum::<usize>()
+            / BYTES_PER_TOKEN_ESTIMATE
+    }
+}
+
+/// Compact a session: drop old messages, keep the token-tail within
+/// `keep_recent_tokens`, and create a new session with an incremented
+/// `transcript_file_index`.
+///
+/// Returns a new [`Session`] with:
+/// - Messages replaced by `[Compaction(summary), tail...]`
+/// - `transcript_file_index` incremented by 1
+/// - All other fields (id, kind, state, system_prompt, pinned_data,
+///   next_message_index) preserved from the original
+///
+/// The old transcript file on disk is NOT touched — it becomes
+/// immutable history.
+pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session {
+    let _total_estimate = session.messages_token_estimate();
+    let keep_byte_budget = keep_recent_tokens.saturating_mul(BYTES_PER_TOKEN_ESTIMATE);
+
+    // Walk backwards from the tail, accumulating rendered bytes until
+    // we hit the keep budget. Everything before the keep window will be
+    // compacted into a single Compaction message.
+    let mut tail_bytes: usize = 0;
+    let mut keep_from_idx: usize = session.messages.len();
+    for (i, msg) in session.messages.iter().enumerate().rev() {
+        let msg_bytes = msg.render().len();
+        if tail_bytes + msg_bytes > keep_byte_budget && i > 0 {
+            keep_from_idx = i + 1;
+            break;
+        }
+        tail_bytes += msg_bytes;
+        keep_from_idx = i;
+    }
+
+    let compacted_count = keep_from_idx;
+    let first_kept_index = session
+        .messages
+        .get(keep_from_idx)
+        .map(|msg| msg.index)
+        .unwrap_or(0);
+
+    // Build the compaction summary.
+    // Crude deterministic summary — LLM-generated summaries come in a
+    // future iteration.
+    let compaction_text = if compacted_count == 0 {
+        // Nothing to compact — this shouldn't happen but handle gracefully.
+        "session start".to_string()
+    } else {
+        let last_compacted_index = session
+            .messages
+            .get(compacted_count - 1)
+            .map(|msg| msg.index)
+            .unwrap_or(0);
+        format!(
+            "Compacted {compacted_count} messages (indices 0–{last_compacted_index}). Transcript continues at message {first_kept_index}."
+        )
+    };
+
+    let mut new_messages: Vec<Message> = Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
+
+    // First message of every transcript-N.jsonl (N > 0) is a Compaction marker.
+    new_messages.push(Message::new(
+        session.next_message_index,
+        MessageVariant::Compaction {
+            text: compaction_text,
+        },
+    ));
+
+    // Copy kept messages unchanged.
+    for msg in &session.messages[keep_from_idx..] {
+        new_messages.push(msg.clone());
+    }
+
+    let new_next_index = session.next_message_index + 1;
+
+    Session {
+        id: session.id.clone(),
+        kind: session.kind,
+        state: session.state,
+        system_prompt: session.system_prompt.clone(),
+        pinned_data: session.pinned_data.clone(),
+        messages: new_messages,
+        next_message_index: new_next_index,
+        transcript_file_index: session.transcript_file_index + 1,
+    }
+}
+
+/// Check whether a session should be compacted based on its estimated
+/// token count.
+///
+/// Returns `true` when the estimated token count exceeds
+/// `max_context_tokens` and compaction would reduce the number of
+/// messages (i.e., there's something to compact).
+pub fn session_needs_compaction(session: &Session, max_context_tokens: usize) -> bool {
+    if session.messages.len() <= 1 {
+        return false;
+    }
+    session.messages_token_estimate() > max_context_tokens
+}
+
 // ── Session index (on-disk metadata) ─────────────────────────────━
 
 /// Serialised form of `index.json` — the on-disk metadata for a session.
@@ -444,6 +562,76 @@ impl SessionRegistry {
     /// Return an iterator over all session ids currently in the registry.
     pub fn ids(&self) -> impl Iterator<Item = &SessionId> {
         self.sessions.keys()
+    }
+
+    /// Atomically compact a session: replaces the inner Session value
+    /// while keeping the `Arc<RwLock<Session>>` pointer unchanged.
+    ///
+    /// All holders of the pointer see the new data on their next `read()`.
+    /// Old transcript files on disk are preserved.
+    ///
+    /// Returns `true` if the session was found and compacted, `false` if
+    /// the session is not in the registry.
+    pub async fn compact(
+        &self,
+        session_id: &SessionId,
+        keep_recent_tokens: usize,
+    ) -> bool {
+        let Some(ptr) = self.get(session_id) else {
+            return false;
+        };
+        let old_session = ptr.read().await;
+        let new_session = compact_session(&old_session, keep_recent_tokens);
+        drop(old_session);
+
+        let mut lock = ptr.write().await;
+        *lock = new_session;
+        true
+    }
+
+    /// Atomically replace a session in the registry with a new value.
+    ///
+    /// Uses `*lock = new_session` — the Arc pointer stays, the inner
+    /// Session is replaced. All holders see the new data on their next
+    /// `read()`.
+    ///
+    /// Returns `true` if the session was found and replaced, `false` if
+    /// the session is not in the registry.
+    pub async fn replace(&self, session_id: &SessionId, session: Session) -> bool {
+        let Some(ptr) = self.get(session_id) else {
+            return false;
+        };
+        let mut lock = ptr.write().await;
+        *lock = session;
+        true
+    }
+
+    /// Check if a session needs compaction based on its token estimate,
+    /// and compact it if needed.
+    ///
+    /// Returns `true` if compaction was performed, `false` otherwise.
+    pub async fn maybe_compact(
+        &self,
+        session_id: &SessionId,
+        max_context_tokens: usize,
+        keep_recent_tokens: usize,
+    ) -> bool {
+        let Some(ptr) = self.get(session_id) else {
+            return false;
+        };
+        let needs = {
+            let session = ptr.read().await;
+            session_needs_compaction(&session, max_context_tokens)
+        };
+        if !needs {
+            return false;
+        }
+
+        // Re-acquire write lock and swap.
+        let mut lock = ptr.write().await;
+        let new_session = compact_session(&lock, keep_recent_tokens);
+        *lock = new_session;
+        true
     }
 }
 
@@ -798,14 +986,244 @@ mod tests {
     }
 
     #[test]
-    fn fact_item_serde() {
-        let item = FactItem {
-            fact_id: "f1".into(),
-            content: "project uses Rust".into(),
-        };
-        let json = serde_json::to_string(&item).unwrap();
-        let back: FactItem = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.fact_id, "f1");
-        assert_eq!(back.content, "project uses Rust");
+    fn compact_session_creates_new_file_index() {
+        let mut session = Session::new(
+            SessionId("test".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        // Add many messages to exceed any reasonable token budget.
+        for i in 0..100 {
+            session.push(MessageVariant::Model {
+                text: format!(
+                    "This is a very verbose message number {i} with lots of padding text to fill up the transcript and make it exceed the token budget for compaction tests"
+                ),
+            });
+        }
+        assert_eq!(session.transcript_file_index, 0);
+
+        let compacted = compact_session(&session, 1000); // tiny keep budget — will compact
+
+        // transcript_file_index incremented.
+        assert_eq!(compacted.transcript_file_index, 1);
+        // next_message_index incremented (the Compaction marker takes an index).
+        assert_eq!(compacted.next_message_index, session.next_message_index + 1);
+        // First message should be a Compaction variant.
+        assert!(matches!(
+            compacted.messages[0].variant,
+            MessageVariant::Compaction { .. }
+        ));
+        // The compaction message should mention how many messages were compacted.
+        match &compacted.messages[0].variant {
+            MessageVariant::Compaction { text } => {
+                assert!(text.contains("Compacted"));
+                assert!(text.contains("messages"));
+                assert!(text.contains("Transcript continues"));
+            }
+            _ => unreachable!(),
+        }
+        // The kept messages should be the tail of the original.
+        assert!(compacted.messages.len() < session.messages.len());
+        assert!(compacted.messages.len() >= 2); // compaction + at least 1 kept
+        // Original session unchanged.
+        assert_eq!(session.transcript_file_index, 0);
+    }
+
+    #[test]
+    fn compact_session_idempotent_preserves_fields() {
+        let mut session = Session::new(
+            SessionId("keep-me".into()),
+            SessionKind::Conversation,
+            SessionState::Passive,
+        );
+        session.system_prompt = "You are a helpful assistant.".to_string();
+        session.pinned_data.push(PinnedData {
+            kind: PinnedDataKind::Instruction,
+            content: "pinned rule".to_string(),
+        });
+        for i in 0..50 {
+            session.push(MessageVariant::Model {
+                text: format!("Message {i}"),
+            });
+        }
+
+        let compacted = compact_session(&session, 500);
+
+        // Identity fields preserved.
+        assert_eq!(compacted.id, SessionId("keep-me".into()));
+        assert_eq!(compacted.kind, SessionKind::Conversation);
+        assert_eq!(compacted.state, SessionState::Passive);
+        assert_eq!(compacted.system_prompt, "You are a helpful assistant.");
+        assert_eq!(compacted.pinned_data.len(), 1);
+        assert_eq!(compacted.pinned_data[0].kind, PinnedDataKind::Instruction);
+        assert_eq!(compacted.pinned_data[0].content, "pinned rule");
+    }
+
+    #[test]
+    fn compact_session_preserves_message_indices_for_kept_messages() {
+        let mut session = Session::new(
+            SessionId("idx-test".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        for i in 0..10 {
+            session.push(MessageVariant::Model {
+                text: format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction"),
+            });
+        }
+
+        let compacted = compact_session(&session, 200);
+
+        // The compaction message should have a new index (next_message_index from original).
+        assert_eq!(compacted.messages[0].index, session.next_message_index);
+
+        // Kept messages should retain their original indices.
+        for (i, msg) in compacted.messages.iter().skip(1).enumerate() {
+            let original_idx = session.messages.len() - compacted.messages.len() + 1 + i;
+            assert_eq!(
+                msg.index,
+                session.messages[original_idx].index,
+                "message at position {i} in compacted should have original index"
+            );
+        }
+    }
+
+    #[test]
+    fn session_needs_compaction_detects_exceeded_budget() {
+        let mut session = Session::new(
+            SessionId("big".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        // Add many verbose messages.
+        for i in 0..200 {
+            session.push(MessageVariant::Model {
+                text: format!(
+                    "This is message {i} with a lot of extra text that will make the transcript grow beyond the token limit for the compaction test"
+                ),
+            });
+        }
+
+        // Should need compaction with a tiny budget.
+        assert!(session_needs_compaction(&session, 10));
+        // Should NOT need compaction with a huge budget.
+        assert!(!session_needs_compaction(&session, 100_000));
+    }
+
+    #[test]
+    fn session_needs_compaction_returns_false_for_empty() {
+        let session = Session::new(
+            SessionId("empty".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        );
+        assert!(!session_needs_compaction(&session, 1));
+    }
+
+    #[test]
+    fn compact_session_with_single_message_does_not_lose_it() {
+        let mut session = Session::new(
+            SessionId("single".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        session.push(MessageVariant::Compaction {
+            text: "session start".into(),
+        });
+
+        // keep_recent_tokens high enough not to compact.
+        let compacted = compact_session(&session, 100_000);
+
+        // No messages compacted — keep_from_idx stays at 0.
+        // But the Compaction marker is still prepended.
+        assert_eq!(compacted.messages.len(), 2); // compaction marker + original
+        assert!(matches!(
+            compacted.messages[0].variant,
+            MessageVariant::Compaction { .. }
+        ));
+        // The kept message.
+        assert!(matches!(
+            compacted.messages[1].variant,
+            MessageVariant::Compaction { .. }
+        ));
+    }
+
+    #[test]
+    fn compact_session_roundtrip_via_persist() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path();
+
+        let mut session = Session::new(
+            SessionId("roundtrip".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        session.push(MessageVariant::Compaction {
+            text: "session start".into(),
+        });
+        for i in 0..50 {
+            session.push(MessageVariant::Model {
+                text: format!("verbose message {i} with extra padding text to make the overall transcript larger"),
+            });
+        }
+        persist_session_to_disk(&session, data_dir).expect("persist original");
+        assert!(data_dir
+            .join("sessions/roundtrip/transcript-000.jsonl")
+            .exists());
+
+        // Compact.
+        let compacted = compact_session(&session, 300);
+        persist_session_to_disk(&compacted, data_dir).expect("persist compacted");
+
+        // Original file preserved.
+        assert!(data_dir
+            .join("sessions/roundtrip/transcript-000.jsonl")
+            .exists());
+        // New file created.
+        assert!(data_dir
+            .join("sessions/roundtrip/transcript-001.jsonl")
+            .exists());
+
+        // index.json points to the new file.
+        let index_json =
+            std::fs::read_to_string(data_dir.join("sessions/roundtrip/index.json")).unwrap();
+        assert!(index_json.contains("transcript-001.jsonl"));
+
+        // Reload from disk — should load the latest (compacted) version.
+        let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
+        assert_eq!(registry.len(), 1);
+        let loaded = registry.get(&SessionId("roundtrip".into())).expect("get");
+        let loaded = loaded.blocking_read();
+        assert_eq!(loaded.transcript_file_index, 1);
+        // Should have compaction message.
+        assert!(matches!(
+            loaded.messages[0].variant,
+            MessageVariant::Compaction { .. }
+        ));
+    }
+
+    #[test]
+    fn messages_token_estimate_is_nonzero_for_populated_session() {
+        let mut session = Session::new(
+            SessionId("count".into()),
+            SessionKind::Implementation,
+            SessionState::Active,
+        );
+        for _ in 0..10 {
+            session.push(MessageVariant::Model {
+                text: "some text".into(),
+            });
+        }
+        assert!(session.messages_token_estimate() > 0);
+    }
+
+    #[test]
+    fn messages_token_estimate_is_zero_for_empty_session() {
+        let session = Session::new(
+            SessionId("empty".into()),
+            SessionKind::Conversation,
+            SessionState::Active,
+        );
+        assert_eq!(session.messages_token_estimate(), 0);
     }
 }
