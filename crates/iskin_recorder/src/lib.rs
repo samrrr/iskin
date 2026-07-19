@@ -158,6 +158,7 @@ fn action_summary(action: &Action) -> String {
         Action::TaskSolved { summary } => format!("task_solved: {summary}"),
         Action::InsufficientData { question } => format!("insufficient_data: {question}"),
         Action::TaskFailed { reason } => format!("task_failed: {reason}"),
+        Action::SendMessage { target, .. } => format!("send_message to {target}"),
     }
 }
 

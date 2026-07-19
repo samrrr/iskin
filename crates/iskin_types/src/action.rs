@@ -36,6 +36,13 @@ pub enum Action {
     TaskFailed {
         reason: String,
     },
+    /// Send a message to another session. The transport mechanism is an
+    /// implementation detail — from the stream's perspective this is a tool call.
+    SendMessage {
+        /// Target session: "main", "conversation", or "impl:<uuid>".
+        target: String,
+        text: String,
+    },
 }
 
 /// How destructive an action is — drives the two-level confirmation flow
@@ -62,7 +69,8 @@ impl Action {
             | Action::ListDirectory { .. }
             | Action::TaskSolved { .. }
             | Action::InsufficientData { .. }
-            | Action::TaskFailed { .. } => ActionTier::Safe,
+            | Action::TaskFailed { .. }
+            | Action::SendMessage { .. } => ActionTier::Safe,
             Action::WriteFile { .. } => ActionTier::DestructiveLocal,
             Action::RunCommand { .. } => ActionTier::DestructiveSuspicious,
         }
@@ -93,6 +101,8 @@ pub enum ActionResult {
     InsufficientData(String),
     /// Termination: unrecoverable failure.
     TaskFailed(String),
+    /// A message was sent to another session.
+    SendMessage(String),
     /// The action was NOT executed — the [`ToolExecutor`] classified it as
     /// `DestructiveSuspicious` and returned this instead The implementation session
     /// escalates to the main session, which shows the [`reason`] to the user and
@@ -110,7 +120,10 @@ impl ActionResult {
     pub fn is_success(&self) -> bool {
         match self {
             Self::ReadFile(_) | Self::WriteFile(_) | Self::ListDirectory(_) => true,
-            Self::TaskSolved(_) | Self::InsufficientData(_) | Self::TaskFailed(_) => true,
+            Self::TaskSolved(_)
+            | Self::InsufficientData(_)
+            | Self::TaskFailed(_)
+            | Self::SendMessage(_) => true,
             Self::CommandRun { exit_code, .. } => *exit_code == 0,
             Self::ConfirmationRequired { .. } => false,
         }
@@ -134,6 +147,7 @@ impl ActionResult {
             Self::TaskSolved(summary) => summary.clone(),
             Self::InsufficientData(question) => format!("needs more information: {question}"),
             Self::TaskFailed(reason) => format!("task failed: {reason}"),
+            Self::SendMessage(target) => format!("message sent to: {target}"),
             Self::ConfirmationRequired { reason, .. } => {
                 format!("confirmation required: {reason}")
             }
@@ -190,6 +204,15 @@ mod tests {
     fn taskfailed_is_safe() {
         let action = Action::TaskFailed {
             reason: "permission denied".into(),
+        };
+        assert_eq!(action.tier(), ActionTier::Safe);
+    }
+
+    #[test]
+    fn sendmessage_is_safe() {
+        let action = Action::SendMessage {
+            target: "main".into(),
+            text: "need help".into(),
         };
         assert_eq!(action.tier(), ActionTier::Safe);
     }
@@ -288,6 +311,10 @@ mod tests {
             },
             Action::TaskFailed {
                 reason: "no permission".into(),
+            },
+            Action::SendMessage {
+                target: "main".into(),
+                text: "need clarification".into(),
             },
         ];
         for action in actions {

@@ -67,6 +67,7 @@ fn action_name(action: &Action) -> String {
         Action::TaskSolved { summary } => format!("TaskSolved({summary})"),
         Action::InsufficientData { question } => format!("InsufficientData({question})"),
         Action::TaskFailed { reason } => format!("TaskFailed({reason})"),
+        Action::SendMessage { target, .. } => format!("SendMessage({target})"),
     }
 }
 
@@ -325,6 +326,14 @@ impl ToolExecutor for ToolExecutorImpl {
                 Ok(ActionResult::InsufficientData(question.clone()))
             }
             Action::TaskFailed { reason } => Ok(ActionResult::TaskFailed(reason.clone())),
+            Action::SendMessage { target, text } => {
+                // SendMessage is a cross-session transport — the tool executor
+                // returns a SendMessage result which the orchestrator forwards
+                // to the target session.
+                Ok(ActionResult::SendMessage(format!(
+                    "sent to {target}: {text}"
+                )))
+            }
         }
     }
 }

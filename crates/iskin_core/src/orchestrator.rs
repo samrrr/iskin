@@ -1030,13 +1030,14 @@ async fn execute_plan_leaves(
 
             tokio::task::spawn_blocking(move || {
                 let pinned_goal = step_goal.clone();
+                let pinned_files = extract_file_paths_from_goal(&step_goal);
                 let job = ImplementationJob {
                     goal: Goal {
                         id: GoalId(current_goal_number),
                         statement: step_goal,
                         parent: None,
                     },
-                    pinned: Some(build_impl_pinned(&pinned_goal)),
+                    pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
                     stream_id: Some(leaf_stream_id),
                 };
                 let step_result = execute_impl_job(&shared, job);
@@ -1345,11 +1346,40 @@ impl SharedComponents {
 }
 
 /// Build the PinnedContext for an ImplementationJob — injects the system prompt
-/// (action selection instructions + JSON format specification).
-fn build_impl_pinned(goal: &str) -> iskin_types::pinned::PinnedContext {
+/// (action selection instructions + JSON format specification) and any relevant
+/// project files.
+/// Extract file paths mentioned in a goal string.
+///
+/// Looks for strings that resemble file paths (containing `/` and matching
+/// common file extensions or path patterns). This is a heuristic — the full
+/// goal may be a natural-language sentence, but any embedded paths are
+/// extracted so they can be pinned into the implementation context.
+fn extract_file_paths_from_goal(goal: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    // Split on whitespace and common punctuation to isolate tokens.
+    for token in
+        goal.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',' || c == ';')
+    {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Only consider tokens that look like file paths (contain at least one slash).
+        if trimmed.contains('/') && trimmed.len() >= 3 {
+            // Remove trailing punctuation that might have been missed by split.
+            let cleaned = trimmed.trim_end_matches(['.', ',', ')', ']', '}']);
+            if cleaned.contains('/') {
+                paths.push(cleaned.to_string());
+            }
+        }
+    }
+    paths
+}
+
+fn build_impl_pinned(goal: &str, file_paths: &[String]) -> iskin_types::pinned::PinnedContext {
     let instructions = render_core_prompt(goal, "(none)", ACTIONS_DESCRIPTION);
     iskin_types::pinned::PinnedContext {
-        files: Vec::new(),
+        files: file_paths.to_vec(),
         instructions,
         facts: Vec::new(),
     }
@@ -1387,9 +1417,10 @@ async fn pursue_dummy_intent(
 
     let _session_entity = shared.session_entity;
     let pinned_goal = goal.statement.clone();
+    let pinned_files = extract_file_paths_from_goal(&pinned_goal);
     let job = ImplementationJob {
         goal,
-        pinned: Some(build_impl_pinned(&pinned_goal)),
+        pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
         stream_id: Some(stream_id),
     };
 
@@ -1530,6 +1561,9 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: fact_ids.clone(),
                 });
+                if let Some(ref id) = job.stream_id {
+                    persist_transcript(id, &transcript);
+                }
                 feed.mark_injected(&fact_ids);
             }
         }
@@ -1588,6 +1622,9 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: vec![],
                 });
+                if let Some(ref id) = job.stream_id {
+                    persist_transcript(id, &transcript);
+                }
                 continue;
             }
         };
@@ -1622,6 +1659,9 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: vec![],
                 });
+                if let Some(ref id) = job.stream_id {
+                    persist_transcript(id, &transcript);
+                }
                 continue;
             }
         };
@@ -1638,6 +1678,9 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: vec![],
                 });
+                if let Some(ref id) = job.stream_id {
+                    persist_transcript(id, &transcript);
+                }
             }
         }
         let now = current_unix_timestamp();
@@ -1654,6 +1697,9 @@ fn execute_impl_job_inner(
             timestamp: now,
             injected_fact_ids: vec![],
         });
+        if let Some(ref id) = job.stream_id {
+            persist_transcript(id, &transcript);
+        }
 
         // Surface thinking to Web UI.
         if let Some(stream_id) = job.stream_id.as_deref() {
@@ -1695,6 +1741,9 @@ fn execute_impl_job_inner(
                     timestamp: now,
                     injected_fact_ids: vec![],
                 });
+                if let Some(ref id) = job.stream_id {
+                    persist_transcript(id, &transcript);
+                }
                 continue;
             }
         };
@@ -1709,6 +1758,9 @@ fn execute_impl_job_inner(
             timestamp: now,
             injected_fact_ids: vec![],
         });
+        if let Some(ref id) = job.stream_id {
+            persist_transcript(id, &transcript);
+        }
 
         // After every non-terminal action, nudge the LLM to consider
         // stopping. Without this, models loop (8× WriteFile, never
@@ -1725,6 +1777,9 @@ fn execute_impl_job_inner(
                 timestamp: now,
                 injected_fact_ids: vec![],
             });
+            if let Some(ref id) = job.stream_id {
+                persist_transcript(id, &transcript);
+            }
         }
 
         // Step complete — go idle until next iteration.
@@ -1907,6 +1962,7 @@ fn action_type_name(action: &Action) -> &'static str {
         Action::TaskSolved { .. } => "TaskSolved",
         Action::InsufficientData { .. } => "InsufficientData",
         Action::TaskFailed { .. } => "TaskFailed",
+        Action::SendMessage { .. } => "SendMessage",
     }
 }
 
@@ -1927,6 +1983,14 @@ fn action_summary(action: &Action) -> String {
         Action::TaskSolved { summary } => format!("TaskSolved: {summary}"),
         Action::InsufficientData { question } => format!("InsufficientData: {question}"),
         Action::TaskFailed { reason } => format!("TaskFailed: {reason}"),
+        Action::SendMessage { target, text } => {
+            let preview: String = text.chars().take(100).collect();
+            if text.len() > 100 {
+                format!("SendMessage to {target}: \"{preview}...\"")
+            } else {
+                format!("SendMessage to {target}: \"{preview}\"")
+            }
+        }
     }
 }
 
