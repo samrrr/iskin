@@ -449,6 +449,16 @@ async fn run_conversation_stream(
             text: user_message.text.clone(),
         });
 
+        // Persist transcript immediately after recording the user message
+        // — before any LLM call — so the message survives a crash.
+        persist_transcript(
+            "conversation",
+            &transcript,
+            &session_registry,
+            &data_dir,
+            &limits,
+        );
+
         // Transition to running state now that we have something to do.
         emit_stream_event(
             stream_event_tx.as_ref(),
@@ -901,6 +911,17 @@ async fn run_main_session(
             transcript.push(MessageVariant::Tool {
                 text: format!("Planning: {}", intent.intent_text),
             });
+
+            // Persist before the planner call so the intent is on disk
+            // even if the LLM or planning phase panics.
+            persist_transcript(
+                "main",
+                &transcript,
+                &shared.session_registry,
+                &shared.data_dir,
+                &shared.limits,
+            );
+
             let planner = Arc::clone(planner);
             let intent_text = intent.intent_text.clone();
             let mut entities = intent.entities;
