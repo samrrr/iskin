@@ -566,11 +566,57 @@ async fn transcript_handler(
                     "goal": ""
                 })
             });
-            // Convert old format {entries, pinned, goal} → new format {messages, pinned, goal}.
             let mut result = parsed.as_object().cloned().unwrap_or_default();
+
+            // Convert old entries → messages with variant wrapper.
             if let Some(entries) = result.remove("entries") {
-                result.insert("messages".to_string(), entries);
+                let messages: Vec<JsonValue> = entries
+                    .as_array()
+                    .unwrap_or(&vec![])
+                    .iter()
+                    .map(|entry| {
+                        let role = entry["role"].as_str().unwrap_or("");
+                        let vtype = match role {
+                            "System" => "system",
+                            "User" => "user",
+                            "Model" => "model",
+                            "Thinking" => "thinking",
+                            "Tool" => "tool",
+                            _ => "system",
+                        };
+                        serde_json::json!({
+                            "index": entry.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0),
+                            "ts": "",
+                            "variant": {
+                                "type": vtype,
+                                "text": entry["content"]
+                            }
+                        })
+                    })
+                    .collect();
+                result.insert("messages".to_string(), serde_json::Value::Array(messages));
             }
+
+            // Convert old pinned entries with variant wrapper.
+            if let Some(pinned) = result.remove("pinned") {
+                let pinned_msgs: Vec<JsonValue> = pinned
+                    .as_array()
+                    .unwrap_or(&vec![])
+                    .iter()
+                    .map(|entry| {
+                        serde_json::json!({
+                            "index": 0,
+                            "ts": "",
+                            "variant": {
+                                "type": "system",
+                                "text": entry["content"]
+                            }
+                        })
+                    })
+                    .collect();
+                result.insert("pinned".to_string(), serde_json::Value::Array(pinned_msgs));
+            }
+
             Json(serde_json::Value::Object(result))
         }
         Err(_) => Json(serde_json::json!({
@@ -1458,12 +1504,11 @@ mod tests {
         assert_eq!(resp.status(), 200);
 
         let body: serde_json::Value = resp.json().await.unwrap();
-        // Legacy format is converted: entries → messages.
+        // Legacy format is converted: entries → messages with variant wrapper.
         assert_eq!(body["goal"], "legacy goal");
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-        // Old entries are returned as-is (no variant wrapper).
-        assert_eq!(body["messages"][0]["role"], "Model");
-        assert_eq!(body["messages"][0]["content"], "legacy message");
+        assert_eq!(body["messages"][0]["variant"]["type"], "model");
+        assert_eq!(body["messages"][0]["variant"]["text"], "legacy message");
         assert_eq!(body["pinned"].as_array().unwrap().len(), 0);
 
         iskin_config::force_reset_paths();
