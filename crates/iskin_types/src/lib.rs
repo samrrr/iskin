@@ -17,6 +17,7 @@ pub mod relation;
 pub mod selection;
 pub mod session;
 pub mod stream;
+pub mod tool;
 pub mod traits;
 pub mod transcript;
 
