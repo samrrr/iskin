@@ -45,6 +45,7 @@ pub enum SessionKind {
 ///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
+#[derive(Clone)]
 pub struct Session {
     pub id: SessionId,
     pub kind: SessionKind,
@@ -58,6 +59,7 @@ pub struct Session {
     // ── Persistence ──
     pub next_message_index: u64,
     pub transcript_file_index: u64,
+    pub compaction_count: u64,
 }
 
 // ── Message ─────────────────────────────────────────────────────────
@@ -241,6 +243,7 @@ impl Session {
             messages: Vec::new(),
             next_message_index: 0,
             transcript_file_index: 0,
+            compaction_count: 0,
         }
     }
 
@@ -307,7 +310,6 @@ impl Session {
 /// The old transcript file on disk is NOT touched — it becomes
 /// immutable history.
 pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session {
-    let _total_estimate = session.messages_token_estimate();
     let keep_byte_budget = keep_recent_tokens.saturating_mul(BYTES_PER_TOKEN_ESTIMATE);
 
     // Walk backwards from the tail, accumulating rendered bytes until
@@ -375,6 +377,7 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
         messages: new_messages,
         next_message_index: new_next_index,
         transcript_file_index: session.transcript_file_index + 1,
+        compaction_count: session.compaction_count + 1,
     }
 }
 
@@ -402,6 +405,8 @@ struct SessionIndex {
     latest: String,
     #[serde(default)]
     pinned_data: Vec<PinnedData>,
+    #[serde(default)]
+    compaction_count: u64,
 }
 
 // ── Registry ────────────────────────────────────────────────────────
@@ -502,6 +507,7 @@ impl SessionRegistry {
                 messages,
                 next_message_index,
                 transcript_file_index,
+                compaction_count: index.compaction_count,
             };
 
             registry.insert(session);
@@ -634,6 +640,43 @@ impl SessionRegistry {
         *lock = new_session;
         true
     }
+
+    /// Synchronous version of [`Self::compact`] for callers without an
+    /// async runtime (e.g. `persist_transcript` in the orchestrator).
+    pub fn compact_sync(&self, session_id: &SessionId, keep_recent_tokens: usize) -> bool {
+        let Some(ptr) = self.get(session_id) else {
+            return false;
+        };
+        let old_session = ptr.blocking_read();
+        let new_session = compact_session(&old_session, keep_recent_tokens);
+        drop(old_session);
+        let mut lock = ptr.blocking_write();
+        *lock = new_session;
+        true
+    }
+
+    /// Synchronous version of [`Self::maybe_compact`].
+    pub fn maybe_compact_sync(
+        &self,
+        session_id: &SessionId,
+        max_context_tokens: usize,
+        keep_recent_tokens: usize,
+    ) -> bool {
+        let Some(ptr) = self.get(session_id) else {
+            return false;
+        };
+        let needs = {
+            let session = ptr.blocking_read();
+            session_needs_compaction(&session, max_context_tokens)
+        };
+        if !needs {
+            return false;
+        }
+        let mut lock = ptr.blocking_write();
+        let new_session = compact_session(&lock, keep_recent_tokens);
+        *lock = new_session;
+        true
+    }
 }
 
 // ── Persistence helpers ─────────────────────────────────────────────
@@ -683,6 +726,7 @@ pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result
         system_prompt: session.system_prompt.clone(),
         latest: format!("transcript-{:03}.jsonl", session.transcript_file_index),
         pinned_data: session.pinned_data.clone(),
+        compaction_count: session.compaction_count,
     };
     let index_json = serde_json::to_string_pretty(&index)
         .map_err(io::Error::other)?;
@@ -868,7 +912,7 @@ mod tests {
         persist_session_to_disk(&session, data_dir).expect("persist");
 
         // Load from disk.
-        let mut registry =
+        let registry =
             SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
 
@@ -881,6 +925,7 @@ mod tests {
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.next_message_index, 3);
         assert_eq!(loaded.transcript_file_index, 0);
+        assert_eq!(loaded.compaction_count, 0);
 
         // Verify message content.
         match &loaded.messages[1].variant {
@@ -1191,11 +1236,12 @@ mod tests {
         assert!(index_json.contains("transcript-001.jsonl"));
 
         // Reload from disk — should load the latest (compacted) version.
-        let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
+        let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
         let loaded = registry.get(&SessionId("roundtrip".into())).expect("get");
         let loaded = loaded.blocking_read();
         assert_eq!(loaded.transcript_file_index, 1);
+        assert_eq!(loaded.compaction_count, 1);
         // Should have compaction message.
         assert!(matches!(
             loaded.messages[0].variant,

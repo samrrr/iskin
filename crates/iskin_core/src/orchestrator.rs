@@ -376,6 +376,7 @@ impl Orchestrator {
 /// Conversation session: user I/O. Receives inbound messages, delegates each
 /// to the main session as an intent, and answers with exactly one outbound message per
 /// inbound message. Never works on the task itself.
+#[allow(clippy::too_many_arguments)]
 async fn run_conversation_stream(
     mut inbound: mpsc::Receiver<InboundUserMessage>,
     outbound: mpsc::Sender<OutboundAgentMessage>,
@@ -1479,6 +1480,11 @@ fn load_session_for_resume(
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or(0);
 
+    let compaction_count = index
+        .get("compaction_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+
     Ok(Session {
         id: SessionId(session_id.to_string()),
         kind,
@@ -1488,6 +1494,7 @@ fn load_session_for_resume(
         messages,
         next_message_index,
         transcript_file_index,
+        compaction_count,
     })
 }
 
@@ -2250,8 +2257,30 @@ fn persist_transcript(
     // Convert the legacy Transcript to a Session for the new persistence format.
     let mut session = transcript_to_session(stream_id, transcript);
 
+    // M1: Detect system-prompt change — force compaction when the prompt
+    // differs from what was previously stored.
+    let mut force_compact = false;
+    if let Some(ref registry) = session_registry {
+        let registry = registry.blocking_read();
+        if let Some(ptr) = registry.get(&session.id) {
+            let existing = ptr.blocking_read();
+            if !existing.system_prompt.is_empty()
+                && existing.system_prompt != session.system_prompt
+            {
+                iskin_logger::log!(
+                    LogLevel::Info,
+                    "system prompt changed for '{}', forcing compaction",
+                    stream_id,
+                );
+                force_compact = true;
+            }
+            // Preserve system_prompt from the existing session.
+            session.system_prompt = existing.system_prompt.clone();
+        }
+    }
+
     // M3.5: Check if compaction is needed and apply it.
-    if session_needs_compaction(&session, limits.max_context_tokens) {
+    if force_compact || session_needs_compaction(&session, limits.max_context_tokens) {
         iskin_logger::log!(
             LogLevel::Info,
             "transcript '{}' exceeded token budget ({} > {}), compacting; {} messages → keeping ~{} tokens",
@@ -2261,7 +2290,30 @@ fn persist_transcript(
             session.messages.len(),
             limits.keep_recent_tokens,
         );
-        session = compact_session(&session, limits.keep_recent_tokens);
+        // M4: Use registry compaction when available — updates the in-memory
+        // copy atomically so all holders see the compacted version.
+        if let Some(ref registry) = session_registry {
+            let registry = registry.blocking_read();
+            if registry.get(&session.id).is_some() {
+                drop(registry);
+                let did_compact = session_registry
+                    .as_ref()
+                    .unwrap()
+                    .blocking_write()
+                    .compact_sync(&session.id, limits.keep_recent_tokens);
+                if did_compact {
+                    // Re-read the compacted session for disk persistence.
+                    let registry = session_registry.as_ref().unwrap().blocking_read();
+                    if let Some(ptr) = registry.get(&session.id) {
+                        session = ptr.blocking_read().clone();
+                    }
+                }
+            } else {
+                session = compact_session(&session, limits.keep_recent_tokens);
+            }
+        } else {
+            session = compact_session(&session, limits.keep_recent_tokens);
+        }
         iskin_logger::log!(
             LogLevel::Info,
             "transcript '{}' compacted: {} messages after compaction, file index now {}",
