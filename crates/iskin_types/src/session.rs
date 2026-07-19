@@ -45,7 +45,7 @@ pub enum SessionKind {
 ///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Session {
     pub id: SessionId,
     pub kind: SessionKind,

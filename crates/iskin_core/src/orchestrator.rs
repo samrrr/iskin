@@ -2390,11 +2390,8 @@ fn persist_transcript(
     // lock is momentarily held (e.g. by archive), we skip and the next
     // persist call will catch up.
     if let Some(registry) = session_registry {
-        let session_id = SessionId(stream_id.to_string());
         if let Ok(mut guard) = registry.try_write() {
-            // Only update if the session is already in the registry (don't
-            // create new entries here — that's the orchestrator's job).
-            if guard.get(&session_id).is_some() {
+            if guard.get(&session.id).is_some() {
                 guard.insert(session);
             }
         }
