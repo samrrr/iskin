@@ -22,6 +22,10 @@ fn main() {
         "cargo:rerun-if-changed={}",
         webui.join("tsconfig.json").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        webui.join("index.html").display()
+    );
 
     // Detect npm — try `npm`, then `npm.cmd` (Windows).
     let (npm_cmd, npm_check) = find_command("npm");
