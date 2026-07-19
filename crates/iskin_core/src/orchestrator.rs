@@ -2356,7 +2356,7 @@ fn persist_transcript(
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
-    // Convert the legacy Transcript to a Session for the new persistence format.
+    // Convert the in-memory Transcript to a Session for persistence.
     let mut session = transcript_to_session(stream_id, transcript);
 
     // M1: Detect system-prompt change — force compaction when the prompt
@@ -2440,37 +2440,6 @@ fn persist_transcript(
         transcript.entries.len()
     );
 
-    // Also write to the legacy transcripts/ directory for backward compatibility.
-    // TODO(m3.5): remove legacy path after full migration.
-    let legacy_dir = data_dir.join("transcripts").join(stream_id);
-    if let Err(e) = std::fs::create_dir_all(&legacy_dir) {
-        iskin_logger::log!(
-            LogLevel::Warning,
-            "cannot create legacy transcript dir '{}': {e}",
-            legacy_dir.display()
-        );
-        return;
-    }
-    let legacy_path = legacy_dir.join("transcript.json");
-    match serde_json::to_string_pretty(transcript) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(&legacy_path, &json) {
-                iskin_logger::log!(
-                    LogLevel::Warning,
-                    "cannot write legacy transcript '{}': {e}",
-                    legacy_path.display()
-                );
-            }
-        }
-        Err(e) => {
-            iskin_logger::log!(
-                LogLevel::Warning,
-                "cannot serialize transcript for '{}': {e}",
-                stream_id
-            );
-        }
-    }
-
     // M3.5: Keep the in-memory registry in sync with disk. Non-blocking
     // try_write is used so the runtime thread is never blocked — if the
     // lock is momentarily held (e.g. by archive), we skip and the next
@@ -2484,7 +2453,7 @@ fn persist_transcript(
     }
 }
 
-/// Convert a legacy [`Transcript`] to a [`Session`] for the new persistence format.
+/// Convert an in-memory [`Transcript`] to a [`Session`] for persistence.
 fn transcript_to_session(stream_id: &str, transcript: &Transcript) -> Session {
     // Determine session kind from the stream_id prefix.
     let kind = if stream_id == "conversation" {
@@ -4218,8 +4187,8 @@ mod tests {
 
     // ── transcript persistence tests ───────────────────────────────────
 
-    /// Unit test: `persist_transcript` writes valid JSON to
-    /// `data/transcripts/<stream_id>/transcript.json`.
+    /// Unit test: `persist_transcript` writes valid JSONL to
+    /// `data/sessions/<stream_id>/transcript-NNN.jsonl` (M3 session format).
     #[test]
     fn persist_transcript_writes_json_to_expected_path() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
@@ -4239,7 +4208,7 @@ mod tests {
             prompts_dir,
         });
 
-        let ts = current_unix_timestamp();
+        let _ts = current_unix_timestamp();
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
@@ -4267,9 +4236,9 @@ mod tests {
         );
 
         let transcript_path = data_dir
-            .join("transcripts")
+            .join("sessions")
             .join("test_stream")
-            .join("transcript.json");
+            .join("transcript-000.jsonl");
         assert!(
             transcript_path.exists(),
             "transcript file must exist at: {}",
@@ -4364,48 +4333,58 @@ mod tests {
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
 
-        // ── Verify transcripts on DISK ──
-        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
-        let main_path = data_dir.join("transcripts/main/transcript.json");
+        // ── Verify transcripts on DISK (M3 session format) ──
+        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.jsonl");
+        let main_jsonl = data_dir.join("sessions/main/transcript-000.jsonl");
         assert!(
-            conversation_path.exists(),
+            conv_jsonl.exists(),
             "conversation transcript not on disk: {}",
-            conversation_path.display()
+            conv_jsonl.display()
         );
         assert!(
-            main_path.exists(),
+            main_jsonl.exists(),
             "main transcript not on disk: {}",
-            main_path.display()
+            main_jsonl.display()
         );
 
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_path = data_dir.join("transcripts/impl_1/transcript.json");
+        let impl_jsonl = data_dir.join("sessions/impl_1/transcript-000.jsonl");
         assert!(
-            impl_path.exists(),
+            impl_jsonl.exists(),
             "impl transcript not on disk: {}",
-            impl_path.display()
+            impl_jsonl.display()
         );
 
-        // ── Verify transcript CONTENTS ──
-        let conv: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
-        let entries = conv["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+        // ── Verify transcript CONTENTS (JSONL, one Message per line) ──
+        let conv_lines: Vec<serde_json::Value> = std::fs::read_to_string(&conv_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("create hello world")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
-        let main: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
-        assert!(!main["entries"].as_array().unwrap().is_empty());
+        let main_lines: Vec<serde_json::Value> = std::fs::read_to_string(&main_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(!main_lines.is_empty());
 
-        let impl_t: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
-        let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"));
+        let impl_lines: Vec<serde_json::Value> = std::fs::read_to_string(&impl_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(impl_lines.iter().any(|e| e["variant"]["type"] == "tool"));
     }
 
     /// Build a JSON string for a WriteFile action.
@@ -4531,61 +4510,71 @@ mod tests {
         let _response = outbound_rx.blocking_recv().unwrap();
         handle.join().unwrap().unwrap();
 
-        // ── Verify: transcripts on DISK ─────────────────────────────────
-        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
-        let main_path = data_dir.join("transcripts/main/transcript.json");
+        // ── Verify: transcripts on DISK (M3 session format) ─────────────
+        let conv_jsonl = data_dir.join("sessions/conversation/transcript-000.jsonl");
+        let main_jsonl = data_dir.join("sessions/main/transcript-000.jsonl");
 
         assert!(
-            conversation_path.exists(),
+            conv_jsonl.exists(),
             "conversation transcript not on disk: {}",
-            conversation_path.display()
+            conv_jsonl.display()
         );
         assert!(
-            main_path.exists(),
+            main_jsonl.exists(),
             "main transcript not on disk: {}",
-            main_path.display()
+            main_jsonl.display()
         );
 
-        let transcripts_dir = data_dir.join("transcripts");
+        let sessions_dir = data_dir.join("sessions");
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_path = transcripts_dir.join("impl_1/transcript.json");
+        let impl_jsonl = sessions_dir.join("impl_1/transcript-000.jsonl");
         assert!(
-            impl_path.exists(),
+            impl_jsonl.exists(),
             "impl transcript not on disk: {}",
-            impl_path.display()
+            impl_jsonl.display()
         );
 
-        // ── Verify: transcript CONTENTS (real JSON files) ───────────────
-        let conv: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
-        let entries = conv["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+        // ── Verify: transcript CONTENTS (JSONL, one Message per line) ─
+        let conv_lines: Vec<serde_json::Value> = std::fs::read_to_string(&conv_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "thinking"));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "thinking"));
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("Sent to main session")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("goal complete")));
 
-        let main: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
-        assert!(!main["entries"].as_array().unwrap().is_empty());
+        let main_lines: Vec<serde_json::Value> = std::fs::read_to_string(&main_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(!main_lines.is_empty());
 
-        let impl_t: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
-        let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries
+        let impl_lines: Vec<serde_json::Value> = std::fs::read_to_string(&impl_jsonl)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(impl_lines
             .iter()
             .any(|e| e["variant"]["type"] == "thinking"));
-        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(impl_lines.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"].as_str().unwrap().contains("write")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────

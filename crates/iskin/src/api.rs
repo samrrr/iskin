@@ -522,8 +522,7 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 /// Returns `{"messages":[],"pinned":[],"goal":""}` when the session
 /// directory doesn't exist or has no transcript yet.
 ///
-/// Legacy fallback: if the sessions path doesn't exist, falls back to
-/// `data/transcripts/{stream_id}/transcript.json` (old M2 format).
+
 async fn transcript_handler(
     Path(stream_id): Path<String>,
     State(state): State<AppState>,
@@ -546,85 +545,21 @@ async fn transcript_handler(
         match load_transcript_from_session(&session_dir).await {
             Ok(response) => return Json(response),
             Err(_) => {
-                // Fall through to legacy fallback.
-            }
-        }
-    }
-
-    // Legacy fallback: old `data/transcripts/{stream_id}/transcript.json`.
-    let legacy_path = data_dir
-        .join("transcripts")
-        .join(&stream_id)
-        .join("transcript.json");
-
-    match tokio::fs::read_to_string(&legacy_path).await {
-        Ok(content) => {
-            let parsed: JsonValue = serde_json::from_str(&content).unwrap_or_else(|_| {
-                serde_json::json!({
+                return Json(serde_json::json!({
                     "messages": [],
                     "pinned": [],
                     "goal": ""
-                })
-            });
-            let mut result = parsed.as_object().cloned().unwrap_or_default();
-
-            // Convert old entries → messages with variant wrapper.
-            if let Some(entries) = result.remove("entries") {
-                let messages: Vec<JsonValue> = entries
-                    .as_array()
-                    .unwrap_or(&vec![])
-                    .iter()
-                    .map(|entry| {
-                        let role = entry["role"].as_str().unwrap_or("");
-                        let vtype = match role {
-                            "System" => "system",
-                            "User" => "user",
-                            "Model" => "model",
-                            "Thinking" => "thinking",
-                            "Tool" => "tool",
-                            _ => "system",
-                        };
-                        serde_json::json!({
-                            "index": entry.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0),
-                            "ts": "",
-                            "variant": {
-                                "type": vtype,
-                                "text": entry["content"]
-                            }
-                        })
-                    })
-                    .collect();
-                result.insert("messages".to_string(), serde_json::Value::Array(messages));
+                }));
             }
-
-            // Convert old pinned entries with variant wrapper.
-            if let Some(pinned) = result.remove("pinned") {
-                let pinned_msgs: Vec<JsonValue> = pinned
-                    .as_array()
-                    .unwrap_or(&vec![])
-                    .iter()
-                    .map(|entry| {
-                        serde_json::json!({
-                            "index": 0,
-                            "ts": "",
-                            "variant": {
-                                "type": "system",
-                                "text": entry["content"]
-                            }
-                        })
-                    })
-                    .collect();
-                result.insert("pinned".to_string(), serde_json::Value::Array(pinned_msgs));
-            }
-
-            Json(serde_json::Value::Object(result))
         }
-        Err(_) => Json(serde_json::json!({
-            "messages": [],
-            "pinned": [],
-            "goal": ""
-        })),
     }
+
+    // No session directory found — return empty transcript.
+    Json(serde_json::json!({
+        "messages": [],
+        "pinned": [],
+        "goal": ""
+    }))
 }
 
 /// Load transcript messages and pinned data from an M3 session directory.
@@ -1464,53 +1399,4 @@ mod tests {
         iskin_config::force_reset_paths();
     }
 
-    #[tokio::test]
-    async fn transcript_endpoint_falls_back_to_legacy_format() {
-        // Setup legacy transcript path.
-        let tmp = tempfile::TempDir::new().expect("temp dir");
-        let config_dir = tmp.path().to_path_buf();
-        let data_dir = config_dir.join("data");
-        let transcripts_dir = data_dir.join("transcripts").join("legacy_stream");
-        std::fs::create_dir_all(&transcripts_dir).unwrap();
-
-        // Write old-format transcript.json.
-        let transcript_json = serde_json::json!({
-            "entries": [
-                {
-                    "role": "Model",
-                    "content": "legacy message",
-                    "timestamp": 1000000,
-                    "injected_fact_ids": []
-                }
-            ],
-            "pinned": [],
-            "goal": "legacy goal"
-        });
-        std::fs::write(
-            transcripts_dir.join("transcript.json"),
-            serde_json::to_string_pretty(&transcript_json).unwrap(),
-        )
-        .unwrap();
-
-        iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {
-            config_dir: config_dir.clone(),
-            data_dir: data_dir.clone(),
-            project_dir: config_dir.join("project"),
-            prompts_dir: config_dir.join("prompts"),
-        });
-
-        let url = start_test_server(spawn_conversation_stream()).await;
-        let resp = http_get(&url, "/api/stream/legacy_stream/transcript").await;
-        assert_eq!(resp.status(), 200);
-
-        let body: serde_json::Value = resp.json().await.unwrap();
-        // Legacy format is converted: entries → messages with variant wrapper.
-        assert_eq!(body["goal"], "legacy goal");
-        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(body["messages"][0]["variant"]["type"], "model");
-        assert_eq!(body["messages"][0]["variant"]["text"], "legacy message");
-        assert_eq!(body["pinned"].as_array().unwrap().len(), 0);
-
-        iskin_config::force_reset_paths();
-    }
 }
