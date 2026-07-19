@@ -36,6 +36,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use uuid::Uuid;
 
@@ -519,6 +520,11 @@ pub fn build_router(state: AppState) -> Router {
     let serve_dir = ServeDir::new(&webui_dist)
         .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
 
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
     Router::new()
         .route("/ws", get(websocket_upgrade))
         .route(
@@ -526,6 +532,7 @@ pub fn build_router(state: AppState) -> Router {
             get(transcript_handler),
         )
         .fallback_service(get_service(serve_dir))
+        .layer(cors)
         .with_state(state)
 }
 
@@ -1455,6 +1462,32 @@ mod tests {
             "Always use cargo fmt before committing"
         );
 
+        iskin_config::force_reset_paths();
+    }
+
+    /// CORS headers must be present so the browser Web UI (served from
+    /// `localhost` or `127.0.0.1`) can call the API without preflight
+    /// rejection.
+    #[tokio::test]
+    async fn transcript_endpoint_has_cors_headers() {
+        let url = start_test_server(spawn_conversation_stream()).await;
+        let http_url = url.replace("ws://", "http://");
+        let base = http_url.strip_suffix("/ws").unwrap_or(&http_url);
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(format!("{base}/api/stream/test_session/transcript"))
+            .header("Origin", "http://localhost:8080")
+            .send()
+            .await
+            .expect("CORS request failed");
+        assert_eq!(resp.status(), 200);
+        let cors_header = resp
+            .headers()
+            .get("access-control-allow-origin")
+            .expect("missing Access-Control-Allow-Origin header")
+            .to_str()
+            .unwrap();
+        assert_eq!(cors_header, "*");
         iskin_config::force_reset_paths();
     }
 }
