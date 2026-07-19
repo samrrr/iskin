@@ -91,10 +91,11 @@ The model sees this in its next `messages` and self-corrects.
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `send_message` | `text: String (required)` | Send a message to the user |
+| `report_to_main` | `kind: String (required)`, `text: String (required)` | Send intent to main session. `kind`: `"new_task"` (user wants a new task) or `"modify_current"` (user wants to change the currently running task). |
 
-Only needs `text` — the conversation session has exactly one communication path: to the user.
-No target parameter needed.
+The conversation session has exactly one tool. It classifies every user message into one
+of two intents and forwards it to the main session. No direct user messaging — the main
+session decides what the user sees.
 
 ### 3.2 Main Session Tools
 
@@ -105,22 +106,18 @@ No target parameter needed.
 | `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session |
 | `sleep` | — | Go Passive, wait for implementation sessions to report |
 
-The main session MUST specify who the message goes to. It cannot blindly send — it must
-name the target: `"user"` or a concrete Impl session ID.
-
 ### 3.3 Implementation Session Tools
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `text: String (required)` | Send a report, question, or clarification to the main session. Always goes to Main — no target parameter needed. Covers: success reports, failure reports, escalation questions ("I'm stuck, need clarification"), and progress updates. |
+| `report_to_main` | `status: String (required)`, `text: String (required)` | Report to main session. `status`: `"solved"` (task completed — summary of what was done), `"need_info"` (stuck — a single clear question), `"failed"` (unrecoverable — honest description of the blocker). Replaces the old `TaskSolved`/`InsufficientData`/`TaskFailed` terminal action variants — one tool, three statuses. |
 | `read_file` | `path: Path (required)` | Read a file from disk |
 | `write_file` | `path: Path (required)`, `content: String (required)` | Write a file to disk |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command |
 | `delete_file` | `path: Path (required)` | Delete a file (moves to trash) |
 
-There is no generic `send_message` or `escalate` for implementation sessions —
-`report_to_main` covers all communication with the main session. An Impl session
-never talks to the user or to other Impl sessions directly.
+`report_to_main` is the ONLY way an implementation session communicates. No other
+message tools. The three statuses cover all termination cases.
 
 ### 3.4 Future Tools (M4+)
 
