@@ -174,7 +174,7 @@ mod tests {
         // Check on disk.
         let session_dir = data_dir.join("sessions").join("impl_test_1");
         assert!(session_dir.join("index.json").exists());
-        assert!(session_dir.join("transcript-000.jsonl").exists());
+        assert!(session_dir.join("transcript-000.json").exists());
 
         // Check in memory.
         let s = ptr.read().await;

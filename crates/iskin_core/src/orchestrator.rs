@@ -1476,28 +1476,19 @@ fn load_session_for_resume(
     let index: serde_json::Value = serde_json::from_str(&index_json)
         .map_err(|e| format!("invalid session index JSON for {session_id}: {e}"))?;
 
-    let latest = index["latest"].as_str().unwrap_or("transcript-000.jsonl");
+    let latest = index["latest"].as_str().unwrap_or("transcript-000.json");
     let transcript_path = session_dir.join(latest);
 
-    let transcript_jsonl = std::fs::read_to_string(&transcript_path)
+    // Parse { "messages": [...] } JSON format.
+    let transcript_content = std::fs::read_to_string(&transcript_path)
         .map_err(|e| format!("cannot read transcript for {session_id}: {e}"))?;
-
-    let mut messages: Vec<Message> = Vec::new();
-    for line in transcript_jsonl.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Message>(trimmed) {
-            Ok(msg) => messages.push(msg),
-            Err(e) => {
-                iskin_logger::log!(
-                    LogLevel::Warning,
-                    "skipping corrupt line in transcript {session_id}: {e}"
-                );
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct TranscriptFile {
+        messages: Vec<Message>,
     }
+    let file: TranscriptFile = serde_json::from_str(&transcript_content)
+        .map_err(|e| format!("invalid transcript JSON for {session_id}: {e}"))?;
+    let messages = file.messages;
 
     let next_message_index = messages.last().map(|m| m.index + 1).unwrap_or(0);
 
@@ -1516,7 +1507,7 @@ fn load_session_for_resume(
 
     let transcript_file_index = latest
         .strip_prefix("transcript-")
-        .and_then(|s| s.strip_suffix(".jsonl"))
+        .and_then(|s| s.strip_suffix(".json"))
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or(0);
 
@@ -2438,37 +2429,6 @@ fn persist_transcript(
         stream_id,
         transcript.entries.len()
     );
-
-    // Also write to the legacy transcripts/ directory for backward compatibility.
-    // TODO(m3.5): remove legacy path after full migration.
-    let legacy_dir = data_dir.join("transcripts").join(stream_id);
-    if let Err(e) = std::fs::create_dir_all(&legacy_dir) {
-        iskin_logger::log!(
-            LogLevel::Warning,
-            "cannot create legacy transcript dir '{}': {e}",
-            legacy_dir.display()
-        );
-        return;
-    }
-    let legacy_path = legacy_dir.join("transcript.json");
-    match serde_json::to_string_pretty(transcript) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(&legacy_path, &json) {
-                iskin_logger::log!(
-                    LogLevel::Warning,
-                    "cannot write legacy transcript '{}': {e}",
-                    legacy_path.display()
-                );
-            }
-        }
-        Err(e) => {
-            iskin_logger::log!(
-                LogLevel::Warning,
-                "cannot serialize transcript for '{}': {e}",
-                stream_id
-            );
-        }
-    }
 
     // M3.5: Keep the in-memory registry in sync with disk. Non-blocking
     // try_write is used so the runtime thread is never blocked — if the
@@ -4220,8 +4180,8 @@ mod tests {
 
     // ── transcript persistence tests ───────────────────────────────────
 
-    /// Unit test: `persist_transcript` writes valid JSON to
-    /// `data/transcripts/<stream_id>/transcript.json`.
+    /// Unit test: `persist_transcript` writes Session-format transcript to
+    /// `data/sessions/<stream_id>/`.
     #[test]
     fn persist_transcript_writes_json_to_expected_path() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
@@ -4268,17 +4228,19 @@ mod tests {
             &Limits::test_default(),
         );
 
-        let transcript_path = data_dir
-            .join("transcripts")
-            .join("test_stream")
-            .join("transcript.json");
+        let session_dir = data_dir.join("sessions").join("test_stream");
         assert!(
-            transcript_path.exists(),
-            "transcript file must exist at: {}",
-            transcript_path.display()
+            session_dir.join("index.json").exists(),
+            "session index must exist at: {}",
+            session_dir.join("index.json").display()
+        );
+        assert!(
+            session_dir.join("transcript-000.json").exists(),
+            "session transcript must exist at: {}",
+            session_dir.join("transcript-000.json").display()
         );
 
-        let content = std::fs::read_to_string(&transcript_path).unwrap();
+        let content = std::fs::read_to_string(session_dir.join("transcript-000.json")).unwrap();
         assert!(
             content.contains("сделай хелло ворлд на плюсах"),
             "transcript must contain the original goal message"
@@ -4366,13 +4328,13 @@ mod tests {
             .expect("orchestrator task must not panic")
             .expect("orchestrator must shut down cleanly");
 
-        // ── Verify transcripts on DISK ──
-        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
-        let main_path = data_dir.join("transcripts/main/transcript.json");
+        // ── Verify transcripts on DISK (Session format) ──
+        let conv_path = data_dir.join("sessions/conversation/transcript-000.json");
+        let main_path = data_dir.join("sessions/main/transcript-000.json");
         assert!(
-            conversation_path.exists(),
+            conv_path.exists(),
             "conversation transcript not on disk: {}",
-            conversation_path.display()
+            conv_path.display()
         );
         assert!(
             main_path.exists(),
@@ -4381,33 +4343,33 @@ mod tests {
         );
 
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_path = data_dir.join("transcripts/impl_1/transcript.json");
+        let impl_path = data_dir.join("sessions/impl_1/transcript-000.json");
         assert!(
             impl_path.exists(),
             "impl transcript not on disk: {}",
             impl_path.display()
         );
 
-        // ── Verify transcript CONTENTS ──
+        // ── Verify transcript CONTENTS (Session JSON format) ──
         let conv: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
-        let entries = conv["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+            serde_json::from_str(&std::fs::read_to_string(&conv_path).unwrap()).unwrap();
+        let messages = conv["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("create hello world")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
         let main: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
-        assert!(!main["entries"].as_array().unwrap().is_empty());
+        assert!(!main["messages"].as_array().unwrap().is_empty());
 
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
-        let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"));
+        let impl_messages = impl_t["messages"].as_array().unwrap();
+        assert!(impl_messages.iter().any(|e| e["variant"]["type"] == "tool"));
     }
 
     /// Build a JSON string for a WriteFile action.
@@ -4533,14 +4495,14 @@ mod tests {
         let _response = outbound_rx.blocking_recv().unwrap();
         handle.join().unwrap().unwrap();
 
-        // ── Verify: transcripts on DISK ─────────────────────────────────
-        let conversation_path = data_dir.join("transcripts/conversation/transcript.json");
-        let main_path = data_dir.join("transcripts/main/transcript.json");
+        // ── Verify: transcripts on DISK (Session format) ──
+        let conv_path = data_dir.join("sessions/conversation/transcript-000.json");
+        let main_path = data_dir.join("sessions/main/transcript-000.json");
 
         assert!(
-            conversation_path.exists(),
+            conv_path.exists(),
             "conversation transcript not on disk: {}",
-            conversation_path.display()
+            conv_path.display()
         );
         assert!(
             main_path.exists(),
@@ -4548,30 +4510,29 @@ mod tests {
             main_path.display()
         );
 
-        let transcripts_dir = data_dir.join("transcripts");
         // Use a fixed implementation session id — the dummy path always produces impl_1.
-        let impl_path = transcripts_dir.join("impl_1/transcript.json");
+        let impl_path = data_dir.join("sessions/impl_1/transcript-000.json");
         assert!(
             impl_path.exists(),
             "impl transcript not on disk: {}",
             impl_path.display()
         );
 
-        // ── Verify: transcript CONTENTS (real JSON files) ───────────────
+        // ── Verify: transcript CONTENTS (Session JSON format) ──
         let conv: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
-        let entries = conv["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+            serde_json::from_str(&std::fs::read_to_string(&conv_path).unwrap()).unwrap();
+        let messages = conv["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "system"
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "thinking"));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "thinking"));
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("Sent to main session")));
-        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
                 .unwrap()
@@ -4579,15 +4540,15 @@ mod tests {
 
         let main: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
-        assert!(!main["entries"].as_array().unwrap().is_empty());
+        assert!(!main["messages"].as_array().unwrap().is_empty());
 
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
-        let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries
+        let impl_messages = impl_t["messages"].as_array().unwrap();
+        assert!(impl_messages
             .iter()
             .any(|e| e["variant"]["type"] == "thinking"));
-        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"
+        assert!(impl_messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"].as_str().unwrap().contains("write")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────
@@ -4718,7 +4679,7 @@ mod tests {
             session_dir.display()
         );
         assert!(session_dir.join("index.json").exists());
-        assert!(session_dir.join("transcript-000.jsonl").exists());
+        assert!(session_dir.join("transcript-000.json").exists());
 
         // ── Second message → user responds → resume ──
         inbound_sender

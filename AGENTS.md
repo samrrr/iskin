@@ -84,6 +84,9 @@ An LLM can hold one module in its context window. If explaining one module requi
 ### P23 — Dead Code Doesn't Work — Delete It
 LLMs read dead code as if it's live and build incorrect mental models from it. Dead code is worse than no code — it's misleading code. If it's not called, not tested, not in a code path — delete it. Git remembers, the LLM shouldn't have to.
 
+### P24 — No Backward Compatibility
+This is a greenfield project. There is no deployed user base, no production data to migrate, no old clients to support. Never keep legacy code paths, compatibility shims, `// TODO: remove after migration` blocks, or dual-write schemes for old formats. When the format changes, the old one is deleted — not deprecated, not kept "just in case". Delete first, then build the new thing. Git history is the only archive.
+
 ## 📦 Workspace Rules (cargo)
 
 The project is a cargo workspace of 10 crates. Full map: `docs/architecture.md`, decision log: `docs/decisions.md`.
