@@ -846,6 +846,7 @@ dependencies = [
  "iskin_llm",
  "iskin_logger",
  "iskin_memory",
+ "iskin_prompts",
  "iskin_selector",
  "iskin_tools",
  "iskin_types",
@@ -942,6 +943,9 @@ dependencies = [
 [[package]]
 name = "iskin_prompts"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "iskin_recorder"

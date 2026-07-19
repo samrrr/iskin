@@ -5,3 +5,6 @@ edition.workspace = true
 
 [dependencies]
 # No dependencies — pure string templates and substitution (W4).
+
+[dev-dependencies]
+tempfile = "3"

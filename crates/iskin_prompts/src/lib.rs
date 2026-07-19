@@ -10,6 +10,9 @@
 //! `{key}` templates can later be loaded from disk (`prompts_dir` in the
 //! config, decision D5) without changing any rendering code.
 
+use std::io;
+use std::path::Path;
+
 // ===== INGRESS: Fact extraction =====
 
 pub const INGRESS_FACT_EXTRACTION: &str = r#"You are a fact extraction engine. Extract every discrete fact from the input message below.
@@ -206,6 +209,60 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
     )
 }
 
+/// Holds the system prompts for the three orchestrator sessions:
+/// Conversation, Main, and Implementation.
+#[derive(Debug, Clone)]
+pub struct SystemPrompts {
+    pub conversation: String,
+    pub main: String,
+    pub impl_template: String,
+}
+
+impl SystemPrompts {
+    /// Create SystemPrompts with explicit values (useful for tests).
+    pub fn new(conversation: &str, main: &str, impl_template: &str) -> Self {
+        Self {
+            conversation: conversation.to_string(),
+            main: main.to_string(),
+            impl_template: impl_template.to_string(),
+        }
+    }
+
+    /// Load prompts from `.md` files in `prompts_dir`.
+    ///
+    /// Looks for `conversation.md`, `main.md`, and `impl.md`.
+    /// If a file doesn't exist, falls back to the built-in default template.
+    pub fn load(prompts_dir: &Path) -> io::Result<Self> {
+        let conversation =
+            Self::read_or_default(&prompts_dir.join("conversation.md"), INTENT_DECOMPOSITION);
+        let main = Self::read_or_default(&prompts_dir.join("main.md"), PLANNER_PLAN_GENERATION);
+        let impl_template =
+            Self::read_or_default(&prompts_dir.join("impl.md"), CORE_ACTION_SELECTION);
+        Ok(Self {
+            conversation,
+            main,
+            impl_template,
+        })
+    }
+
+    /// Read a file to string if it exists, otherwise return the default.
+    fn read_or_default(path: &Path, default: &str) -> String {
+        match std::fs::read_to_string(path) {
+            Ok(content) if !content.trim().is_empty() => content,
+            _ => default.to_string(),
+        }
+    }
+
+    /// Get default prompts using the built-in template constants.
+    pub fn defaults() -> Self {
+        Self {
+            conversation: INTENT_DECOMPOSITION.to_string(),
+            main: PLANNER_PLAN_GENERATION.to_string(),
+            impl_template: CORE_ACTION_SELECTION.to_string(),
+        }
+    }
+}
+
 // ===== RECORDER: Decision prompt (for future LLM-based classification) =====
 
 pub const RECORDER_CLASSIFICATION: &str = r#"You are a memory recorder. Given an action and its result, decide what is worth remembering.
@@ -370,5 +427,79 @@ mod tests {
                 "static template {name} must contain non-whitespace content"
             );
         }
+    }
+
+    // ── SystemPrompts tests ──
+
+    #[test]
+    fn system_prompts_new_roundtrip() {
+        let prompts = SystemPrompts::new("conv", "main", "impl");
+        assert_eq!(prompts.conversation, "conv");
+        assert_eq!(prompts.main, "main");
+        assert_eq!(prompts.impl_template, "impl");
+    }
+
+    #[test]
+    fn system_prompts_defaults_use_builtin_templates() {
+        let prompts = SystemPrompts::defaults();
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+    }
+
+    #[test]
+    fn system_prompts_load_from_temp_dir_with_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("conversation.md"), "conv prompt\n").unwrap();
+        std::fs::write(dir.path().join("main.md"), "main prompt\n").unwrap();
+        std::fs::write(dir.path().join("impl.md"), "impl prompt\n").unwrap();
+
+        let prompts = SystemPrompts::load(dir.path()).expect("load");
+        assert!(prompts.conversation.contains("conv prompt"));
+        assert!(prompts.main.contains("main prompt"));
+        assert!(prompts.impl_template.contains("impl prompt"));
+    }
+
+    #[test]
+    fn system_prompts_load_from_empty_dir_uses_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prompts = SystemPrompts::load(dir.path()).expect("load");
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+    }
+
+    #[test]
+    fn system_prompts_load_partial_dir_mixed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Only conversation.md exists; main.md and impl.md are missing.
+        std::fs::write(dir.path().join("conversation.md"), "custom conv\n").unwrap();
+
+        let prompts = SystemPrompts::load(dir.path()).expect("load");
+        assert!(prompts.conversation.contains("custom conv"));
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+    }
+
+    #[test]
+    fn system_prompts_load_nonexistent_dir_uses_defaults() {
+        let prompts = SystemPrompts::load(Path::new("/nonexistent/prompts/dir"))
+            .expect("load from nonexistent dir");
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+    }
+
+    #[test]
+    fn system_prompts_load_empty_files_use_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("conversation.md"), "   \n").unwrap(); // whitespace only
+        std::fs::write(dir.path().join("main.md"), "").unwrap();
+        std::fs::write(dir.path().join("impl.md"), "\n\n").unwrap();
+
+        let prompts = SystemPrompts::load(dir.path()).expect("load");
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
     }
 }
