@@ -2370,13 +2370,19 @@ fn persist_transcript(
     let mut session = transcript_to_session(stream_id, transcript);
 
     // M1: Detect system-prompt change — force compaction when the prompt
-    // differs from what was previously stored.
+    // genuinely changes to a new non-empty value.
     let mut force_compact = false;
     if let Some(ref registry) = session_registry {
         let registry = registry.read().unwrap();
         if let Some(ptr) = registry.get(&session.id) {
             let existing = ptr.read().unwrap();
-            if !existing.system_prompt.is_empty() && existing.system_prompt != session.system_prompt
+            if session.system_prompt.is_empty() {
+                // New session has no system prompt (e.g. converted from
+                // old Transcript) — inherit the existing one without
+                // forcing compaction.
+                session.system_prompt = existing.system_prompt.clone();
+            } else if !existing.system_prompt.is_empty()
+                && existing.system_prompt != session.system_prompt
             {
                 iskin_logger::log!(
                     LogLevel::Info,
@@ -2384,9 +2390,8 @@ fn persist_transcript(
                     stream_id,
                 );
                 force_compact = true;
+                // Keep the new system prompt — it replaces the old one.
             }
-            // Preserve system_prompt from the existing session.
-            session.system_prompt = existing.system_prompt.clone();
         }
     }
 

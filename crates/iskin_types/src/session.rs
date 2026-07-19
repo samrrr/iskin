@@ -328,28 +328,31 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
     }
 
     let compacted_count = keep_from_idx;
+
+    // Nothing to compact — all messages fit within the keep budget.
+    // Return the session unchanged: no new transcript file, no spurious
+    // Compaction entry. The caller should not have invoked compaction
+    // when nothing needed compacting, but force_compact paths can reach
+    // here with small sessions.
+    if compacted_count == 0 {
+        return session.clone();
+    }
+
     let first_kept_index = session
         .messages
         .get(keep_from_idx)
         .map(|msg| msg.index)
         .unwrap_or(0);
 
-    // Build the compaction summary.
-    // Crude deterministic summary — LLM-generated summaries come in a
-    // future iteration.
-    let compaction_text = if compacted_count == 0 {
-        // Nothing to compact — this shouldn't happen but handle gracefully.
-        "session start".to_string()
-    } else {
-        let last_compacted_index = session
-            .messages
-            .get(compacted_count - 1)
-            .map(|msg| msg.index)
-            .unwrap_or(0);
-        format!(
-            "Compacted {compacted_count} messages (indices 0–{last_compacted_index}). Transcript continues at message {first_kept_index}."
-        )
-    };
+    let last_compacted_index = session
+        .messages
+        .get(compacted_count - 1)
+        .map(|msg| msg.index)
+        .unwrap_or(0);
+
+    let compaction_text = format!(
+        "Compacted {compacted_count} messages (indices 0–{last_compacted_index}). Transcript continues at message {first_kept_index}."
+    );
 
     let mut new_messages: Vec<Message> =
         Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
@@ -1164,19 +1167,16 @@ mod tests {
             text: "session start".into(),
         });
 
-        // keep_recent_tokens high enough not to compact.
+        // keep_recent_tokens high enough not to compact — all messages fit.
         let compacted = compact_session(&session, 100_000);
 
-        // No messages compacted — keep_from_idx stays at 0.
-        // But the Compaction marker is still prepended.
-        assert_eq!(compacted.messages.len(), 2); // compaction marker + original
+        // Nothing was compacted: the session is returned unchanged.
+        // No spurious Compaction entry prepended, file index unchanged.
+        assert_eq!(compacted.messages.len(), 1);
+        assert_eq!(compacted.transcript_file_index, 0);
+        assert_eq!(compacted.compaction_count, 0);
         assert!(matches!(
             compacted.messages[0].variant,
-            MessageVariant::Compaction { .. }
-        ));
-        // The kept message.
-        assert!(matches!(
-            compacted.messages[1].variant,
             MessageVariant::Compaction { .. }
         ));
     }
