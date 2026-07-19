@@ -77,11 +77,16 @@ impl ArgumentKind {
 }
 
 /// True when a JSON number has no fractional part (i.e. it's an integer).
+///
+/// Checks exact integer representations first (`as_i64`/`as_u64`) to
+/// avoid f64 precision loss for large integers (>2^53). Falls back to
+/// `fract() == 0.0` only when the value is stored as a float in the
+/// JSON document.
 fn is_integer(value: &serde_json::Value) -> bool {
-    if let Some(n) = value.as_f64() {
-        n.fract() == 0.0
-    } else if value.as_i64().is_some() || value.as_u64().is_some() {
+    if value.as_i64().is_some() || value.as_u64().is_some() {
         true
+    } else if let Some(n) = value.as_f64() {
+        n.fract() == 0.0
     } else {
         false
     }
@@ -116,7 +121,7 @@ pub struct ValidationError {
 }
 
 impl ValidationError {
-    fn new(stage: ValidationStage, message: impl Into<String>) -> Self {
+    pub fn new(stage: ValidationStage, message: impl Into<String>) -> Self {
         Self {
             stage,
             message: message.into(),
@@ -131,6 +136,21 @@ impl std::fmt::Display for ValidationError {
 }
 
 impl std::error::Error for ValidationError {}
+
+// ── Session kind & availability matrix ────────────────────────────────
+
+/// Session kind determines which tools a session is permitted to use.
+///
+/// See `tools.md` §3.2 for the full availability matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// Leaf session — can only report back to main.
+    Conversation,
+    /// Orchestrator session — can send messages, create plans, spawn impls, sleep.
+    Main,
+    /// Worker session — filesystem access + reporting.
+    Impl,
+}
 
 // ── Tool Registry ────────────────────────────────────────────────────
 
@@ -148,6 +168,206 @@ impl ToolRegistry {
         Self {
             tools: HashMap::new(),
         }
+    }
+
+    /// Create a registry pre-populated with the tools permitted for `kind`.
+    ///
+    /// The availability matrix (see `tools.md` §3.2):
+    ///
+    /// | SessionKind    | Tools                                                        |
+    /// |----------------|--------------------------------------------------------------|
+    /// | `Conversation` | `report_to_main`                                             |
+    /// | `Main`         | `send_message`, `create_plan`, `spawn_impl`, `sleep`         |
+    /// | `Impl`         | `read`, `write`, `edit`, `delete`, `run_command`, `report_to_main` |
+    pub fn for_session(kind: SessionKind) -> Self {
+        let mut reg = Self::new();
+        match kind {
+            SessionKind::Conversation => {
+                reg.register(Tool {
+                    name: "report_to_main".into(),
+                    description: "Report findings or results back to the main session.".into(),
+                    arguments: vec![ToolArgument {
+                        name: "message".into(),
+                        kind: ArgumentKind::String,
+                        required: true,
+                        description: "The message to send to the main session.".into(),
+                    }],
+                });
+            }
+            SessionKind::Main => {
+                reg.register(Tool {
+                    name: "send_message".into(),
+                    description: "Send a message to another session.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "to_session_id".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Target session identifier.".into(),
+                        },
+                        ToolArgument {
+                            name: "message".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "The message body.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "create_plan".into(),
+                    description: "Create a goal plan with steps.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "objective".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Plan objective.".into(),
+                        },
+                        ToolArgument {
+                            name: "steps".into(),
+                            kind: ArgumentKind::Json,
+                            required: true,
+                            description: "Ordered list of plan steps.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "spawn_impl".into(),
+                    description: "Spawn an implementation sub-agent.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "task".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Task description for the sub-agent.".into(),
+                        },
+                        ToolArgument {
+                            name: "cwd".into(),
+                            kind: ArgumentKind::Path,
+                            required: false,
+                            description: "Working directory for the sub-agent.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "sleep".into(),
+                    description: "Pause execution for a number of seconds.".into(),
+                    arguments: vec![ToolArgument {
+                        name: "seconds".into(),
+                        kind: ArgumentKind::Float,
+                        required: true,
+                        description: "Number of seconds to sleep.".into(),
+                    }],
+                });
+            }
+            SessionKind::Impl => {
+                reg.register(Tool {
+                    name: "read".into(),
+                    description: "Read a file from the filesystem.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "path".into(),
+                            kind: ArgumentKind::Path,
+                            required: true,
+                            description: "Path to the file to read.".into(),
+                        },
+                        ToolArgument {
+                            name: "offset".into(),
+                            kind: ArgumentKind::Integer,
+                            required: false,
+                            description: "Line offset to start reading from.".into(),
+                        },
+                        ToolArgument {
+                            name: "limit".into(),
+                            kind: ArgumentKind::Integer,
+                            required: false,
+                            description: "Maximum number of lines to read.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "write".into(),
+                    description: "Write content to a file.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "path".into(),
+                            kind: ArgumentKind::Path,
+                            required: true,
+                            description: "Path to the file to write.".into(),
+                        },
+                        ToolArgument {
+                            name: "content".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Content to write to the file.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "edit".into(),
+                    description: "Edit a file by replacing exact text.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "path".into(),
+                            kind: ArgumentKind::Path,
+                            required: true,
+                            description: "Path to the file to edit.".into(),
+                        },
+                        ToolArgument {
+                            name: "old_text".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Exact text to replace.".into(),
+                        },
+                        ToolArgument {
+                            name: "new_text".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Replacement text.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "delete".into(),
+                    description: "Delete a file.".into(),
+                    arguments: vec![ToolArgument {
+                        name: "path".into(),
+                        kind: ArgumentKind::Path,
+                        required: true,
+                        description: "Path to the file to delete.".into(),
+                    }],
+                });
+                reg.register(Tool {
+                    name: "run_command".into(),
+                    description: "Execute a shell command.".into(),
+                    arguments: vec![
+                        ToolArgument {
+                            name: "command".into(),
+                            kind: ArgumentKind::String,
+                            required: true,
+                            description: "Shell command to execute.".into(),
+                        },
+                        ToolArgument {
+                            name: "cwd".into(),
+                            kind: ArgumentKind::Path,
+                            required: false,
+                            description: "Working directory for the command.".into(),
+                        },
+                    ],
+                });
+                reg.register(Tool {
+                    name: "report_to_main".into(),
+                    description: "Report findings or results back to the main session.".into(),
+                    arguments: vec![ToolArgument {
+                        name: "message".into(),
+                        kind: ArgumentKind::String,
+                        required: true,
+                        description: "The message to send to the main session.".into(),
+                    }],
+                });
+            }
+        }
+        reg
     }
 
     /// Add a tool to the registry. If a tool with the same name already
@@ -196,10 +416,12 @@ impl ToolRegistry {
                 tool.arguments.iter().map(|a| a.name.as_str()).collect();
             for key in args_map.keys() {
                 if !declared_names.contains(&key.as_str()) {
+                    let provided =
+                        serde_json::to_string(args_map).unwrap_or_else(|_| "?".into());
                     return Err(ValidationError::new(
                         ValidationStage::ArgsKnown,
                         format!(
-                            "Tool '{tool_name}' does not accept '{key}'. Accepted args: {}.",
+                            "Tool '{tool_name}' does not accept '{key}'. Accepted args: {}. Got: {provided}.",
                             declared_names.join(", "),
                         ),
                     ));
