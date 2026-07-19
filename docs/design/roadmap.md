@@ -92,26 +92,15 @@ Session spawns multiple implementation sessions when plan steps are independent.
 
 ---
 
-## Post-M2 additions (2026-07-17)
+## What's Next
 
-- Two-Stage Decomposer (assess → clarify/forward): `35782cb`
-- `iskin_logger` — singleton write-and-flush logger for all streams: `f5a8645`
-- Explicit termination reasons TaskSolved/InsufficientData/TaskFailed (replaced NoOp): `0d95cd0`
-- Config wiring via `iskin_config` OnceLock: `4760465`
-- Workspace structure field/project + field/data: `5719cd9`
+Immediate next step: implement the session model as designed.
+See [`session-engineering.md`](session-engineering.md) for the detailed plan.
 
----
+### Future (not planned yet)
 
-## Future
-
-### Milestone 3 — Tribunal (Monitor LLMs)
-
-Status: NOT started (the M3-labeled decomposer commit `35782cb` is a Conversation-stream improvement, not the Tribunal).
-
-After-action analysis. LLMs should not repeat the same errors.
-On Impl failure, monitor LLM analyzes log → corrective fact → stored in memory → blocks future attempts.
-
-### Milestone 4 — Fact Cleanup (Garbage Collection)
-
-Deduplication, generalization ("no compilers" vs "no gcc" + "no clang" + "no rustc"),
-contradiction resolution, temporal decay, fact compaction.
+- **Tribunal (M3)**: monitor LLMs that analyze failures and produce corrective facts.
+  Not planned — session model must be solid first.
+- **Fact cleanup (M4)**: deduplication, generalization, contradiction resolution,
+  temporal decay, fact compaction.
+- **Web UI session management**: suspended session display, multi-session view.
