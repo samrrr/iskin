@@ -53,10 +53,10 @@ use iskin_types::stream::{
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId, IskinError,
-    StepResult, Timestamp, Transcript, TranscriptEntry, TranscriptRole,
+    FactItem, Message, MessageVariant, StepResult, Timestamp, Transcript,
 };
 
-use crate::fact_feed::{render_fact_lines, FactFeed};
+use crate::fact_feed::FactFeed;
 use crate::intent::{IntentDecomposer, IntentResult, TwoStageDecomposer};
 use crate::parse_transition;
 use crate::planner::Planner;
@@ -365,17 +365,12 @@ async fn run_conversation_stream(
 
     // Unified transcript for the Conversation stream — all user messages,
     // decomposition analysis, clarifications, and Main results are recorded.
-    let now = current_unix_timestamp();
+    let _now = current_unix_timestamp();
     let mut transcript = Transcript {
         entries: vec![
-            TranscriptEntry {
-                role: TranscriptRole::System,
-                content: format!(
+            Message::new(0, MessageVariant::System { text: format!(
                     "SYSTEM INSTRUCTIONS:\n{DECOMPOSER_ASSESSMENT}\n\n{DECOMPOSER_CLARIFY}\n\n{INTENT_DECOMPOSITION}"
-                ),
-                timestamp: now,
-                injected_fact_ids: vec![],
-            },
+                ) }),
         ],
         pinned: vec![],
     };
@@ -408,12 +403,7 @@ async fn run_conversation_stream(
         );
 
         // Record user message in the Conversation transcript.
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::User,
-            content: user_message.text.clone(),
-            timestamp: current_unix_timestamp(),
-            injected_fact_ids: vec![],
-        });
+        transcript.push(MessageVariant::User { text: user_message.text.clone() });
 
         // Transition to running state now that we have something to do.
         emit_stream_event(
@@ -450,20 +440,10 @@ async fn run_conversation_stream(
                     LogLevel::Error,
                     "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
                 );
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!(
+                transcript.push(MessageVariant::System { text: format!(
                         "Intent analysis: assessment error ({error}), forwarding raw message"
-                    ),
-                    timestamp: current_unix_timestamp(),
-                    injected_fact_ids: vec![],
-                });
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::ModelThinking,
-                    content: "Decomposer unavailable — falling back to raw forwarding.".to_string(),
-                    timestamp: current_unix_timestamp(),
-                    injected_fact_ids: vec![],
-                });
+                    ) });
+                transcript.push(MessageVariant::Thinking { text: "Decomposer unavailable — falling back to raw forwarding.".to_string() });
                 history.clear();
                 clarification_rounds = 0;
                 (user_message.text.clone(), Vec::new())
@@ -473,36 +453,20 @@ async fn run_conversation_stream(
 
                 if decision.should_clarify {
                     clarification_rounds += 1;
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::System,
-                        content: format!(
+                    transcript.push(MessageVariant::System { text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
                             user_message.text
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+                        ) });
 
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached BEFORE calling clarify — skip the LLM
                         // call that would generate a question we can't use.
                         iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
-                        transcript.push(TranscriptEntry {
-                            role: TranscriptRole::System,
-                            content: format!(
+                        transcript.push(MessageVariant::System { text: format!(
                                 "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
-                            ),
-                            timestamp: current_unix_timestamp(),
-                            injected_fact_ids: vec![],
-                        });
-                        transcript.push(TranscriptEntry {
-                            role: TranscriptRole::ModelThinking,
-                            content:
-                                "Too many clarification rounds — falling back to raw forwarding."
-                                    .to_string(),
-                            timestamp: current_unix_timestamp(),
-                            injected_fact_ids: vec![],
-                        });
+                            ) });
+                        transcript.push(MessageVariant::Thinking { text: "Too many clarification rounds — falling back to raw forwarding."
+                                    .to_string() });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -520,7 +484,7 @@ async fn run_conversation_stream(
                             Ok(question) => {
                                 if question.is_empty()
                                     || transcript.entries.iter().any(|e| {
-                                        e.role == TranscriptRole::Model && e.content == question
+                                        matches!(e.variant, MessageVariant::Model { .. }) && e.variant.body() == question
                                     })
                                 {
                                     // Empty or duplicate question — fall
@@ -529,21 +493,11 @@ async fn run_conversation_stream(
                                     clarification_rounds = 0;
                                     (user_message.text.clone(), Vec::new())
                                 } else {
-                                    transcript.push(TranscriptEntry {
-                                        role: TranscriptRole::ModelThinking,
-                                        content: format!(
+                                    transcript.push(MessageVariant::Thinking { text: format!(
                                             "Request is ambiguous — asking clarification: {}",
                                             question
-                                        ),
-                                        timestamp: current_unix_timestamp(),
-                                        injected_fact_ids: vec![],
-                                    });
-                                    transcript.push(TranscriptEntry {
-                                        role: TranscriptRole::Model,
-                                        content: question.clone(),
-                                        timestamp: current_unix_timestamp(),
-                                        injected_fact_ids: vec![],
-                                    });
+                                        ) });
+                                    transcript.push(MessageVariant::Model { text: question.clone() });
                                     history.push(format!("Agent: {question}"));
                                     let response = build_clarification_response(&question);
                                     if outbound.send(response).await.is_err() {
@@ -559,14 +513,9 @@ async fn run_conversation_stream(
                                     LogLevel::Error,
                                     "[two_stage_decomposer] clarification LLM failed: {error}; forwarding raw message"
                                 );
-                                transcript.push(TranscriptEntry {
-                                    role: TranscriptRole::System,
-                                    content: format!(
+                                transcript.push(MessageVariant::System { text: format!(
                                         "Intent analysis: clarification LLM error ({error}), forwarding raw message"
-                                    ),
-                                    timestamp: current_unix_timestamp(),
-                                    injected_fact_ids: vec![],
-                                });
+                                    ) });
                                 history.clear();
                                 clarification_rounds = 0;
                                 (user_message.text.clone(), Vec::new())
@@ -585,20 +534,10 @@ async fn run_conversation_stream(
                     clarification_rounds = 0;
                     let intent_text = format_decomposed_intent(&decomposed);
                     let analysis = format!("Intent: {restated_goal}\nClarity: CLEAR");
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::System,
-                        content: analysis,
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::ModelThinking,
-                        content: format!(
+                    transcript.push(MessageVariant::System { text: analysis });
+                    transcript.push(MessageVariant::Thinking { text: format!(
                             "Decomposed user intent:\n  Goal: {restated_goal}\n  Clarity: CLEAR"
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+                        ) });
                     (intent_text, decomposed.entities)
                 }
             }
@@ -631,71 +570,35 @@ async fn run_conversation_stream(
                             "CLEAR"
                         }
                     );
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::System,
-                        content: analysis,
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+                    transcript.push(MessageVariant::System { text: analysis });
                     // Record the decomposer's reasoning as thinking.
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::ModelThinking,
-                        content: format!(
+                    transcript.push(MessageVariant::Thinking { text: format!(
                             "Decomposed user intent:\n  Goal: {}\n  Constraints: {}",
                             decomposed.goal,
                             decomposed.constraints.join(", ")
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+                        ) });
                     (intent_text, decomposed.entities)
                 }
                 IntentResult::Clarify(question) => {
                     clarification_rounds += 1;
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::System,
-                        content: format!(
+                    transcript.push(MessageVariant::System { text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
                             user_message.text
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::ModelThinking,
-                        content: format!(
+                        ) });
+                    transcript.push(MessageVariant::Thinking { text: format!(
                             "Request is ambiguous — asking clarification: {}",
                             question
-                        ),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
-                    transcript.push(TranscriptEntry {
-                        role: TranscriptRole::Model,
-                        content: question.clone(),
-                        timestamp: current_unix_timestamp(),
-                        injected_fact_ids: vec![],
-                    });
+                        ) });
+                    transcript.push(MessageVariant::Model { text: question.clone() });
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached — give up clarifying, forward the raw
                         // message to the main session instead (P17).
                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
-                        transcript.push(TranscriptEntry {
-                            role: TranscriptRole::System,
-                            content: format!(
+                        transcript.push(MessageVariant::System { text: format!(
                                 "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
-                            ),
-                            timestamp: current_unix_timestamp(),
-                            injected_fact_ids: vec![],
-                        });
-                        transcript.push(TranscriptEntry {
-                            role: TranscriptRole::ModelThinking,
-                            content:
-                                "Too many clarification rounds — falling back to raw forwarding."
-                                    .to_string(),
-                            timestamp: current_unix_timestamp(),
-                            injected_fact_ids: vec![],
-                        });
+                            ) });
+                        transcript.push(MessageVariant::Thinking { text: "Too many clarification rounds — falling back to raw forwarding."
+                                    .to_string() });
                         history.clear();
                         clarification_rounds = 0;
                         (user_message.text.clone(), Vec::new())
@@ -716,19 +619,9 @@ async fn run_conversation_stream(
         } else {
             // Raw text passthrough — no decomposer, log as clear intent.
             let analysis = format!("Intent: {}\nClarity: CLEAR (raw)", user_message.text);
-            transcript.push(TranscriptEntry {
-                role: TranscriptRole::System,
-                content: analysis,
-                timestamp: current_unix_timestamp(),
-                injected_fact_ids: vec![],
-            });
-            transcript.push(TranscriptEntry {
-                role: TranscriptRole::ModelThinking,
-                content: "No decomposer active — forwarding raw message to the main session for planning."
-                    .to_string(),
-                timestamp: current_unix_timestamp(),
-                injected_fact_ids: vec![],
-            });
+            transcript.push(MessageVariant::System { text: analysis });
+            transcript.push(MessageVariant::Thinking { text: "No decomposer active — forwarding raw message to the main session for planning."
+                    .to_string() });
             (user_message.text, Vec::new())
         };
 
@@ -740,12 +633,7 @@ async fn run_conversation_stream(
 
         // Record the forwarding as a tool call — same semantics as
         // WriteFile/RunCommand in implementation sessions.
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: format!("Sent to main session: {}", intent_text),
-            timestamp: current_unix_timestamp(),
-            injected_fact_ids: vec![],
-        });
+        transcript.push(MessageVariant::Tool { text: format!("Sent to main session: {}", intent_text) });
 
         if intent_sender.send(request).await.is_err() {
             iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
@@ -781,12 +669,7 @@ async fn run_conversation_stream(
                 ..
             } => format!("Result: {description} — {question}"),
         };
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: result_desc,
-            timestamp: current_unix_timestamp(),
-            injected_fact_ids: vec![],
-        });
+        transcript.push(MessageVariant::Tool { text: result_desc });
 
         let response = build_outbound_response(&outcome.step_result);
         if outbound.send(response).await.is_err() {
@@ -840,14 +723,9 @@ async fn run_main_session(
 
     // Unified transcript for the main session — planning, dispatch, and
     // results are recorded.
-    let now = current_unix_timestamp();
+    let _now = current_unix_timestamp();
     let mut transcript = Transcript {
-        entries: vec![TranscriptEntry {
-            role: TranscriptRole::System,
-            content: format!("SYSTEM INSTRUCTIONS:\n{PLANNER_PLAN_GENERATION}"),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        }],
+        entries: vec![Message::new(0, MessageVariant::System { text: format!("SYSTEM INSTRUCTIONS:\n{PLANNER_PLAN_GENERATION}") })],
         pinned: vec![],
     };
 
@@ -881,12 +759,7 @@ async fn run_main_session(
                     state: SessionState::Active,
                 },
             );
-            transcript.push(TranscriptEntry {
-                role: TranscriptRole::Tool,
-                content: format!("Planning: {}", intent.intent_text),
-                timestamp: current_unix_timestamp(),
-                injected_fact_ids: vec![],
-            });
+            transcript.push(MessageVariant::Tool { text: format!("Planning: {}", intent.intent_text) });
             let planner = Arc::clone(planner);
             let intent_text = intent.intent_text.clone();
             let mut entities = intent.entities;
@@ -928,12 +801,7 @@ async fn run_main_session(
                 ..
             } => format!("Result: {description} — {question}"),
         };
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: result_desc,
-            timestamp: current_unix_timestamp(),
-            injected_fact_ids: vec![],
-        });
+        transcript.push(MessageVariant::Tool { text: result_desc });
 
         let outcome = IntentOutcome {
             inbound_message_id: intent.inbound_message_id,
@@ -1501,22 +1369,17 @@ fn execute_impl_job_inner(
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
 ) -> StepResult {
-    let now = current_unix_timestamp();
+    let _now = current_unix_timestamp();
 
     // Build pinned transcript entries from the pinned context.
-    let pinned_entries: Vec<TranscriptEntry> = job
+    let pinned_entries: Vec<Message> = job
         .pinned
         .as_ref()
         .map(|pinned| build_pinned_entries(pinned, session_entity))
         .unwrap_or_default();
 
     let mut transcript = Transcript {
-        entries: vec![TranscriptEntry {
-            role: TranscriptRole::System,
-            content: format!("GOAL: {}", job.goal.statement),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        }],
+        entries: vec![Message::new(0, MessageVariant::System { text: format!("GOAL: {}", job.goal.statement) })],
         pinned: pinned_entries,
     };
 
@@ -1528,12 +1391,7 @@ fn execute_impl_job_inner(
     // assembled by build_impl_pinned().
     if let Some(pinned_ctx) = &job.pinned {
         if !pinned_ctx.instructions.trim().is_empty() {
-            transcript.push(TranscriptEntry {
-                role: TranscriptRole::System,
-                content: format!("SYSTEM PROMPT:\n{}", pinned_ctx.instructions.trim()),
-                timestamp: now,
-                injected_fact_ids: vec![],
-            });
+            transcript.push(MessageVariant::System { text: format!("SYSTEM PROMPT:\n{}", pinned_ctx.instructions.trim()) });
         }
     }
 
@@ -1565,15 +1423,9 @@ fn execute_impl_job_inner(
                 &fact_store,
             );
             if !new_facts.is_empty() {
-                let now = current_unix_timestamp();
                 let fact_ids: Vec<FactId> = new_facts.iter().map(|f| f.id).collect();
-                let fact_lines = render_fact_lines(&new_facts);
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!("RELEVANT FACTS:\n{}", fact_lines),
-                    timestamp: now,
-                    injected_fact_ids: fact_ids.clone(),
-                });
+                let _fact_items: Vec<FactItem> = new_facts.iter().map(|f| FactItem { fact_id: f.id.0.to_string(), content: f.statement.clone() }).collect();
+                transcript.push(MessageVariant::Facts { items: _fact_items });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1629,13 +1481,8 @@ fn execute_impl_job_inner(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step} failed: {error}"
                 );
-                let now = current_unix_timestamp();
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!("Step {step} failed with error: {error}"),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                let _now = current_unix_timestamp();
+                transcript.push(MessageVariant::System { text: format!("Step {step} failed with error: {error}") });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1658,21 +1505,11 @@ fn execute_impl_job_inner(
                     "step {step}: full LLM response: {}",
                     &response.text
                 );
-                let now = current_unix_timestamp();
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!("Step {step}: failed to parse model response: {error}"),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                let _now = current_unix_timestamp();
+                transcript.push(MessageVariant::System { text: format!("Step {step}: failed to parse model response: {error}") });
                 // Always capture the raw model output in the transcript
                 // so the saved file is a complete record.
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::Tool,
-                    content: response.text.clone(),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                transcript.push(MessageVariant::Tool { text: response.text.clone() });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1685,32 +1522,17 @@ fn execute_impl_job_inner(
         // 5. Add thinking and action to transcript as separate entries.
         if let Some(ref thinking) = thinking_text {
             if !thinking.trim().is_empty() {
-                let now = current_unix_timestamp();
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::ModelThinking,
-                    content: thinking.clone(),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                let _now = current_unix_timestamp();
+                transcript.push(MessageVariant::Thinking { text: thinking.clone() });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
             }
         }
-        let now = current_unix_timestamp();
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: format!("Action: {}", action_type_name(action)),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        });
+        let _now = current_unix_timestamp();
+        transcript.push(MessageVariant::Tool { text: format!("Action: {}", action_type_name(action)) });
         // Always capture the raw model output for a complete record.
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: response.text.clone(),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        });
+        transcript.push(MessageVariant::Tool { text: response.text.clone() });
         if let Some(ref id) = job.stream_id {
             persist_transcript(id, &transcript);
         }
@@ -1750,13 +1572,8 @@ fn execute_impl_job_inner(
                     LogLevel::Error,
                     "[orchestrator::transcript] step {step}: tool error: {error}"
                 );
-                let now = current_unix_timestamp();
-                transcript.push(TranscriptEntry {
-                    role: TranscriptRole::Tool,
-                    content: format!("Error executing action: {error}"),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                let _now = current_unix_timestamp();
+                transcript.push(MessageVariant::Tool { text: format!("Error executing action: {error}") });
                 if let Some(ref id) = job.stream_id {
                     persist_transcript(id, &transcript);
                 }
@@ -1767,13 +1584,8 @@ fn execute_impl_job_inner(
         // 7. Add tool result to transcript.
         let result_summary = action_result.summary();
         let truncated = crate::truncate_chars(&result_summary, RESULT_SUMMARY_MAX_CHARS);
-        let now = current_unix_timestamp();
-        transcript.push(TranscriptEntry {
-            role: TranscriptRole::Tool,
-            content: format!("Action {}: {}", action_type_name(action), truncated),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        });
+        let _now = current_unix_timestamp();
+        transcript.push(MessageVariant::Tool { text: format!("Action {}: {}", action_type_name(action), truncated) });
         if let Some(ref id) = job.stream_id {
             persist_transcript(id, &transcript);
         }
@@ -1786,13 +1598,8 @@ fn execute_impl_job_inner(
             action,
             Action::TaskSolved { .. } | Action::TaskFailed { .. } | Action::InsufficientData { .. }
         ) {
-            let now = current_unix_timestamp();
-            transcript.push(TranscriptEntry {
-                role: TranscriptRole::System,
-                content: "Action succeeded. If the goal is now achieved, call TaskSolved with a summary. Otherwise continue with the next step.".to_string(),
-                timestamp: now,
-                injected_fact_ids: vec![],
-            });
+            let _now = current_unix_timestamp();
+            transcript.push(MessageVariant::System { text: "Action succeeded. If the goal is now achieved, call TaskSolved with a summary. Otherwise continue with the next step.".to_string() });
             if let Some(ref id) = job.stream_id {
                 persist_transcript(id, &transcript);
             }
@@ -1876,36 +1683,21 @@ fn execute_impl_job_inner(
 fn build_pinned_entries(
     pinned: &iskin_types::PinnedContext,
     _session_entity: EntityId,
-) -> Vec<TranscriptEntry> {
-    let now = current_unix_timestamp();
-    let mut entries: Vec<TranscriptEntry> = Vec::new();
+) -> Vec<Message> {
+    let _now = current_unix_timestamp();
+    let mut entries: Vec<Message> = Vec::new();
 
     if !pinned.instructions.trim().is_empty() {
-        entries.push(TranscriptEntry {
-            role: TranscriptRole::System,
-            content: format!("Pinned instructions: {}", pinned.instructions.trim()),
-            timestamp: now,
-            injected_fact_ids: vec![],
-        });
+        entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned instructions: {}", pinned.instructions.trim()) }));
     }
 
     for path in &pinned.files {
         match std::fs::read_to_string(path) {
             Ok(content) => {
-                entries.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!("Pinned file '{}':\n{content}", path),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned file '{}':\n{content}", path) }));
             }
             Err(error) => {
-                entries.push(TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: format!("Pinned file '{}': (could not read: {error})", path),
-                    timestamp: now,
-                    injected_fact_ids: vec![],
-                });
+                entries.push(Message::new(0, MessageVariant::System { text: format!("Pinned file '{}': (could not read: {error})", path) }));
             }
         }
     }
@@ -3756,18 +3548,8 @@ mod tests {
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: "GOAL: сделай хелло ворлд на плюсах".to_string(),
-                    timestamp: ts as i64,
-                    injected_fact_ids: vec![],
-                },
-                TranscriptEntry {
-                    role: TranscriptRole::Model,
-                    content: "WriteFile hello.cpp".to_string(),
-                    timestamp: ts as i64,
-                    injected_fact_ids: vec![],
-                },
+                Message::new(0, MessageVariant::System { text: "GOAL: сделай хелло ворлд на плюсах".to_string() }),
+                Message::new(0, MessageVariant::Model { text: "WriteFile hello.cpp".to_string() }),
             ],
         };
 
@@ -3887,14 +3669,14 @@ mod tests {
         let conv: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&conversation_path).unwrap()).unwrap();
         let entries = conv["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["role"] == "User"
-            && e["content"]
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "user"
+            && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("create hello world")));
         assert!(entries
             .iter()
-            .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("CLEAR")));
+            .any(|e| e["variant"]["type"] == "system" && e["variant"]["text"].as_str().unwrap().contains("CLEAR")));
 
         let main: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&main_path).unwrap()).unwrap();
@@ -3903,7 +3685,7 @@ mod tests {
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
         let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["role"] == "Tool"));
+        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "tool"));
     }
 
     /// Build a JSON string for a WriteFile action.
@@ -4053,18 +3835,18 @@ mod tests {
         let entries = conv["entries"].as_array().unwrap();
         assert!(entries
             .iter()
-            .any(|e| e["role"] == "User" && e["content"].as_str().unwrap().contains("C++17")));
+            .any(|e| e["variant"]["type"] == "user" && e["variant"]["text"].as_str().unwrap().contains("C++17")));
         assert!(entries
             .iter()
-            .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("Clarity")));
-        assert!(entries.iter().any(|e| e["role"] == "ModelThinking"));
-        assert!(entries.iter().any(|e| e["role"] == "Tool"
-            && e["content"]
+            .any(|e| e["variant"]["type"] == "system" && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "thinking"));
+        assert!(entries.iter().any(|e| e["variant"]["type"] == "tool"
+            && e["variant"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("Sent to main session")));
         assert!(entries.iter().any(
-            |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("goal complete")
+            |e| e["variant"]["type"] == "tool" && e["variant"]["text"].as_str().unwrap().contains("goal complete")
         ));
 
         let main: serde_json::Value =
@@ -4074,10 +3856,10 @@ mod tests {
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
         let impl_entries = impl_t["entries"].as_array().unwrap();
-        assert!(impl_entries.iter().any(|e| e["role"] == "ModelThinking"));
+        assert!(impl_entries.iter().any(|e| e["variant"]["type"] == "thinking"));
         assert!(impl_entries
             .iter()
-            .any(|e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("WriteFile")));
+            .any(|e| e["variant"]["type"] == "tool" && e["variant"]["text"].as_str().unwrap().contains("WriteFile")));
 
         // ── Verify: hello.cpp on DISK ──────────────────────────────────
         let cpp_file = project_dir.join("hello.cpp");

@@ -4,36 +4,14 @@
 //! Facts are drip-fed into the transcript as system messages between turns,
 //! per the Fact Feed design (`docs/design/fact-feed.md`).
 
-use serde::{Deserialize, Serialize};
-
-use crate::FactId;
-
-/// One entry in a stream's transcript — the accumulated chat history.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TranscriptEntry {
-    pub role: TranscriptRole,
-    pub content: String,
-    /// Unix timestamp in seconds.
-    pub timestamp: i64,
-    /// FactIds of facts injected in this entry (only for System entries with facts).
-    pub injected_fact_ids: Vec<FactId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TranscriptRole {
-    System,
-    User,
-    Model,
-    ModelThinking,
-    Tool,
-}
+use crate::session::{Message, MessageVariant};
 
 /// Full transcript for a reasoning stream.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Transcript {
-    pub entries: Vec<TranscriptEntry>,
+    pub entries: Vec<Message>,
     /// Pinned context entries — always at the top, never compacted away.
-    pub pinned: Vec<TranscriptEntry>,
+    pub pinned: Vec<Message>,
 }
 
 impl Transcript {
@@ -42,15 +20,13 @@ impl Transcript {
         let mut lines: Vec<String> = Vec::new();
 
         // Pinned context first.
-        for entry in &self.pinned {
-            let role_prefix = role_prefix(entry.role);
-            lines.push(format!("{role_prefix} {}", entry.content));
+        for msg in &self.pinned {
+            lines.push(msg.render());
         }
 
         // Chronological entries (newest at the bottom).
-        for entry in &self.entries {
-            let role_prefix = role_prefix(entry.role);
-            lines.push(format!("{role_prefix} {}", entry.content));
+        for msg in &self.entries {
+            lines.push(msg.render());
             // Blank line between turns.
             lines.push(String::new());
         }
@@ -111,59 +87,48 @@ impl Transcript {
         }
     }
 
-    /// Push an entry onto the transcript and return its index.
-    pub fn push(&mut self, entry: TranscriptEntry) {
-        self.entries.push(entry);
-    }
-}
-
-fn role_prefix(role: TranscriptRole) -> &'static str {
-    match role {
-        TranscriptRole::System => "System:",
-        TranscriptRole::User => "User:",
-        TranscriptRole::Model => "Model:",
-        TranscriptRole::ModelThinking => "Thinking:",
-        TranscriptRole::Tool => "Tool:",
+    /// Push a message onto the transcript and return its index.
+    ///
+    /// The index is auto-assigned from the current entry count so it is
+    /// monotonic within this transcript.
+    pub fn push(&mut self, variant: MessageVariant) -> u64 {
+        let index = self.entries.len() as u64;
+        let msg = Message::new(index, variant);
+        self.entries.push(msg);
+        index
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::FactItem;
     use crate::FactId;
-
-    fn current_timestamp() -> i64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-    }
 
     #[test]
     fn transcript_render_includes_goal_and_entries_in_order() {
-        let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: "GOAL: Fix the build error".to_string(),
-                    timestamp: ts,
-                    injected_fact_ids: vec![],
-                },
-                TranscriptEntry {
-                    role: TranscriptRole::Model,
-                    content: "I will read Cargo.toml".to_string(),
-                    timestamp: ts + 1,
-                    injected_fact_ids: vec![],
-                },
-                TranscriptEntry {
-                    role: TranscriptRole::Tool,
-                    content: "Cargo.toml: [package]\nname = \"iskin\"\nversion = \"0.1.0\""
-                        .to_string(),
-                    timestamp: ts + 2,
-                    injected_fact_ids: vec![],
-                },
+                Message::new(
+                    0,
+                    MessageVariant::System {
+                        text: "GOAL: Fix the build error".to_string(),
+                    },
+                ),
+                Message::new(
+                    1,
+                    MessageVariant::Model {
+                        text: "I will read Cargo.toml".to_string(),
+                    },
+                ),
+                Message::new(
+                    2,
+                    MessageVariant::Tool {
+                        text: "Cargo.toml: [package]\nname = \"iskin\"\nversion = \"0.1.0\""
+                            .to_string(),
+                    },
+                ),
             ],
         };
 
@@ -188,20 +153,19 @@ mod tests {
 
     #[test]
     fn transcript_pinned_entries_appear_before_entries() {
-        let ts = current_timestamp();
         let transcript = Transcript {
-            pinned: vec![TranscriptEntry {
-                role: TranscriptRole::System,
-                content: "Always use clippy before committing".to_string(),
-                timestamp: ts,
-                injected_fact_ids: vec![],
-            }],
-            entries: vec![TranscriptEntry {
-                role: TranscriptRole::Model,
-                content: "I will write a test".to_string(),
-                timestamp: ts + 1,
-                injected_fact_ids: vec![],
-            }],
+            pinned: vec![Message::new(
+                0,
+                MessageVariant::System {
+                    text: "Always use clippy before committing".to_string(),
+                },
+            )],
+            entries: vec![Message::new(
+                1,
+                MessageVariant::Model {
+                    text: "I will write a test".to_string(),
+                },
+            )],
         };
 
         let rendered = transcript.render_for_llm(usize::MAX);
@@ -217,15 +181,14 @@ mod tests {
 
     #[test]
     fn transcript_tail_returns_last_n_bytes() {
-        let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
-            entries: vec![TranscriptEntry {
-                role: TranscriptRole::Model,
-                content: "I think I should read the file".to_string(),
-                timestamp: ts,
-                injected_fact_ids: vec![],
-            }],
+            entries: vec![Message::new(
+                0,
+                MessageVariant::Model {
+                    text: "I think I should read the file".to_string(),
+                },
+            )],
         };
 
         let full = transcript.tail(10_000);
@@ -238,15 +201,14 @@ mod tests {
 
     #[test]
     fn transcript_compaction_truncates_from_top() {
-        let ts = current_timestamp();
-        let mut entries = Vec::new();
+        let mut entries: Vec<Message> = Vec::new();
         for i in 0..100 {
-            entries.push(TranscriptEntry {
-                role: TranscriptRole::Model,
-                content: format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt"),
-                timestamp: ts + i,
-                injected_fact_ids: vec![],
-            });
+            entries.push(Message::new(
+                i as u64,
+                MessageVariant::Model {
+                    text: format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt"),
+                },
+            ));
         }
 
         let transcript = Transcript {
@@ -261,15 +223,17 @@ mod tests {
     }
 
     #[test]
-    fn transcript_with_injected_fact_ids_preserves_them() {
-        let ts = current_timestamp();
-        let fact_ids = vec![FactId(1), FactId(2), FactId(3)];
-        let entry = TranscriptEntry {
-            role: TranscriptRole::System,
-            content: "RELEVANT FACTS:\n- fact one\n- fact two".to_string(),
-            timestamp: ts,
-            injected_fact_ids: fact_ids.clone(),
-        };
+    fn transcript_with_injected_facts_preserves_them() {
+        let fact_ids = [FactId(1), FactId(2), FactId(3)];
+        let items: Vec<FactItem> = fact_ids
+            .iter()
+            .map(|fid| FactItem {
+                fact_id: fid.0.to_string(),
+                content: format!("fact {}", fid.0),
+            })
+            .collect();
+
+        let entry = Message::new(0, MessageVariant::Facts { items: items.clone() });
 
         let transcript = Transcript {
             pinned: vec![],
@@ -278,33 +242,39 @@ mod tests {
 
         let rendered = transcript.render_for_llm(usize::MAX);
         assert!(rendered.contains("RELEVANT FACTS"));
-        assert_eq!(transcript.entries[0].injected_fact_ids, fact_ids);
+        // The Facts variant stores items rather than injected_fact_ids directly.
+        match &transcript.entries[0].variant {
+            MessageVariant::Facts { items: stored } => {
+                assert_eq!(stored.len(), 3);
+                assert_eq!(stored[0].fact_id, "1");
+            }
+            _ => panic!("expected Facts variant"),
+        }
     }
 
     #[test]
     fn transcript_model_then_tool_then_system_order() {
-        let ts = current_timestamp();
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                TranscriptEntry {
-                    role: TranscriptRole::Model,
-                    content: "model entry".to_string(),
-                    timestamp: ts,
-                    injected_fact_ids: vec![],
-                },
-                TranscriptEntry {
-                    role: TranscriptRole::Tool,
-                    content: "tool entry".to_string(),
-                    timestamp: ts + 1,
-                    injected_fact_ids: vec![],
-                },
-                TranscriptEntry {
-                    role: TranscriptRole::System,
-                    content: "system entry".to_string(),
-                    timestamp: ts + 2,
-                    injected_fact_ids: vec![FactId(10)],
-                },
+                Message::new(
+                    0,
+                    MessageVariant::Model {
+                        text: "model entry".to_string(),
+                    },
+                ),
+                Message::new(
+                    1,
+                    MessageVariant::Tool {
+                        text: "tool entry".to_string(),
+                    },
+                ),
+                Message::new(
+                    2,
+                    MessageVariant::System {
+                        text: "system entry".to_string(),
+                    },
+                ),
             ],
         };
 
@@ -314,5 +284,30 @@ mod tests {
         let system_pos = rendered.find("System: system entry").unwrap();
         assert!(model_pos < tool_pos);
         assert!(tool_pos < system_pos);
+    }
+
+    #[test]
+    fn transcript_push_assigns_monotonic_indices() {
+        let mut transcript = Transcript {
+            entries: vec![],
+            pinned: vec![],
+        };
+
+        let idx0 = transcript.push(MessageVariant::System {
+            text: "first".into(),
+        });
+        let idx1 = transcript.push(MessageVariant::Model {
+            text: "second".into(),
+        });
+        let idx2 = transcript.push(MessageVariant::Tool {
+            text: "third".into(),
+        });
+
+        assert_eq!(idx0, 0);
+        assert_eq!(idx1, 1);
+        assert_eq!(idx2, 2);
+        assert_eq!(transcript.entries[0].index, 0);
+        assert_eq!(transcript.entries[1].index, 1);
+        assert_eq!(transcript.entries[2].index, 2);
     }
 }

@@ -15,6 +15,7 @@ pub mod pinned;
 pub mod plan;
 pub mod relation;
 pub mod selection;
+pub mod session;
 pub mod stream;
 pub mod traits;
 pub mod transcript;
@@ -32,7 +33,11 @@ pub use stream::{
     StreamEventStatus, StreamId, StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
-pub use transcript::{Transcript, TranscriptEntry, TranscriptRole};
+pub use session::{
+    FactItem, Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId,
+    SessionKind, SessionRegistry,
+};
+pub use transcript::Transcript;
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer
 /// `chrono` timestamps are reserved for the stream model (`stream.rs`).
