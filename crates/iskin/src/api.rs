@@ -493,8 +493,9 @@ pub fn build_router(state: AppState) -> Router {
         .unwrap()
         .join("webui");
 
-    let serve_dir = ServeDir::new(&webui_root)
-        .fallback(ServeDir::new(&webui_root).append_index_html_on_directories(true));
+    let webui_dist = webui_root.join("dist");
+    let serve_dir = ServeDir::new(&webui_dist)
+        .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
 
     Router::new()
         .route("/ws", get(websocket_upgrade))

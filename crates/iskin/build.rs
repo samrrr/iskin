@@ -88,6 +88,28 @@ fn main() {
             panic!("webui: tsc failed ({})", e);
         }
     }
+
+    // Content-hash main.js so browsers never serve stale cached files.
+    use sha2::Digest;
+    use std::io::Read;
+    let main_js = webui.join("dist").join("main.js");
+    let mut content = Vec::new();
+    std::fs::File::open(&main_js)
+        .expect("dist/main.js must exist after tsc")
+        .read_to_end(&mut content)
+        .expect("failed to read dist/main.js");
+    let hash = hex::encode(&sha2::Sha256::digest(&content)[..4]); // 8 hex chars
+
+    // Rename: dist/main.js → dist/main.{hash}.js
+    let hashed = webui.join("dist").join(format!("main.{}.js", hash));
+    std::fs::rename(&main_js, &hashed).expect("rename main.js to hashed");
+
+    // Generate dist/index.html from webui/index.html with hashed script src.
+    let index_html = std::fs::read_to_string(webui.join("index.html"))
+        .expect("index.html");
+    let hashed_index = index_html.replace("dist/main.js", &format!("main.{}.js", hash));
+    std::fs::write(webui.join("dist").join("index.html"), hashed_index)
+        .expect("write dist/index.html");
 }
 
 /// Try `{name}`, then `{name}.cmd` (Windows). Returns the working command name
