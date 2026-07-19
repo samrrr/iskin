@@ -460,7 +460,7 @@ mod tests {
         let event = StreamEvent::Action {
             stream_id: "impl_s1".to_string(),
             step: 1,
-            action_type: "WriteFile".to_string(),
+            action_type: "Write".to_string(),
             detail: "src/test.rs".to_string(),
             state: SessionState::Active,
         };

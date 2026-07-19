@@ -87,10 +87,10 @@ fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
 ///
 /// LLMs sometimes emit `{"NoOp": null}` or `{"NoOp": {}}` for the
 /// unit variant by analogy with struct variants. Also normalizes the
-/// three termination variants (TaskSolved, InsufficientData, TaskFailed)
+/// three termination variants (ReportToMain/solved, need_info, failed)
 /// when emitted as bare strings by legacy-trained LLMs.
 fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
-    // Legacy LLM emits bare "NoOp" string — convert to TaskSolved.
+    // Legacy LLM emits bare "NoOp" string — convert to ReportToMain.
     if let serde_json::Value::String(ref s) = value {
         if s == "NoOp" {
             return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": ""}});
@@ -100,13 +100,13 @@ fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
     if let serde_json::Value::Object(ref map) = value {
         if map.len() == 1 {
             if let Some(content) = map.get("NoOp") {
-                // {"NoOp": null} or {"NoOp": {}} → TaskSolved with empty summary.
+                // {"NoOp": null} or {"NoOp": {}} → ReportToMain with empty summary.
                 let is_empty =
                     content.is_null() || content.as_object().is_some_and(serde_json::Map::is_empty);
                 if is_empty {
                     return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": ""}});
                 }
-                // {"NoOp": "done"} → TaskSolved with the string as summary.
+                // {"NoOp": "done"} → ReportToMain with the string as summary.
                 if let Some(summary) = content.as_str() {
                     if !summary.is_empty() {
                         return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": summary}});
@@ -284,10 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_transition_noop_bare_string_normalized_to_tasksolved() {
-        // Legacy LLMs may still emit bare "NoOp"; normalize to TaskSolved.
+    fn test_parse_transition_noop_bare_string_normalized_to_report_to_main() {
+        // Legacy LLMs may still emit bare "NoOp"; normalize to ReportToMain.
         let transition = parse_transition(r#"{"action": "NoOp", "expected_state": "done"}"#)
-            .expect("bare-string NoOp should parse as TaskSolved");
+            .expect("bare-string NoOp should parse as ReportToMain");
         assert_eq!(
             transition.action,
             Action::ReportToMain {
@@ -299,36 +299,36 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_transition_noop_empty_object_normalized_to_tasksolved() {
+    fn test_parse_transition_noop_empty_object_normalized_to_report_to_main() {
         // LLMs often emit {"NoOp": {}} by analogy with struct variants.
         let transition = parse_transition(r#"{"action": {"NoOp": {}}, "expected_state": "done"}"#)
-            .expect("object-wrapped NoOp should be normalized to TaskSolved");
+            .expect("object-wrapped NoOp should be normalized to ReportToMain");
         assert!(
             matches!(transition.action, Action::ReportToMain { .. }),
-            "expected TaskSolved, got {:?}",
+            "expected ReportToMain, got {:?}",
             transition.action
         );
     }
 
     #[test]
-    fn test_parse_transition_noop_null_normalized_to_tasksolved() {
+    fn test_parse_transition_noop_null_normalized_to_report_to_main() {
         let transition =
             parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
-                .expect("null-wrapped NoOp should be normalized to TaskSolved");
+                .expect("null-wrapped NoOp should be normalized to ReportToMain");
         assert!(
             matches!(transition.action, Action::ReportToMain { .. }),
-            "expected TaskSolved, got {:?}",
+            "expected ReportToMain, got {:?}",
             transition.action
         );
     }
 
     #[test]
-    fn test_parse_transition_noop_with_string_normalized_to_tasksolved() {
-        // LLM emits {"NoOp": "the thing is done"} → should become TaskSolved with summary.
+    fn test_parse_transition_noop_with_string_normalized_to_report_to_main() {
+        // LLM emits {"NoOp": "the thing is done"} → should become ReportToMain with summary.
         let transition = parse_transition(
             r#"{"action": {"NoOp": "wrote all files"}, "expected_state": "done"}"#,
         )
-        .expect("NoOp with string should normalize to TaskSolved");
+        .expect("NoOp with string should normalize to ReportToMain");
         assert_eq!(
             transition.action,
             Action::ReportToMain {
@@ -342,11 +342,11 @@ mod tests {
     fn test_normalize_action_value_leaves_struct_variants_alone() {
         let value = serde_json::json!({"read": {"path": "/tmp/x"}});
         assert_eq!(normalize_action_value(value.clone()), value);
-        // NoOp with unexpected non-empty object content: normalized to TaskSolved
+        // NoOp with unexpected non-empty object content: normalized to ReportToMain
         // (our logic normalizes anything with key "NoOp").
         let odd = serde_json::json!({"NoOp": {"x": 1}});
         let normalized = normalize_action_value(odd);
-        // Should become TaskSolved with empty summary (non-empty object → is_empty = false).
+        // Should become ReportToMain with empty summary (non-empty object → is_empty = false).
         // Since the object is not null and not empty and not a string, it falls through.
         // Actually: is_empty = false (object with keys), so it's left untouched.
         assert!(normalized.is_object());
