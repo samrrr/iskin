@@ -12,7 +12,7 @@ prompts. Owned by the user/repo. The agent never writes here.
 ## 2. Dynamic Data (the agent's own state)
 
 What the agent knows and does: fact memory (world model snapshots), plans,
-logs, the session workspace where Impl streams create files. This IS the
+logs, the session workspace where implementation sessions create files. This IS the
 agent — deleting it means losing the agent's memory and identity.
 
 Runtime area on disk: `field/` (gitignored) — `field/project` (session
@@ -52,7 +52,7 @@ Consequences:
   temp memory dir / workspace per run, so the cache dies with every run);
 - wiping a session workspace wipes the agent's memory and the cache with
   it;
-- the agent's own Impl streams work inside `workspace_root` and can touch
+- the agent's own implementation sessions work inside `workspace_root` and can touch
   `memory/` / `cache/` as ordinary files.
 
 Fix direction:

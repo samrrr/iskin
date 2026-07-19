@@ -168,7 +168,7 @@ The current Impl pipeline (`AgentCore::run_once`) rebuilds the whole prompt each
 step: goal + ranked facts + actions. There is no chat continuity, and the same
 facts may be re-selected every step.
 
-The Fact Feed model requires Impl streams to become **persistent chats**:
+The Fact Feed model requires implementation sessions to become **persistent chats**:
 
 - messages accumulate (thinking, tool results, fact injections);
 - pinned context (M2.5) stays at the top, uncompressable — unchanged;
@@ -176,7 +176,7 @@ The Fact Feed model requires Impl streams to become **persistent chats**:
 - the ranked-facts block inside the initial prompt shrinks or disappears —
   facts arrive through the feed instead.
 
-This aligns with the stream model (see `stream-model.md`): an Impl stream is
+This aligns with the stream model (see `stream-model.md`): an implementation session is
 "like a chat agent" with a system-guaranteed context, not a stateless loop.
 
 ## Config
@@ -195,12 +195,12 @@ This aligns with the stream model (see `stream-model.md`): an Impl stream is
   hybrid. Revisit after real usage data.
 - Re-injection policy when a fact is updated (new confidence / contradiction
   resolved) after it was already shown.
-- Does Main get a feed too? Main never acts, but planning benefits from
+- Does Session get a feed too? Session never acts, but planning benefits from
   corrective facts (M3 Tribunal blocks actions through exactly this channel).
 - **Compaction itself is not implemented anywhere yet** (2026-07-18 audit:
   only mentioned in comments/docs; the current `run_once` rebuilds the prompt
   each step, there is no accumulated transcript at all, and nothing handles
-  hitting the model context limit). Persistent-chat Impl streams make
+  hitting the model context limit). Persistent-chat implementation sessions make
   compaction a real prerequisite. Thanks to per-message `fact_ids` metadata it
   needs no fact-awareness at all: drop messages, done — the next
   `visible_facts` scan reflects the new window.

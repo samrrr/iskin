@@ -16,7 +16,7 @@
 //! M2.3b wires the server to [`spawn_conversation_stream`]: a Conversation
 //! stream task consumes inbound user messages and answers each one over the
 //! outbound channel. The stream is a plain acknowledging loop for now — LLM
-//! intent decomposition and forwarding to the Main stream arrive in M2.6.
+//! intent decomposition and forwarding to the main session arrive in M2.6.
 //!
 //! Fan-out: every stored message (user sends and agent responses) is pushed
 //! to all connected clients through a `tokio::sync::broadcast` channel, so
@@ -123,7 +123,7 @@ pub enum ServerEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamState {
     pub label: String,
-    /// "conversation" | "main" | "impl".
+    /// "conversation" | "main_session" | "implementation".
     pub stream_type: String,
     /// "pending" | "created" | "running" | "completed" | "failed" |
     /// "escalated".
@@ -211,9 +211,9 @@ async fn track_stream_registry(
 /// Guess a stream's type from its id, mirroring the Web UI's fallback.
 fn infer_stream_type(stream_id: &str) -> &'static str {
     if stream_id.starts_with("impl_") {
-        "impl"
+        "implementation"
     } else if stream_id == "main" {
-        "main"
+        "main_session"
     } else if stream_id == "conversation" {
         "conversation"
     } else {
@@ -238,8 +238,8 @@ fn seeded_registry() -> StreamRegistry {
     streams.insert(
         "main".to_string(),
         StreamState {
-            label: "Planning".to_string(),
-            stream_type: "main".to_string(),
+            label: "Main Session".to_string(),
+            stream_type: "main_session".to_string(),
             lifecycle: "pending".to_string(),
         },
     );
@@ -361,7 +361,7 @@ async fn run_echo_responder(
 /// Conversation stream (M2.3b): consumes [`InboundUserMessage`]s and answers
 /// each one with exactly one [`OutboundAgentMessage`] (`resp_<uuid>`, per
 /// `docs/design/api-contract.md`). The response is a plain acknowledgement —
-/// LLM intent decomposition and forwarding to the Main stream arrive
+/// LLM intent decomposition and forwarding to the main session arrive
 /// in M2.6.
 /// Loops until either channel closes, logging the cause on exit (TR2).
 #[allow(dead_code)]
@@ -455,7 +455,7 @@ pub fn spawn_echo_placeholder() -> AppState {
 // ── Orchestrated stream (M2) ────────────────────────────────────────────
 
 /// Spawn the full M2 orchestrated pipeline (Conversation → Decomposer →
-/// Main → Planner → Impl) and return the `AppState` for `build_router`.
+/// MainSession → Planner → Implementation) and return the `AppState` for `build_router`.
 ///
 /// This replaces [`spawn_conversation_stream`] as the production wiring —
 /// the simple echo loop is kept only for tests.
@@ -502,7 +502,7 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 }
 
 /// `GET /api/stream/{stream_id}/transcript` — return the full transcript
-/// JSON for a stream (Conversation, Main, or Impl). The transcript is read
+/// JSON for a stream (Conversation, MainSession, or Implementation). The transcript is read
 /// from `data/transcripts/<stream_id>/transcript.json` on disk.
 ///
 /// If the file does not exist (stream hasn't started yet or no entries
@@ -888,7 +888,7 @@ mod tests {
             "impl_s1".to_string(),
             StreamState {
                 label: "Write main.rs".to_string(),
-                stream_type: "impl".to_string(),
+                stream_type: "implementation".to_string(),
                 lifecycle: "running".to_string(),
             },
         );
@@ -896,7 +896,7 @@ mod tests {
         let json: serde_json::Value = serde_json::to_value(&envelope).unwrap();
         assert_eq!(json["type"], "state_snapshot");
         assert_eq!(json["streams"]["impl_s1"]["label"], "Write main.rs");
-        assert_eq!(json["streams"]["impl_s1"]["stream_type"], "impl");
+        assert_eq!(json["streams"]["impl_s1"]["stream_type"], "implementation");
         assert_eq!(json["streams"]["impl_s1"]["lifecycle"], "running");
     }
 
@@ -1093,14 +1093,14 @@ mod tests {
             .send(StreamEvent::StreamCreated {
                 stream_id: "impl_s1".to_string(),
                 label: "Write main.rs".to_string(),
-                stream_type: "impl".to_string(),
+                stream_type: "implementation".to_string(),
             })
             .expect("subscriber must be live");
 
         let frame = recv_json(&mut client).await;
         assert_eq!(frame["type"], "stream_created");
         assert_eq!(frame["stream_id"], "impl_s1");
-        assert_eq!(frame["stream_type"], "impl");
+        assert_eq!(frame["stream_type"], "implementation");
 
         stream_event_tx
             .send(StreamEvent::Thinking {

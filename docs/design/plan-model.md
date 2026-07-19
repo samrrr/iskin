@@ -17,7 +17,7 @@ A plan is a data structure owned by the system — not text inside a prompt.
 - A parent IS the union of its children. Group status is derived: all children done → group done.
 - **Edges** are directed and express ordering/dependency ("A before B").
   Edges live inside a group and connect only that group's children.
-- No edge between two nodes → they are independent → candidates for parallel Impl streams.
+- No edge between two nodes → they are independent → candidates for parallel implementation sessions.
 
 ## Complexity Gradation
 
@@ -60,14 +60,14 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
 
 ## Escalation (decided 2026-07-17)
 
-- **Leaf failure → escalate to Main.** No automatic policy for successors in code;
-  Main receives the failure and decides (replan the group, drop successors, ask the user).
-- **Destructive plan detected → Main shows plan summary to user for confirmation.**
-  Not an escalation, not a failure — a mandatory gate. Main MUST confirm understanding
-  before spawning any Impl stream that carries destructive actions. See "Destructive Action
+- **Leaf failure → escalate to Session.** No automatic policy for successors in code;
+  Session receives the failure and decides (replan the group, drop successors, ask the user).
+- **Destructive plan detected → Session shows plan summary to user for confirmation.**
+  Not an escalation, not a failure — a mandatory gate. Session MUST confirm understanding
+  before spawning any implementation session that carries destructive actions. See "Destructive Action
   Confirmation" below.
-  Main receives the failure and decides (replan the group, drop successors, ask the user).
-- **Insufficient data or unclear what to do → escalate to Main.** An Impl stream does not
+  Session receives the failure and decides (replan the group, drop successors, ask the user).
+- **Insufficient data or unclear what to do → escalate to Session.** An implementation session does not
   improvise or guess past ambiguity — anything it cannot resolve goes up.
 - Implication for types: escalation is a distinct leaf outcome, not just `Failed`.
   The leaf can fail (tried and broke) or escalate (needs a decision/data). Sketch:
@@ -75,13 +75,13 @@ PlanEdge   { from, to }   // `from` completes before `to` starts
 
 ## Leaf Termination & Verification (decided 2026-07-17)
 
-An Impl stream working a leaf has exactly **three exit paths**:
+An implementation session working a leaf has exactly **three exit paths**:
 
 1. **Success** — done, self-report in `LeafResult.summary`. Terminal.
 2. **Error** — tried and failed (`Failed`). Terminal.
-3. **No data / unclear** — escalation to Main. **NOT terminal**: escalation does not
-   end the Impl stream's session. The stream is **suspended** — context preserved —
-   until new data arrives (from Main / the user), then it resumes where it stopped.
+3. **No data / unclear** — escalation to Session. **NOT terminal**: escalation does not
+   end the implementation session's session. The stream is **suspended** — context preserved —
+   until new data arrives (from Session / the user), then it resumes where it stopped.
 
 Status flow: `Escalated → (new data) → Running`. Terminal statuses are only `Done` and `Failed`.
 
@@ -98,7 +98,7 @@ Any action that mutates outside the workspace boundary requires explicit user co
 | Tier | Examples | Confirmation |
 |---|---|---|
 | **Safe** | ReadFile, ListDirectory, ListProcesses | Never ask |
-| **Destructive-local** | WriteFile (inside workspace), DeleteFile (single file, inside workspace), MoveToTrash (single item) | Plan-level only — Main shows summary |
+| **Destructive-local** | WriteFile (inside workspace), DeleteFile (single file, inside workspace), MoveToTrash (single item) | Plan-level only — Session shows summary |
 | **Destructive-suspicious** | RunCommand, DeleteFile (recursive/glob), WriteFile (outside workspace), HttpPost, SendEmail, MoveToTrash (bulk) | Plan-level + per-Action confirmation |
 
 **Suspicious triggers:**
@@ -114,13 +114,13 @@ Any action that mutates outside the workspace boundary requires explicit user co
 
 **Flow:**
 ```text
-Impl stream: "Next action is RunCommand('del /s /q project/')"
+implementation session: "Next action is RunCommand('del /s /q project/')"
   → Tools: check action classification → DESTRUCTIVE
   → Tools does NOT execute. Returns ActionResult::ConfirmationRequired { action, reason }
-  → Impl suspends, escalates to Main: "I need to do X. Confirm?"
-  → Main → Conversation → User: "IskIn wants to run: del /s /q project/. Allow?"
+  → Impl suspends, escalates to Session: "I need to do X. Confirm?"
+  → Session → Conversation → User: "IskIn wants to run: del /s /q project/. Allow?"
   → User: "yes" or "no"
-  → Main → Impl → Tools: execute (or cancel)
+  → Session → Impl → Tools: execute (or cancel)
 ```
 
 **Types sketch:**
@@ -130,10 +130,10 @@ ActionResult = CommandRun { .. } | FileWritten { .. } | ... | ConfirmationRequir
 
 **Two-level confirmation:**
 
-1. **Plan-level** — Main stream, BEFORE spawning any Impl:
-   Main receives a plan containing destructive actions → shows the plan summary to the user:
+1. **Plan-level** — main session, BEFORE spawning any Impl:
+   Session receives a plan containing destructive actions → shows the plan summary to the user:
    *"I understood your order as: delete X, Y, Z. Proceed?"*
-   This is about UNDERSTANDING, not execution. Does Main correctly understand the user's intent?
+   This is about UNDERSTANDING, not execution. Does Session correctly understand the user's intent?
 
 2. **Action-level** — Tools, BEFORE executing each destructive action:
    *"About to run: del /s /q C:\\project. Confirm?"*
@@ -149,6 +149,6 @@ Confirmation is required regardless of source.
 
 ## Open Questions
 
-- Replan mechanics: who rewrites the graph when a group is unrecoverable — Main stream
+- Replan mechanics: who rewrites the graph when a group is unrecoverable — main session
   regenerates the subgraph under the same group id?
 - Plan persistence: JSON on disk alongside the fact store (D3), same versioning rules?

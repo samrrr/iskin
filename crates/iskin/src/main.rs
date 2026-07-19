@@ -6,7 +6,7 @@
 //!   envelope protocol; see `docs/design/interface.md`). M2.3b wires
 //!   the server to the Conversation stream (`api::spawn_conversation_stream`),
 //!   a simple acknowledging loop — LLM intent decomposition and forwarding
-//!   to the Main stream arrive in M2.6.
+//!   to the main session arrive in M2.6.
 
 mod api;
 
@@ -372,7 +372,7 @@ fn build_orchestrator_components(
     // Shared SQLite LLM cache — one database, one connection per caller.
     let cache_db = prepare_cache_db(data_dir)?;
 
-    // Impl stream LLM caller (the worker that drives AgentCore).
+    // implementation session LLM caller (the worker that drives AgentCore).
     let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
 
     match impl_llm.stats() {

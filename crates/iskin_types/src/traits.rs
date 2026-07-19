@@ -155,12 +155,12 @@ pub trait Selector {
 }
 
 /// A stream — a running component of the IskIn architecture.
-/// See `docs/design/stream-model.md`: Conversation, Main, and Impl streams.
+/// See `docs/design/stream-model.md`: conversation, main, and implementation sessions.
 pub trait Stream: Send {
     /// Returns the stream's unique id.
     fn id(&self) -> StreamId;
 
-    /// Returns the kind (Conversation, Main, Impl).
+    /// Returns the kind (Conversation, MainSession, Implementation).
     fn kind(&self) -> StreamKind;
 
     /// Send a message to this stream.

@@ -1,7 +1,7 @@
 //! Shared mock implementations for `iskin_core` unit tests (TR1 type 1).
 //!
 //! All mocks are `Send` so the orchestrator can move them into its
-//! Impl worker thread.
+//! implementation worker thread.
 
 use std::collections::HashMap;
 use std::sync::Arc;

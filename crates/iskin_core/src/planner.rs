@@ -3,8 +3,8 @@
 //! M2.4b: simple — produces a linear chain inside a single root group.
 //! DAG/branching with parallel edges comes in M2.9.
 //!
-//! The Planner holds its own `LlmCaller` (separate from the Impl worker's)
-//! so the main stream can plan without borrowing the worker's LLM.
+//! The Planner holds its own `LlmCaller` (separate from the implementation worker's)
+//! so the main session can plan without borrowing the worker's LLM.
 
 use std::sync::Arc;
 
@@ -48,8 +48,8 @@ struct RawStep {
 
 /// Plans user intents into [`Plan`] graphs.
 ///
-/// Carries its own `LlmCaller` — the main stream uses this to call the LLM
-/// for planning, independently of the Impl worker's pipeline.
+/// Carries its own `LlmCaller` — the main session uses this to call the LLM
+/// for planning, independently of the implementation worker's pipeline.
 pub struct Planner {
     llm: Arc<dyn LlmCaller + Send + Sync>,
     limits: Arc<Limits>,

@@ -75,7 +75,7 @@ that only speak the chat protocol simply ignore these frame types.
 
 A new stream exists. `stream_type` is `"conversation"`, `"main"`, or
 `"impl"`. Long-lived streams (`conversation`, `main`) are created at server
-start; Impl streams (`impl_<leaf-id>`) appear per plan leaf.
+start; implementation sessions (`impl_<leaf-id>`) appear per plan leaf.
 
 ```
 { "type": "stream_status", "stream_id": "impl_s1", "status": "completed", "summary": "3 tests pass" }
@@ -90,7 +90,7 @@ A stream changed lifecycle status. `status` is `"created"`, `"running"`,
 ```
 
 Reasoning/thinking tokens the LLM produced before an answer. `step` is the
-step number within an Impl stream; omitted for Main-stream planning thoughts.
+step number within an implementation session; omitted for Session-stream planning thoughts.
 Requires a model that exposes reasoning output (DeepSeek `reasoning_content`);
 absent otherwise.
 
@@ -100,7 +100,7 @@ absent otherwise.
 
 An executed action within a stream. `action_type` is the action variant name
 (`ReadFile`, `WriteFile`, `ListDirectory`, `RunCommand`, `TaskSolved`,
-`InsufficientData`, `TaskFailed`) or `PlanCreated` for the Main stream.
+`InsufficientData`, `TaskFailed`) or `PlanCreated` for the main session.
 
 Rust source of truth: `StreamEvent` / `StreamEventStatus` in
 `iskin_types::stream`. Emission points live in `iskin_core::orchestrator`;

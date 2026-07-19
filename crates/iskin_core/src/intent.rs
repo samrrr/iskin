@@ -20,7 +20,7 @@ use iskin_types::{AssessmentLevel, AssessmentResult, DecomposedIntent};
 /// The result of intent decomposition.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IntentResult {
-    /// A concrete, self-contained intent ready for the Main stream.
+    /// A concrete, self-contained intent ready for the main session.
     Ready(DecomposedIntent),
     /// A clarification question to send back to the user.
     Clarify(String),
@@ -42,7 +42,7 @@ struct RawDecompositionResponse {
 /// questions (M2.6 single-call path).
 ///
 /// Carries its own `LlmCaller` — the Conversation stream uses this to call
-/// the LLM for intent decomposition, independently of the Impl worker and
+/// the LLM for intent decomposition, independently of the implementation worker and
 /// the Planner.
 pub struct IntentDecomposer {
     llm: std::sync::Arc<dyn LlmCaller + Send + Sync>,
@@ -150,7 +150,7 @@ fn parse_decomposition_response(text: &str) -> Result<RawDecompositionResponse, 
 /// The end-product decision of the two-stage pipeline.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DecomposerDecision {
-    /// Forward to Main — intent is clear enough.
+    /// Forward to the main session — intent is clear enough.
     Forward(DecomposedIntent),
     /// Ask the user a clarifying question.
     Clarify(String),
@@ -174,7 +174,7 @@ impl AssessmentDecision {
 /// Stage 1: **Assesses** the user message on five axes (clarity, completeness,
 /// correctness, consistency, actionability) via an LLM call.
 /// Stage 2: **Decides** — deterministic Rust code (no LLM) — whether to
-/// clarify the intent with the user or forward it to Main for planning.
+/// clarify the intent with the user or forward it to the main session for planning.
 ///
 /// Carries its own `LlmCaller` shared between the assessment call and the
 /// optional clarification call.

@@ -28,7 +28,7 @@ fn default_max_plan_depth() -> usize {
     DEFAULT_MAX_PLAN_DEPTH
 }
 
-/// Default cap on concurrent Impl streams (plan-model.md — M2.9).
+/// Default cap on concurrent implementation sessions (plan-model.md — M2.9).
 const DEFAULT_MAX_PARALLEL_IMPLS: usize = 4;
 
 fn default_max_parallel_impls() -> usize {
@@ -154,7 +154,7 @@ pub struct Limits {
     /// further decomposition is allowed.
     #[serde(default = "default_max_plan_depth")]
     pub max_plan_depth: usize,
-    /// Maximum number of Impl streams running concurrently (M2.9).
+    /// Maximum number of implementation sessions running concurrently (M2.9).
     /// Independent plan leaves spawn in parallel up to this cap.
     /// A value of 1 forces sequential fallback behaviour.
     #[serde(default = "default_max_parallel_impls")]

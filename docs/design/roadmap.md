@@ -43,39 +43,39 @@ Connect via WS client → send `{ "type": "send", ... }` → receive `{ "type": 
 ✅ DONE: `87d7496` (M2.3a orchestrator), `2d13271` (M2.3b WS→Conversation)
 
 `iskin_core` rewritten: not `run_once()`, but a stream orchestrator.
-- Conversation stream: receives message from API → queues to Main
-- Main stream: receives intent → (currently dummy, spawns one Impl)
-- Impl stream: wraps the current `run_once()` pipeline
+- conversation session: receives message from API → queues to Session
+- main session: receives intent → (currently dummy, spawns one Impl)
+- implementation session: wraps the current `run_once()` pipeline
 End-to-end: API → conversation → main → impl → response. Same hello-world, but through streams.
 
-## M2.4 — Planning in Main Stream
+## M2.4 — Planning in main session
 
 ✅ DONE: `f8f95f1` (M2.4a plan graph model), `42d4dde` (M2.4b Planner), fixes `19e6fb1`, `766bd8d`
 
 Implemented as the plan graph (see `plan-model.md`), not the flat step list below.
 
-Main stops being dumb. Receives intent → calls LLM → builds a `Plan` (list of steps).
+Session stops being dumb. Receives intent → calls LLM → builds a `Plan` (list of steps).
 Spawns Impl per step (sequential initially). Collects results. Decides: done / failed.
 
-## M2.5 — Pinned Context for Impl Streams
+## M2.5 — Pinned Context for implementation sessions
 
 ✅ DONE: `fe9197e`
 
 Selector at Impl-creation time pre-fills context with needed files.
 This context is marked uncompressable — survives context window compaction.
 
-## M2.6 — Intent Decomposition in Conversation Stream
+## M2.6 — Intent Decomposition in conversation session
 
 ✅ DONE: `1e8c579`, `4330f75` (DecomposedIntent type), fixes `21e12bb`. Superseded by Two-Stage Decomposer `35782cb` (see `decomposer.md`).
 
-Conversation calls LLM: turns vague user request → structured intent for Main.
+Conversation calls LLM: turns vague user request → structured intent for Session.
 Handles clarifications (multi-turn dialog).
 
 ## M2.7 — Failure Handling & User Reports
 
 ✅ DONE: `e8f22a1` (failure handling, escalation, destructive action confirmation)
 
-Impl fails (e.g. "clang not found") → Main receives failure → forms a clear report → Conversation → User.
+Impl fails (e.g. "clang not found") → Session receives failure → forms a clear report → Conversation → User.
 User decides next action.
 
 ## M2.8 — Web UI (separate mini-project, TypeScript)
@@ -84,11 +84,11 @@ User decides next action.
 
 Not part of the Rust workspace. Browser chat UI. Calls the HTTP API.
 
-## M2.9 — Parallel Impl Streams
+## M2.9 — Parallel implementation sessions
 
 ✅ DONE: `8cc52a5`, fixes `a8dfcca` (is_leaf_ready gate, parallel tests)
 
-Main spawns multiple Impl streams when plan steps are independent.
+Session spawns multiple implementation sessions when plan steps are independent.
 
 ---
 

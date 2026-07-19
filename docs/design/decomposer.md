@@ -1,7 +1,7 @@
 # Decomposer — Two-Stage Intent Understanding
 
 Stage 1: ASSESS the user message against concrete criteria.
-Stage 2: DECIDE — clarify the intent, or forward to Main for planning.
+Stage 2: DECIDE — clarify the intent, or forward to Session for planning.
 
 ## Stage 1 — Assessment (LLM call)
 
@@ -40,14 +40,14 @@ Output JSON:
 Rust code reads the assessment JSON and applies deterministic rules:
 
 - If `overall == "unclear"` OR any axis has level `"high"` → CLARIFY
-- Otherwise → FORWARD to Main
+- Otherwise → FORWARD to Session
 
 ### Clarify path
 - Call LLM with a clarification prompt: "The user said: {message}.
   The following is unclear: {unclear_axes}. Ask ONE specific question
   to resolve the ambiguity."
-- Return the question to the user via Conversation stream.
-- Do NOT forward to Main.
+- Return the question to the user via conversation session.
+- Do NOT forward to Session.
 
 ### Forward path
 - Build a `DecomposedIntent`:
@@ -55,7 +55,7 @@ Rust code reads the assessment JSON and applies deterministic rules:
   - `constraints`: extracted from assessment comments
   - `entities`: empty (M2.6 — entity extraction later)
   - `clarification_needed`: `None`
-- Forward to Main stream as IntentRequest.
+- Forward to main session as IntentRequest.
 
 ## Conversation history
 

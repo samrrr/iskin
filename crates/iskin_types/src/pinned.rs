@@ -1,13 +1,13 @@
-//! Pinned context — uncompressable context for Impl streams (M2.5).
+//! Pinned context — uncompressable context for implementation sessions (M2.5).
 //!
-//! The selector pre-fills an Impl stream's context at creation time with
+//! The selector pre-fills an implementation session's context at creation time with
 //! the files, instructions, and facts it needs. This context is marked
 //! uncompressable: it survives context-window compaction and is re-injected
-//! on every pipeline step, so the Impl stream can never forget it.
+//! on every pipeline step, so the implementation session can never forget it.
 
 use serde::{Deserialize, Serialize};
 
-/// Context that is pinned at the TOP of an Impl stream's context window.
+/// Context that is pinned at the TOP of an implementation session's context window.
 /// Survives compaction. Cannot be forgotten.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PinnedContext {

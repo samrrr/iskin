@@ -107,8 +107,8 @@ async fn snapshot_contains_long_lived_streams_before_any_events() {
     assert_eq!(conversation["lifecycle"], "pending");
 
     let main = &snapshot["streams"]["main"];
-    assert_eq!(main["label"], "Planning");
-    assert_eq!(main["stream_type"], "main");
+    assert_eq!(main["label"], "Main Session");
+    assert_eq!(main["stream_type"], "main_session");
     assert_eq!(main["lifecycle"], "pending");
 }
 
@@ -125,7 +125,7 @@ async fn snapshot_tracks_lifecycle_transitions() {
         .send(StreamEvent::StreamCreated {
             stream_id: "impl_s1".to_string(),
             label: "Write main.rs".to_string(),
-            stream_type: "impl".to_string(),
+            stream_type: "implementation".to_string(),
         })
         .expect("registry tracker must be subscribed");
     await_lifecycle(&mut client, "impl_s1", "created").await;
@@ -152,7 +152,10 @@ async fn snapshot_tracks_lifecycle_transitions() {
     send_text(&mut client, r#"{"type":"request_state"}"#).await;
     let snapshot = recv_state_snapshot(&mut client).await;
     assert_eq!(snapshot["streams"]["impl_s1"]["label"], "Write main.rs");
-    assert_eq!(snapshot["streams"]["impl_s1"]["stream_type"], "impl");
+    assert_eq!(
+        snapshot["streams"]["impl_s1"]["stream_type"],
+        "implementation"
+    );
 }
 
 /// A client that connects AFTER the events were broadcast — the exact bug
@@ -169,7 +172,7 @@ async fn late_connecting_client_recovers_state_from_snapshot() {
         .send(StreamEvent::StreamCreated {
             stream_id: "impl_s2".to_string(),
             label: "Refactor".to_string(),
-            stream_type: "impl".to_string(),
+            stream_type: "implementation".to_string(),
         })
         .expect("registry tracker must be subscribed");
     events
@@ -205,5 +208,8 @@ async fn status_without_creation_registers_placeholder_entry() {
     send_text(&mut client, r#"{"type":"request_state"}"#).await;
     let snapshot = recv_state_snapshot(&mut client).await;
     assert_eq!(snapshot["streams"]["impl_orphan"]["label"], "impl_orphan");
-    assert_eq!(snapshot["streams"]["impl_orphan"]["stream_type"], "impl");
+    assert_eq!(
+        snapshot["streams"]["impl_orphan"]["stream_type"],
+        "implementation"
+    );
 }

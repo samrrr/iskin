@@ -37,7 +37,7 @@ const CHARS_PER_TOKEN_ESTIMATE: usize = 4;
 ///
 /// # Thread safety
 ///
-/// The SQLite connection is protected by a `Mutex`. Multiple Impl streams
+/// The SQLite connection is protected by a `Mutex`. Multiple implementation sessions
 /// may call through the same cache layer simultaneously; multiple layers
 /// may share one database file (SQLite serialises writers).
 pub struct CacheLayer {

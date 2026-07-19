@@ -94,8 +94,8 @@ pub enum ActionResult {
     /// Termination: unrecoverable failure.
     TaskFailed(String),
     /// The action was NOT executed — the [`ToolExecutor`] classified it as
-    /// `DestructiveSuspicious` and returned this instead. The Impl stream
-    /// escalates to Main, which shows the [`reason`] to the user and
+    /// `DestructiveSuspicious` and returned this instead The implementation session
+    /// escalates to the main session, which shows the [`reason`] to the user and
     /// waits for confirmation before retrying.
     ConfirmationRequired {
         /// The action that was blocked.

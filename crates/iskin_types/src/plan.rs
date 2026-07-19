@@ -5,7 +5,7 @@
 //! atomic item and the only carrier of executable content; a [`PlanGroup`]
 //! is the union of its children with directed [`PlanEdge`]s expressing
 //! ordering between them. No edge between two children → they are
-//! independent → candidates for parallel Impl streams.
+//! independent → candidates for parallel implementation sessions.
 //!
 //! Derived things are NOT stored: group status ([`PlanGroup::is_done`]),
 //! node depth ([`Plan::depth`]), and leaf readiness
@@ -72,7 +72,7 @@ pub struct PlanLeaf {
 /// Execution status of a leaf.
 ///
 /// Terminal statuses are only `Done` and `Failed`. `Escalated` is NOT
-/// terminal: the Impl stream is suspended — context preserved — until new
+/// terminal: the implementation session is suspended — context preserved — until new
 /// data arrives, then the leaf goes back to `Running`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -81,7 +81,7 @@ pub enum LeafStatus {
     Running,
     Done,
     Failed,
-    /// Needs a decision or data from Main — the Impl stream does not
+    /// Needs a decision or data from the main session — the implementation session does not
     /// improvise past ambiguity; anything it cannot resolve goes up.
     Escalated {
         question: String,
@@ -90,7 +90,7 @@ pub enum LeafStatus {
 
 impl LeafStatus {
     /// True only for `Done` and `Failed` (plan-model.md: "Terminal statuses
-    /// are only Done and Failed"). `Escalated` suspends the Impl stream but
+    /// are only Done and Failed"). `Escalated` suspends the implementation session but
     /// does not end it.
     pub fn is_terminal(&self) -> bool {
         matches!(self, LeafStatus::Done | LeafStatus::Failed)
@@ -99,7 +99,7 @@ impl LeafStatus {
 
 /// Final outcome of a leaf — terminal the same way [`LeafStatus::Done`] and
 /// [`LeafStatus::Failed`] are terminal. Used in [`LeafResult`] for the
-/// summary report the Main stream produces.
+/// summary report the main session produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeafOutcome {
     Done,
@@ -110,7 +110,7 @@ pub enum LeafOutcome {
 /// Outcome of a leaf execution. `summary` is the LLM's self-report — the
 /// plan layer does not verify it (Tribunal territory, M3).
 ///
-/// Every completed leaf populates this structure so the Main stream can
+/// Every completed leaf populates this structure so the main session can
 /// produce a meaningful summary for the user (M2.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeafResult {

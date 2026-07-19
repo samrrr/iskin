@@ -1,7 +1,7 @@
-//! Stream model — the vocabulary of the three-stream architecture.
+//! Stream model — the vocabulary of the three-session architecture.
 //!
-//! See `docs/design/stream-model.md`: a Conversation stream talks to the user,
-//! a Main stream plans and delegates (never acts), and Impl streams execute
+//! See `docs/design/stream-model.md`: a conversation session talks to the user,
+//! a main session plans and delegates (never acts), and implementation sessions execute
 //! single plan steps with pinned context.
 
 use chrono::{DateTime, Utc};
@@ -10,16 +10,16 @@ use serde::{Deserialize, Serialize};
 /// Unique identifier for a stream instance.
 pub type StreamId = uuid::Uuid;
 
-/// The role of a stream in the IskIn architecture.
+/// The role of a session in the IskIn architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamKind {
     /// User conversation — receives messages, responds.
     Conversation,
     /// Orchestrator — plans, delegates, never acts.
-    Main,
+    MainSession,
     /// Worker — executes a single plan step with pinned context.
-    Impl,
+    Implementation,
 }
 
 /// A message flowing into or out of a stream.
@@ -60,7 +60,7 @@ pub enum StepResult {
 // ===== Stream lifecycle events (Web UI live view) =====
 
 /// Live stream lifecycle/progress event, fanned out to WS clients so the
-/// Web UI can show every stream (Conversation, Main, Impl) with thinking
+/// Web UI can show every stream (Conversation, MainSession, Implementation) with thinking
 /// blocks and actions in real time.
 ///
 /// Serialized with a `type` tag so it shares the WS envelope namespace
@@ -73,7 +73,7 @@ pub enum StreamEvent {
     StreamCreated {
         stream_id: String,
         label: String,
-        /// "conversation" | "main" | "impl".
+        /// "conversation" | "main_session" | "implementation".
         stream_type: String,
     },
     /// A stream changed status (running, completed, failed, escalated).
@@ -86,7 +86,7 @@ pub enum StreamEvent {
     Thinking {
         stream_id: String,
         content: String,
-        /// Step number within an Impl stream, when applicable.
+        /// Step number within an implementation session, when applicable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<usize>,
     },
@@ -222,7 +222,11 @@ mod tests {
         let json = serde_json::to_string(&StreamKind::Conversation).unwrap();
         assert_eq!(json, "\"conversation\"");
 
-        for kind in [StreamKind::Conversation, StreamKind::Main, StreamKind::Impl] {
+        for kind in [
+            StreamKind::Conversation,
+            StreamKind::MainSession,
+            StreamKind::Implementation,
+        ] {
             let serialized = serde_json::to_string(&kind).unwrap();
             let back: StreamKind = serde_json::from_str(&serialized).unwrap();
             assert_eq!(kind, back);
@@ -366,13 +370,13 @@ mod tests {
         let event = StreamEvent::StreamCreated {
             stream_id: "impl_s1".to_string(),
             label: "Write main.rs".to_string(),
-            stream_type: "impl".to_string(),
+            stream_type: "implementation".to_string(),
         };
         let json: serde_json::Value = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "stream_created");
         assert_eq!(json["stream_id"], "impl_s1");
         assert_eq!(json["label"], "Write main.rs");
-        assert_eq!(json["stream_type"], "impl");
+        assert_eq!(json["stream_type"], "implementation");
     }
 
     #[test]

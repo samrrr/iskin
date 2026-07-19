@@ -5,12 +5,12 @@
 //!
 //! Covered paths:
 //! - Test 1: happy path — user message → decomposer ready → planner 2-step
-//!   plan → Impl workers complete → success
+//!   plan → implementation workers complete → success
 //! - Test 2: clarification path — decomposer returns clarify → question
 //!   delivered to user, planner never called
 //! - Test 3: plan failure — planner returns plan with too many steps
 //!   (> max_group_children) → failure reported to user
-//! - Test 4: impl escalation — Impl worker produces an action that the tool
+//! - Test 4: implementation escalation — implementation worker produces an action that the tool
 //!   executor blocks → escalation question delivered to user
 //! - Test 5: prompt verification — decomposer receives the user message
 //! - Test 6: prompt verification — planner receives the goal string
@@ -266,10 +266,10 @@ const TWO_STEP_PLAN_JSON: &str = r#"{"goal": "Add unit tests for iskin_core", "s
     {"id": "s2", "description": "Run cargo test to verify all tests pass"}
 ]}"#;
 
-/// Impl LLM response: the task is done.
+/// implementation LLM response: the task is done.
 const IMPL_TASKSOLVED_JSON: &str = r#"{"action": {"TaskSolved": {"summary": "goal complete"}}, "expected_state": "goal complete"}"#;
 
-/// Impl LLM response: RunCommand that the EscalatingToolExecutor will block.
+/// implementation LLM response: RunCommand that the EscalatingToolExecutor will block.
 const IMPL_RUN_COMMAND_JSON: &str = r#"{"action": {"RunCommand": {"command": "rm -rf /tmp/cache"}}, "expected_state": "cache cleared"}"#;
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -829,7 +829,7 @@ async fn create_file_with_content_end_to_end() {
         false, // shell commands stay disabled — only WriteFile is needed
     );
 
-    // Impl worker script: write the file, then report the task solved.
+    // implementation worker script: write the file, then report the task solved.
     let write_file_transition = format!(
         r#"{{"action": {{"WriteFile": {{"path": "{CREATED_FILE_NAME}", "content": "{CREATED_FILE_CONTENT}"}}}}, "expected_state": "{CREATED_FILE_NAME} contains {CREATED_FILE_CONTENT}"}}"#
     );

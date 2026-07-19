@@ -5,8 +5,8 @@
 //! actual state verification. Wires everything through iskin_types traits.
 //! All knowledge of the whole system lives here and only here.
 //!
-//! The [`orchestrator`] module runs three streams (Conversation / Main /
-//! Impl) over tokio channels. The Impl stream is transcript-based: a
+//! The [`orchestrator`] module runs three sessions (conversation / main /
+//! implementation) over tokio channels. The implementation session is transcript-based: a
 //! persistent chat transcript accumulates model thinking and tool results,
 //! and the [`fact_feed`] drip-feeds relevant facts between turns (see
 //! `docs/design/fact-feed.md`).

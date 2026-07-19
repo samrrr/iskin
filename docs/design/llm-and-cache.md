@@ -146,7 +146,7 @@ stretch that follows, is the cost model.
 From `stream-model.md` / `fact-feed.md`, already decided:
 
 1. **Pinned context never compacts.** The system-guaranteed context at the top
-   of an Impl stream (goal, injected files, project context) is immutable and
+   of an implementation session (goal, injected files, project context) is immutable and
    survives every compaction. Compaction eats the transcript *middle*: oldest
    unpinned messages first.
 2. **The recent tail survives.** The model needs its latest actions to reason
@@ -211,7 +211,7 @@ step can be added later if practice shows facts alone lose too much.
 
 ## Open Questions
 
-- Exact high/low-water marks (config keys, per stream type?) — Main's
+- Exact high/low-water marks (config keys, per stream type?) — Session's
   transcript is long-lived and may need different thresholds than short Impl
   streams.
 - Should the `[compacted]` marker enumerate dropped tool calls ("you already

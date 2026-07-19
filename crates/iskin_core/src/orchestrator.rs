@@ -1,22 +1,22 @@
-//! Three-stream orchestrator — M2.3 (see `docs/design/stream-model.md`).
+//! Three-session orchestrator — M2.3 (see `docs/design/stream-model.md`).
 //!
-//! Wires three concurrent streams over tokio mpsc channels:
+//! Wires three concurrent sessions over tokio mpsc channels:
 //!
 //! ```text
-//! inbound ─▶ Conversation ─IntentRequest─▶ Main ─ImplJob─▶ Impl worker
-//! outbound ◀─ Conversation ◀─IntentOutcome─ Main ◀─StepResult─ (AgentCore loop)
+//! inbound ─▶ Conversation ─IntentRequest─▶ MainSession ─ImplementationJob─▶ Implementation worker
+//! outbound ◀─ Conversation ◀─IntentOutcome─ MainSession ◀─StepResult─ (AgentCore loop)
 //! ```
 //!
 //! - **Conversation** consumes [`InboundUserMessage`]s, forwards the intent
-//!   (M2.3: the raw text, decomposition comes in M2.6) to Main, and turns
-//!   Main's outcome into an [`OutboundAgentMessage`] (`resp_<uuid>`, per
+//!   (M2.3: the raw text, decomposition comes in M2.6) to the main session, and turns
+//!   the main session's outcome into an [`OutboundAgentMessage`] (`resp_<uuid>`, per
 //!   `docs/design/api-contract.md`).
-//! - **Main** plans and delegates, never acts. M2.3: dummy planning — one
-//!   [`ImplJob`] per intent, awaits its [`StepResult`], reports back
+//! - **MainSession** plans and delegates, never acts. M2.3: dummy planning — one
+//!   [`ImplementationJob`] per intent, awaits its [`StepResult`], reports back
 //!   (real planning comes in M2.4).
 //!   M2.9: with a planner, independent plan leaves execute concurrently
 //!   via `FuturesUnordered` up to [`Limits::max_parallel_impls`] cap.
-//! - **Impl** wraps the `AgentCore::run_once` pipeline in a feedback loop
+//! - **Implementation** wraps the `AgentCore::run_once` pipeline in a feedback loop
 //!   (pending facts → run_once → feedback fact → repeat) until the LLM
 //!   reports completion (`TaskSolved`) or the step cap is reached. Each
 //!   job runs on its own `spawn_blocking` task so independent leaves can
@@ -24,7 +24,7 @@
 //!
 //! Shutdown cascades through channel closure: when the binary drops the
 //! inbound sender or the outbound receiver, Conversation exits (which
-//! closes Main's channels, which closes the Impl worker's job channel).
+//! closes the main session's channels, which closes the implementation worker's job channel).
 //! Outbound-receiver drop is detected proactively by watching
 //! `outbound.closed()` in the idle select; while a message is in flight,
 //! a failed send also triggers clean shutdown. Every exit path logs its
@@ -64,7 +64,7 @@ use crate::planner::Planner;
 // ── Shared component wrappers (M2.9) ──────────────────────────────────────
 
 /// Thin adapter: wraps an `Arc<Mutex<Box<dyn FactStore>>>` so multiple
-/// Impl workers can share one store. Every method locks the mutex, which
+/// implementation workers can share one store. Every method locks the mutex, which
 /// serialises mutations but allows parallel reads when contention is low.
 struct SharedFactStore {
     inner: Arc<Mutex<Box<dyn FactStore + Send>>>,
@@ -98,7 +98,7 @@ impl FactStore for SharedFactStore {
 }
 
 /// Thin adapter: wraps an `Arc<Mutex<Box<dyn ToolExecutor>>>` so multiple
-/// Impl workers can share one executor.
+/// implementation workers can share one executor.
 struct SharedToolExecutor {
     inner: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
 }
@@ -113,7 +113,7 @@ impl ToolExecutor for SharedToolExecutor {
 }
 
 /// Maximum rounds of clarification before giving up and forwarding the
-/// raw user message to Main (P17 — avoid infinite clarification loops).
+/// raw user message to the main session (P17 — avoid infinite clarification loops).
 const MAX_CLARIFICATION_ROUNDS: usize = 3;
 
 /// Capacity of each internal stream-to-stream channel. Intents are
@@ -128,17 +128,17 @@ const RESPONSE_ID_PREFIX: &str = "resp_";
 /// Maximum characters of an action result quoted back into a feedback fact.
 const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 
-/// Pre-built components the orchestrator hands to its streams — the
-/// same set the Impl stream is wired from, plus knobs. Wrapped for concurrent
-/// access so multiple Impl workers can share one store / executor (M2.9).
+/// Pre-built components the orchestrator hands to its sessions — the
+/// same set the implementation session is wired from, plus knobs. Wrapped for concurrent
+/// access so multiple implementation workers can share one store / executor (M2.9).
 ///
 /// Mutable components (`FactStore`, `ToolExecutor`) are behind
 /// `Arc<Mutex<...>>`. Read-only components (`LlmCaller`, `Selector`,
 /// `EntityGraph`) are `Arc<dyn Trait + Send + Sync>` — cheaply cloned
 /// per worker.
 ///
-/// `planner` is optional: when set the Main stream decomposes intents
-/// into [`Plan`]s (M2.4b); when `None` the M2.3 dummy path (one ImplJob
+/// `planner` is optional: when set the main session decomposes intents
+/// into [`Plan`]s (M2.4b); when `None` the M2.3 dummy path (one ImplementationJob
 /// per intent) is used.
 pub struct OrchestratorComponents {
     pub fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
@@ -148,14 +148,14 @@ pub struct OrchestratorComponents {
     /// Entity every orchestrator-generated fact binds to (P25 — facts
     /// without entity bindings are invisible to the selector).
     pub session_entity: EntityId,
-    /// Hard cap on `run_once` iterations per Impl job. Comes from
+    /// Hard cap on `run_once` iterations per implementation job. Comes from
     /// configuration via the binary (P13 — no magic numbers in logic).
     pub max_impl_steps: usize,
     /// Optional planner for M2.4b. When `None`, the M2.3 dummy path
-    /// (one ImplJob per intent) is used.
+    /// (one ImplementationJob per intent) is used.
     pub planner: Option<Planner>,
     /// Optional intent decomposer for M2.6. When `None`, raw user text
-    /// is passed straight through to Main (M2.3 behavior). When `Some`,
+    /// is passed straight through to the main session (M2.3 behavior). When `Some`,
     /// the Conversation stream decomposes the request before Main sees it.
     pub intent_decomposer: Option<IntentDecomposer>,
     /// Optional two-stage decomposer for M3. When `Some`, takes precedence
@@ -168,18 +168,18 @@ pub struct OrchestratorComponents {
     /// clients (Web UI). `None` disables emission (tests, CLI mode).
     pub stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
     /// Optional LLM caller for FactFeed query generation (fact-feed.md).
-    /// When `None`, the transcript-based Impl loop falls back to the
+    /// When `None`, the transcript-based implementation loop falls back to the
     /// old stateless path.
     pub query_llm: Arc<dyn LlmCaller + Send + Sync>,
 }
 
-/// The three-stream orchestrator. Constructed once, then consumed by
-/// [`Orchestrator::run`], which drives all three streams to completion.
+/// The three-session orchestrator. Constructed once, then consumed by
+/// [`Orchestrator::run`], which drives all three sessions to completion.
 pub struct Orchestrator {
     components: OrchestratorComponents,
 }
 
-/// Conversation → Main: one decomposed intent (M2.3: the raw user text;
+/// Conversation → MainSession: one decomposed intent (M2.3: the raw user text;
 /// M2.6: the decomposer's cleaned-up intent).
 struct IntentRequest {
     /// Id of the inbound user message this intent came from, used to
@@ -190,21 +190,21 @@ struct IntentRequest {
     entities: Vec<EntityId>,
 }
 
-/// Main → Conversation: the outcome of pursuing one intent.
+/// MainSession → Conversation: the outcome of pursuing one intent.
 struct IntentOutcome {
     /// Echo of [`IntentRequest::inbound_message_id`].
     inbound_message_id: String,
     step_result: StepResult,
 }
 
-/// Main → Impl: one unit of work for the Impl pipeline.
-struct ImplJob {
+/// MainSession → Implementation: one unit of work for the implementation pipeline.
+struct ImplementationJob {
     goal: Goal,
     /// Uncompressable context for this job (M2.5). When set, its facts are
     /// re-injected on every `run_once` step and its instructions/files are
     /// pinned at the top of every prompt — they survive compaction.
     pinned: Option<iskin_types::pinned::PinnedContext>,
-    /// Stream id used for Web UI stream events (`impl_<leaf>`); `None`
+    /// Session id used for Web UI stream events (`impl_<leaf>`); `None`
     /// disables per-step event emission for this job.
     stream_id: Option<String>,
 }
@@ -218,10 +218,10 @@ fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: Str
     }
 }
 
-/// Send a terminal [`StreamEvent::StreamStatus`] for an Impl stream.
+/// Send a terminal [`StreamEvent::StreamStatus`] for an implementation session.
 ///
 /// Wire this before every `return` in [`execute_impl_job_inner`] so the Web
-/// UI can transition the stream icon from a pulsing "running" state to a
+/// UI can transition the session icon from a pulsing "running" state to a
 /// terminal state (`completed`, `failed`, or `escalated`).
 fn send_terminal_status(
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
@@ -260,14 +260,14 @@ impl Orchestrator {
     ///
     /// # Panics
     ///
-    /// Panics if `max_impl_steps` is zero — an Impl stream that may take no
+    /// Panics if `max_impl_steps` is zero — an implementation session that may take no
     /// steps can never make progress, so construction fails fast (P17)
     /// instead of producing an orchestrator that fails every job.
     pub fn new(components: OrchestratorComponents) -> Self {
         assert!(
             components.max_impl_steps > 0,
             "OrchestratorComponents::max_impl_steps must be at least 1 — \
-             a zero step cap means no Impl job can ever run"
+             a zero step cap means no implementation job can ever run"
         );
         Self { components }
     }
@@ -299,8 +299,8 @@ impl Orchestrator {
             stream_event_tx.as_ref(),
             StreamEvent::StreamCreated {
                 stream_id: "main".to_string(),
-                label: "Planning".to_string(),
-                stream_type: "main".to_string(),
+                label: "Main Session".to_string(),
+                stream_type: "main_session".to_string(),
             },
         );
         let planner = self.components.planner.take().map(Arc::new);
@@ -308,7 +308,7 @@ impl Orchestrator {
         let two_stage_decomposer = self.components.two_stage_decomposer.take().map(Arc::new);
         let session_entity = self.components.session_entity;
 
-        // Shared components: Arc so each Impl worker can clone cheaply (M2.9).
+        // Shared components: Arc so each implementation worker can clone cheaply (M2.9).
         let shared = Arc::new(SharedComponents {
             fact_store: self.components.fact_store,
             llm_caller: self.components.llm_caller,
@@ -329,7 +329,7 @@ impl Orchestrator {
             two_stage_decomposer,
             shared.stream_event_tx.clone(),
         );
-        let main = run_main_stream(
+        let main = run_main_session(
             intent_receiver,
             outcome_sender,
             shared,
@@ -342,8 +342,8 @@ impl Orchestrator {
     }
 }
 
-/// Conversation stream: user I/O. Receives inbound messages, delegates each
-/// to Main as an intent, and answers with exactly one outbound message per
+/// Conversation session: user I/O. Receives inbound messages, delegates each
+/// to the main session as an intent, and answers with exactly one outbound message per
 /// inbound message. Never works on the task itself.
 async fn run_conversation_stream(
     mut inbound: mpsc::Receiver<InboundUserMessage>,
@@ -388,7 +388,7 @@ async fn run_conversation_stream(
                 }
             },
             () = intent_sender.closed() => {
-                                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while idle; shutting down");
+                                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while idle; shutting down");
                 persist_transcript("conversation", &transcript);
                 return;
             },
@@ -421,7 +421,7 @@ async fn run_conversation_stream(
             },
         );
 
-        // M3/M2.6: decompose the user request before forwarding to Main.
+        // M3/M2.6: decompose the user request before forwarding to the main session.
         // Precedence: M3 two-stage > M2.6 single-call > raw text.
         let (intent_text, entities) = if let Some(ref decomposer) = two_stage_decomposer {
             history.push(user_message.text.clone());
@@ -456,8 +456,7 @@ async fn run_conversation_stream(
                 });
                 transcript.push(TranscriptEntry {
                     role: TranscriptRole::ModelThinking,
-                    content: "Decomposer unavailable — falling back to raw forwarding."
-                        .to_string(),
+                    content: "Decomposer unavailable — falling back to raw forwarding.".to_string(),
                     timestamp: current_unix_timestamp(),
                     injected_fact_ids: vec![],
                 });
@@ -483,7 +482,7 @@ async fn run_conversation_stream(
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached BEFORE calling clarify — skip the LLM
                         // call that would generate a question we can't use.
-                        iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
+                        iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
                         transcript.push(TranscriptEntry {
                             role: TranscriptRole::System,
                             content: format!(
@@ -517,8 +516,7 @@ async fn run_conversation_stream(
                             Ok(question) => {
                                 if question.is_empty()
                                     || transcript.entries.iter().any(|e| {
-                                        e.role == TranscriptRole::Model
-                                            && e.content == question
+                                        e.role == TranscriptRole::Model && e.content == question
                                     })
                                 {
                                     // Empty or duplicate question — fall
@@ -543,8 +541,7 @@ async fn run_conversation_stream(
                                         injected_fact_ids: vec![],
                                     });
                                     history.push(format!("Agent: {question}"));
-                                    let response =
-                                        build_clarification_response(&question);
+                                    let response = build_clarification_response(&question);
                                     if outbound.send(response).await.is_err() {
                                         iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
                                         persist_transcript("conversation", &transcript);
@@ -677,8 +674,8 @@ async fn run_conversation_stream(
                     });
                     if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
                         // Cap reached — give up clarifying, forward the raw
-                        // message to Main instead (P17).
-                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to Main", MAX_CLARIFICATION_ROUNDS);
+                        // message to the main session instead (P17).
+                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
                         transcript.push(TranscriptEntry {
                             role: TranscriptRole::System,
                             content: format!(
@@ -723,7 +720,7 @@ async fn run_conversation_stream(
             });
             transcript.push(TranscriptEntry {
                 role: TranscriptRole::ModelThinking,
-                content: "No decomposer active — forwarding raw message to Main for planning."
+                content: "No decomposer active — forwarding raw message to the main session for planning."
                     .to_string(),
                 timestamp: current_unix_timestamp(),
                 injected_fact_ids: vec![],
@@ -738,22 +735,22 @@ async fn run_conversation_stream(
         };
 
         // Record the forwarding as a tool call — same semantics as
-        // WriteFile/RunCommand in Impl streams.
+        // WriteFile/RunCommand in implementation sessions.
         transcript.push(TranscriptEntry {
             role: TranscriptRole::Tool,
-            content: format!("Sent to Main: {}", intent_text),
+            content: format!("Sent to main session: {}", intent_text),
             timestamp: current_unix_timestamp(),
             injected_fact_ids: vec![],
         });
 
         if intent_sender.send(request).await.is_err() {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated while forwarding intent for message '{}'; shutting down", user_message.id);
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
             persist_transcript("conversation", &transcript);
             return;
         }
 
         let Some(outcome) = outcome_receiver.recv().await else {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main stream terminated before reporting outcome for message '{}'; shutting down", user_message.id);
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated before reporting outcome for message '{}'; shutting down", user_message.id);
             persist_transcript("conversation", &transcript);
             return;
         };
@@ -766,7 +763,7 @@ async fn run_conversation_stream(
             return;
         }
 
-        // Record the Main stream's outcome in the transcript.
+        // Record the main session's outcome in the transcript.
         let result_desc = match &outcome.step_result {
             StepResult::Success { description, .. } => format!("Result: {description}"),
             StepResult::Failure {
@@ -819,16 +816,16 @@ fn format_decomposed_intent(intent: &iskin_types::DecomposedIntent) -> String {
     }
 }
 
-/// Main stream: plans and delegates, never acts (it has no tool access —
+/// main session: plans and delegates, never acts (it has no tool access —
 /// the ToolExecutor is shared via [`SharedComponents`]).
 ///
 /// When `planner` is `Some`, the M2.4b path decomposes each intent into a
 /// [`Plan`](Plan) and executes its leaves — sequentially when all leaves
 /// are chained or `max_parallel_impls == 1`, concurrently when leaves are
 /// independent (M2.9).
-/// When `planner` is `None`, the M2.3 dummy path creates one ImplJob per
+/// When `planner` is `None`, the M2.3 dummy path creates one ImplementationJob per
 /// intent.
-async fn run_main_stream(
+async fn run_main_session(
     mut intent_receiver: mpsc::Receiver<IntentRequest>,
     outcome_sender: mpsc::Sender<IntentOutcome>,
     shared: Arc<SharedComponents>,
@@ -837,7 +834,7 @@ async fn run_main_stream(
 ) {
     let mut next_goal_number: u64 = 1;
 
-    // Unified transcript for the Main stream — planning, dispatch, and
+    // Unified transcript for the main session — planning, dispatch, and
     // results are recorded.
     let now = current_unix_timestamp();
     let mut transcript = Transcript {
@@ -855,7 +852,7 @@ async fn run_main_stream(
             received = intent_receiver.recv() => match received {
                 Some(intent) => intent,
                 None => {
-                                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::main] conversation stream closed; shutting down");
+                                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::main_session] conversation stream closed; shutting down");
                     persist_transcript("main", &transcript);
                     return;
                 }
@@ -937,7 +934,7 @@ async fn run_main_stream(
             step_result,
         };
         if outcome_sender.send(outcome).await.is_err() {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::main] conversation stream closed while reporting outcome; shutting down");
+            iskin_logger::log!(LogLevel::Warning, "[orchestrator::main_session] conversation stream closed while reporting outcome; shutting down");
             return;
         }
     }
@@ -967,7 +964,7 @@ async fn execute_plan_leaves(
         _ => {
             iskin_logger::log!(
                 LogLevel::Critical,
-                "[orchestrator::main] root is not a group in planner output; bug in Planner::plan"
+                "[orchestrator::main_session] root is not a group in planner output; bug in Planner::plan"
             );
             return Some(StepResult::Failure {
                 description: "Planning failed: malformed plan graph".to_string(),
@@ -1013,7 +1010,7 @@ async fn execute_plan_leaves(
                 StreamEvent::StreamCreated {
                     stream_id: leaf_stream_id.clone(),
                     label: leaf_goal.clone(),
-                    stream_type: "impl".to_string(),
+                    stream_type: "implementation".to_string(),
                 },
             );
             emit_stream_event(
@@ -1033,7 +1030,7 @@ async fn execute_plan_leaves(
 
             tokio::task::spawn_blocking(move || {
                 let pinned_goal = step_goal.clone();
-                let job = ImplJob {
+                let job = ImplementationJob {
                     goal: Goal {
                         id: GoalId(current_goal_number),
                         statement: step_goal,
@@ -1061,13 +1058,14 @@ async fn execute_plan_leaves(
             Err(recv_error) => {
                 iskin_logger::log!(
                     LogLevel::Error,
-                    "[orchestrator::main] Impl worker dropped its oneshot sender: {recv_error}"
+                    "[orchestrator::main_session] implementation worker dropped its oneshot sender: {recv_error}"
                 );
                 // The blocking task panicked. Since we don't know which leaf
                 // it was, we can't mark it as failed. Report the failure
                 // and break.
-                first_failure =
-                    Some("An Impl worker panicked before reporting its result".to_string());
+                first_failure = Some(
+                    "An implementation worker panicked before reporting its result".to_string(),
+                );
                 break;
             }
         };
@@ -1292,7 +1290,7 @@ fn set_leaf_result(
     }
 }
 
-/// Get the goal text of a leaf node (for display in ImplJob goals).
+/// Get the goal text of a leaf node (for display in ImplementationJob goals).
 fn leaf_goal_text(
     nodes: &std::collections::HashMap<PlanNodeId, PlanNode>,
     leaf_id: &PlanNodeId,
@@ -1302,7 +1300,7 @@ fn leaf_goal_text(
         _ => {
             iskin_logger::log!(
                 LogLevel::Critical,
-                "[orchestrator::main] leaf '{}' not found in plan nodes; bug in Planner::plan",
+                "[orchestrator::main_session] leaf '{}' not found in plan nodes; bug in Planner::plan",
                 leaf_id.0
             );
             leaf_id.0.clone()
@@ -1310,10 +1308,10 @@ fn leaf_goal_text(
     }
 }
 
-/// Components shared across parallel Impl workers (M2.9).
+/// Components shared across parallel implementation workers (M2.9).
 ///
 /// Each `spawn_blocking` task receives a clone of this `Arc` and
-/// constructs its own transcript-based Impl loop.
+/// constructs its own transcript-based implementation loop.
 struct SharedComponents {
     fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
@@ -1346,7 +1344,7 @@ impl SharedComponents {
     }
 }
 
-/// Build the PinnedContext for an ImplJob — injects the system prompt
+/// Build the PinnedContext for an ImplementationJob — injects the system prompt
 /// (action selection instructions + JSON format specification).
 fn build_impl_pinned(goal: &str) -> iskin_types::pinned::PinnedContext {
     let instructions = render_core_prompt(goal, "(none)", ACTIONS_DESCRIPTION);
@@ -1357,7 +1355,7 @@ fn build_impl_pinned(goal: &str) -> iskin_types::pinned::PinnedContext {
     }
 }
 
-/// M2.3 dummy path: one ImplJob per intent.
+/// M2.3 dummy path: one ImplementationJob per intent.
 async fn pursue_dummy_intent(
     intent_text: &str,
     shared: &SharedComponents,
@@ -1376,7 +1374,7 @@ async fn pursue_dummy_intent(
         StreamEvent::StreamCreated {
             stream_id: stream_id.clone(),
             label: goal.statement.clone(),
-            stream_type: "impl".to_string(),
+            stream_type: "implementation".to_string(),
         },
     );
     emit_stream_event(
@@ -1389,7 +1387,7 @@ async fn pursue_dummy_intent(
 
     let _session_entity = shared.session_entity;
     let pinned_goal = goal.statement.clone();
-    let job = ImplJob {
+    let job = ImplementationJob {
         goal,
         pinned: Some(build_impl_pinned(&pinned_goal)),
         stream_id: Some(stream_id),
@@ -1402,7 +1400,7 @@ async fn pursue_dummy_intent(
     handle.await.ok()
 }
 
-/// Execute one ImplJob through the transcript-based loop with incremental
+/// Execute one ImplementationJob through the transcript-based loop with incremental
 /// FactFeed (per `docs/design/fact-feed.md`).
 ///
 /// The pipeline per step:
@@ -1414,7 +1412,7 @@ async fn pursue_dummy_intent(
 /// 6. Execute the tool.
 /// 7. Add tool result to the transcript.
 /// 8. Check for termination (TaskSolved / InsufficientData / TaskFailed).
-fn execute_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
+fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepResult {
     let tool_executor = SharedToolExecutor {
         inner: Arc::clone(&shared.tool_executor),
     };
@@ -1434,7 +1432,7 @@ fn execute_impl_job(shared: &SharedComponents, job: ImplJob) -> StepResult {
     )
 }
 
-/// Transcript-based Impl loop with incremental FactFeed — per fact-feed.md.
+/// Transcript-based implementation loop with incremental FactFeed — per fact-feed.md.
 ///
 /// Replaces the stateless `run_once` prompt-rebuild loop with a persistent
 /// chat transcript where facts are drip-fed as system messages between turns.
@@ -1454,7 +1452,7 @@ fn execute_impl_job_inner(
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
     mut tool_executor: SharedToolExecutor,
     fact_store: SharedFactStore,
-    job: ImplJob,
+    job: ImplementationJob,
     session_entity: EntityId,
     max_impl_steps: usize,
     limits: Arc<Limits>,
@@ -1558,7 +1556,7 @@ fn execute_impl_job_inner(
                     "[orchestrator::transcript] step {step}: storage failure, aborting: {e}"
                 );
                 let result = StepResult::Failure {
-                    description: "Impl stream aborted on a storage failure".to_string(),
+                    description: "implementation session aborted on a storage failure".to_string(),
                     reason: e.to_string(),
                     recoverable: false,
                 };
@@ -1773,7 +1771,7 @@ fn execute_impl_job_inner(
         // Confirmation check.
         if let ActionResult::ConfirmationRequired { ref reason, .. } = action_result {
             let description = format!(
-                "Impl needs confirmation at step {step}: {}",
+                "Implementation needs confirmation at step {step}: {}",
                 action_summary(action)
             );
             let question = format!(
@@ -1865,7 +1863,7 @@ fn build_clarification_response(question: &str) -> OutboundAgentMessage {
     }
 }
 
-/// Turn an Impl outcome into the user-facing response message
+/// Turn an implementation outcome into the user-facing response message
 /// (`resp_<uuid>`, per `docs/design/api-contract.md`).
 fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
     let text = match step_result {
@@ -1932,7 +1930,7 @@ fn action_summary(action: &Action) -> String {
     }
 }
 
-/// Write the Impl stream transcript to `data/transcripts/<stream_id>/transcript.json`.
+/// Write the implementation session transcript to `data/transcripts/<stream_id>/transcript.json`.
 fn persist_transcript(stream_id: &str, transcript: &Transcript) {
     let Some(paths) = iskin_config::try_paths() else {
         iskin_logger::log!(
@@ -2538,7 +2536,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        // Planner returns a 2-step plan, the Impl LLM returns TaskSolved for
+        // Planner returns a 2-step plan, the implementation LLM returns TaskSolved for
         // every step — so both steps succeed and the plan completes.
         let orchestrator = make_orchestrator_with_planner(
             Arc::new(MockLlmCaller::new(TWO_STEP_PLAN_JSON)),
@@ -2615,13 +2613,13 @@ mod tests {
         assert!(created_ids.contains(&"impl_s1"), "got: {created_ids:?}");
         assert!(created_ids.contains(&"impl_s2"), "got: {created_ids:?}");
 
-        // The Main stream reported planning + plan creation.
+        // The main session reported planning + plan creation.
         assert!(
             events.iter().any(|event| matches!(
                 event,
                 StreamEvent::Thinking { stream_id, .. } if stream_id == "main"
             )),
-            "main stream must emit a planning Thinking event"
+            "main session must emit a planning Thinking event"
         );
         assert!(
             events.iter().any(|event| matches!(
@@ -2629,10 +2627,10 @@ mod tests {
                 StreamEvent::Action { stream_id, action_type, .. }
                     if stream_id == "main" && action_type == "PlanCreated"
             )),
-            "main stream must emit a PlanCreated action"
+            "main session must emit a PlanCreated action"
         );
 
-        // Each Impl leaf reported an action and a completed status.
+        // Each implementation leaf reported an action and a completed status.
         for leaf in ["impl_s1", "impl_s2"] {
             assert!(
                 events.iter().any(|event| matches!(
@@ -2707,7 +2705,7 @@ mod tests {
         }
         assert!(
             !impl_thinking.is_empty(),
-            "impl streams must forward LLM reasoning as Thinking events"
+            "implementation sessions must forward LLM reasoning as Thinking events"
         );
         assert_eq!(impl_thinking[0].1, "I should mark the task solved");
         assert_eq!(impl_thinking[0].2, Some(1));
@@ -2750,8 +2748,8 @@ mod tests {
 
     // ── pinned context tests (M2.5) ──────────────────────────────────
 
-    fn make_pinned_job(pinned: Option<iskin_types::pinned::PinnedContext>) -> ImplJob {
-        ImplJob {
+    fn make_pinned_job(pinned: Option<iskin_types::pinned::PinnedContext>) -> ImplementationJob {
+        ImplementationJob {
             goal: Goal {
                 id: GoalId(1),
                 statement: "test goal".to_string(),
@@ -2874,7 +2872,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        // Decomposer returns Ready, Impl returns TaskSolved — the decomposed
+        // Decomposer returns Ready, Implementation returns TaskSolved — the decomposed
         // intent reaches Main and the job completes.
         let orchestrator = make_orchestrator_with_intent_decomposer(
             Arc::new(MockLlmCaller::new(DECOMPOSE_READY_JSON)),
@@ -2889,7 +2887,7 @@ mod tests {
             .expect("orchestrator must accept inbound messages");
 
         let response = receive_response(&mut outbound_receiver).await;
-        // The Impl worker received the decomposed intent (not the raw text)
+        // The implementation worker received the decomposed intent (not the raw text)
         // and completed successfully.
         assert!(
             response.text.contains("goal complete"),
@@ -2911,7 +2909,7 @@ mod tests {
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
         // Decomposer returns Clarify — the question must go directly to the
-        // user and the Impl LLM must never be called.
+        // user and the implementation LLM must never be called.
         let orchestrator = make_orchestrator_with_intent_decomposer(
             Arc::new(MockLlmCaller::new(DECOMPOSE_CLARIFY_JSON)),
             Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
@@ -2948,7 +2946,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        // No decomposer — the raw user text goes straight to Main. This is
+        // No decomposer — the raw user text goes straight to the main session. This is
         // the existing M2.3 behavior that M2.6 preserves.
         let orchestrator = make_orchestrator(
             Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
@@ -3372,7 +3370,7 @@ mod tests {
 
     // ── M2.7 failure & escalation tests ─────────────────────────────
 
-    /// An Impl LLM that always returns WriteFile (never a termination action), plus a
+    /// An implementation LLM that always returns WriteFile (never a termination action), plus a
     /// MockToolExecutor that returns ConfirmationRequired for RunCommand.
     /// This simulates a leaf that escalates due to a blocked action.
     struct EscalatingLlmCaller;
@@ -3605,7 +3603,7 @@ mod tests {
         });
         let mut tool_executor = ConfirmingToolExecutor;
 
-        let job = ImplJob {
+        let job = ImplementationJob {
             goal: Goal {
                 id: GoalId(100),
                 statement: "test confirmation".to_string(),
@@ -3794,7 +3792,7 @@ mod tests {
             main_path.display()
         );
 
-        // Use a fixed impl stream id — the dummy path always produces impl_1.
+        // Use a fixed implementation session id — the dummy path always produces impl_1.
         let impl_path = data_dir.join("transcripts/impl_1/transcript.json");
         assert!(
             impl_path.exists(),
@@ -3958,7 +3956,7 @@ mod tests {
         );
 
         let transcripts_dir = data_dir.join("transcripts");
-        // Use a fixed impl stream id — the dummy path always produces impl_1.
+        // Use a fixed implementation session id — the dummy path always produces impl_1.
         let impl_path = transcripts_dir.join("impl_1/transcript.json");
         assert!(
             impl_path.exists(),
@@ -3977,9 +3975,11 @@ mod tests {
             .iter()
             .any(|e| e["role"] == "System" && e["content"].as_str().unwrap().contains("Clarity")));
         assert!(entries.iter().any(|e| e["role"] == "ModelThinking"));
-        assert!(entries.iter().any(
-            |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("Sent to Main")
-        ));
+        assert!(entries.iter().any(|e| e["role"] == "Tool"
+            && e["content"]
+                .as_str()
+                .unwrap()
+                .contains("Sent to main session")));
         assert!(entries.iter().any(
             |e| e["role"] == "Tool" && e["content"].as_str().unwrap().contains("goal complete")
         ));
