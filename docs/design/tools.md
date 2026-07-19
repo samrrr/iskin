@@ -92,27 +92,35 @@ The model sees this in its next `messages` and self-corrects.
 | Tool | Arguments | Description |
 |------|-----------|-------------|
 | `send_message` | `text: String (required)` | Send a message to the user |
-| `clarify` | `question: String (required)` | Ask the user a clarifying question |
+
+Only needs `text` — the conversation session has exactly one communication path: to the user.
+No target parameter needed.
 
 ### 3.2 Main Session Tools
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `send_message` | `text: String (required)` | Send a message to the user (via conversation session) |
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` (routes to conversation session → user) or a session_id of a specific implementation session (sends clarification/data to that Impl). |
 | `create_plan` | `goal: String (required)` | Create a plan from an intent |
 | `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session |
 | `sleep` | — | Go Passive, wait for implementation sessions to report |
+
+The main session MUST specify who the message goes to. It cannot blindly send — it must
+name the target: `"user"` or a concrete Impl session ID.
 
 ### 3.3 Implementation Session Tools
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `send_message` | `text: String (required)` | Report to main session |
+| `report_to_main` | `text: String (required)` | Send a report, question, or clarification to the main session. Always goes to Main — no target parameter needed. Covers: success reports, failure reports, escalation questions ("I'm stuck, need clarification"), and progress updates. |
 | `read_file` | `path: Path (required)` | Read a file from disk |
 | `write_file` | `path: Path (required)`, `content: String (required)` | Write a file to disk |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command |
 | `delete_file` | `path: Path (required)` | Delete a file (moves to trash) |
-| `escalate` | `question: String (required)` | Escalate to main session — "I'm stuck, need clarification" |
+
+There is no generic `send_message` or `escalate` for implementation sessions —
+`report_to_main` covers all communication with the main session. An Impl session
+never talks to the user or to other Impl sessions directly.
 
 ### 3.4 Future Tools (M4+)
 
