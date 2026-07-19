@@ -426,13 +426,13 @@ fn build_orchestrator_components(
     )));
 
     // M3.4: load sessions from disk on startup.
-    let mut session_registry = iskin_types::session::SessionRegistry::load_from_disk(data_dir)
+    let mut session_registry = iskin_session::SessionRegistry::load_from_disk(data_dir)
         .unwrap_or_else(|err| {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
                 "cannot load sessions from disk: {err}; starting with empty registry"
             );
-            iskin_types::session::SessionRegistry::new()
+            iskin_session::SessionRegistry::new()
         });
 
     // Load system prompts from .md files in prompts_dir (M3.6).

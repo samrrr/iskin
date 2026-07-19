@@ -9,11 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iskin_prompts::SystemPrompts;
-use iskin_types::session::{persist_session_to_disk, Session, SessionId, SessionKind};
+use iskin_session::{persist_session_to_disk, Session, SessionId, SessionKind};
+use iskin_session::MessageVariant;
 use iskin_types::SessionState;
 
 /// Re-export the registry for convenience.
-pub use iskin_types::session::SessionRegistry;
+pub use iskin_session::SessionRegistry;
 
 /// Ensure the orchestrator's permanent sessions (Conversation and Main)
 /// exist in the registry, creating them if they don't.
@@ -76,7 +77,7 @@ pub async fn create_impl_session(
         SessionState::Passive,
     );
     session.system_prompt = prompts.impl_template.clone();
-    session.push(iskin_types::MessageVariant::System {
+    session.push(MessageVariant::System {
         text: format!("GOAL: {goal}"),
     });
     let ptr = registry.insert(session);
@@ -134,7 +135,7 @@ mod tests {
             SessionState::Active,
         );
         session.system_prompt = "custom prompt".to_string();
-        session.push(iskin_types::MessageVariant::User {
+        session.push(MessageVariant::User {
             text: "existing message".into(),
         });
         registry.insert(session);

@@ -105,7 +105,7 @@ impl Transcript {
 mod tests {
     use super::*;
     use crate::session::FactItem;
-    use crate::FactId;
+    use iskin_types::FactId;
 
     #[test]
     fn transcript_render_includes_goal_and_entries_in_order() {

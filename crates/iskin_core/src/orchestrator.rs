@@ -46,18 +46,18 @@ use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
 use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
-use iskin_types::session::{
-    compact_session, persist_session_to_disk, session_needs_compaction, Session, SessionId,
-    SessionKind, SessionRegistry,
+use iskin_session::{
+    compact_session, persist_session_to_disk, session_needs_compaction, FactItem, Message,
+    MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
+    SessionRegistry, Transcript,
 };
 use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, FactItem, Goal, GoalId,
-    IskinError, Message, MessageVariant, PinnedData, PinnedDataKind, StepResult, Timestamp,
-    Transcript,
+    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId,
+    IskinError, StepResult, Timestamp,
 };
 
 use crate::fact_feed::FactFeed;
@@ -224,7 +224,7 @@ struct ImplementationJob {
     /// M3.6: when set, this job continues a previous implementation session
     /// that escalated. The old transcript messages are pre-populated and the
     /// user's response is appended, so the LLM sees full context.
-    resume_from: Option<iskin_types::session::Session>,
+    resume_from: Option<Session>,
     /// M3.6: the user's response to the escalation, injected into the
     /// resumed transcript after the resumption marker so the LLM sees it.
     user_response: Option<String>,
@@ -413,6 +413,9 @@ async fn run_conversation_stream(
         ],
         pinned: vec![],
     };
+
+    // Persist the session skeleton to disk before any LLM call.
+    persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
 
     loop {
         let user_message = tokio::select! {
@@ -850,6 +853,9 @@ async fn run_main_session(
         )],
         pinned: vec![],
     };
+
+    // Persist the session skeleton to disk before any LLM call.
+    persist_transcript("main", &transcript, &shared.session_registry, &shared.data_dir, &shared.limits);
 
     loop {
         let intent = tokio::select! {
@@ -1427,7 +1433,7 @@ fn save_impl_session_for_resume(
     let stream_id = job.stream_id.clone()?;
 
     // Build a Session from the transcript.
-    let mut session = transcript_to_session(&stream_id, transcript);
+    let mut session = Session::from_transcript(&stream_id, transcript);
 
     // Set system prompt from pinned context.
     if let Some(pinned) = &job.pinned {
@@ -1828,6 +1834,8 @@ fn execute_impl_job_inner(
                 state: SessionState::Passive,
             },
         );
+        // Persist the session skeleton (GOAL + system prompt) to disk before the first LLM call.
+        persist_transcript(stream_id, &transcript, &session_registry, &data_dir, &limits);
     }
 
     for step in 1..=max_impl_steps {
@@ -2347,8 +2355,8 @@ fn persist_transcript(
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
-    // Convert the legacy Transcript to a Session for the new persistence format.
-    let mut session = transcript_to_session(stream_id, transcript);
+    // Build a Session from the transcript.
+    let mut session = Session::from_transcript(stream_id, transcript);
 
     // M1: Detect system-prompt change — force compaction when the prompt
     // differs from what was previously stored.
@@ -2372,6 +2380,7 @@ fn persist_transcript(
     }
 
     // M3.5: Check if compaction is needed and apply it.
+    let mut compacted_in_registry = false;
     if force_compact || session_needs_compaction(&session, limits.max_context_tokens) {
         iskin_logger::log!(
             LogLevel::Info,
@@ -2394,6 +2403,7 @@ fn persist_transcript(
                     .blocking_write()
                     .compact_sync(&session.id, limits.keep_recent_tokens);
                 if did_compact {
+                    compacted_in_registry = true;
                     // Re-read the compacted session for disk persistence.
                     let registry = session_registry.as_ref().unwrap().blocking_read();
                     if let Some(ptr) = registry.get(&session.id) {
@@ -2430,55 +2440,22 @@ fn persist_transcript(
         transcript.entries.len()
     );
 
-    // M3.5: Keep the in-memory registry in sync with disk. Non-blocking
-    // try_write is used so the runtime thread is never blocked — if the
-    // lock is momentarily held (e.g. by archive), we skip and the next
-    // persist call will catch up.
+    // Keep the in-memory registry in sync with disk. Skip when compaction
+    // was already performed through the registry (compact_sync updated the
+    // in-memory copy atomically — another insert would replace the Arc
+    // unnecessarily).
     if let Some(registry) = session_registry {
-        let session_id = SessionId(stream_id.to_string());
-        if let Ok(mut guard) = registry.try_write() {
-            // Only update if the session is already in the registry (don't
-            // create new entries here — that's the orchestrator's job).
-            if guard.get(&session_id).is_some() {
-                guard.insert(session);
+        if !compacted_in_registry {
+            let session_id = SessionId(stream_id.to_string());
+            if let Ok(mut guard) = registry.try_write() {
+                // Only update if the session is already in the registry (don't
+                // create new entries here — that's the orchestrator's job).
+                if guard.get(&session_id).is_some() {
+                    guard.insert(session);
+                }
             }
         }
     }
-}
-
-/// Convert a legacy [`Transcript`] to a [`Session`] for the new persistence format.
-fn transcript_to_session(stream_id: &str, transcript: &Transcript) -> Session {
-    // Determine session kind from the stream_id prefix.
-    let kind = if stream_id == "conversation" {
-        SessionKind::Conversation
-    } else if stream_id == "main" {
-        SessionKind::Main
-    } else {
-        SessionKind::Implementation
-    };
-
-    let mut session = Session::new(
-        SessionId(stream_id.to_string()),
-        kind,
-        SessionState::Passive,
-    );
-
-    // Convert pinned messages to pinned data entries.
-    for msg in &transcript.pinned {
-        let content = msg.render();
-        session.pinned_data.push(PinnedData {
-            kind: PinnedDataKind::Instruction,
-            content,
-        });
-    }
-
-    // Transfer message entries.
-    for msg in &transcript.entries {
-        session.messages.push(msg.clone());
-    }
-    session.next_message_index = transcript.entries.len() as u64;
-
-    session
 }
 
 /// Current wall-clock time as a Unix timestamp in seconds.

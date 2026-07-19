@@ -848,6 +848,7 @@ dependencies = [
  "iskin_memory",
  "iskin_prompts",
  "iskin_selector",
+ "iskin_session",
  "iskin_tools",
  "iskin_types",
  "reqwest",
@@ -877,6 +878,7 @@ dependencies = [
  "iskin_config",
  "iskin_logger",
  "iskin_prompts",
+ "iskin_session",
  "iskin_types",
  "serde",
  "serde_json",
@@ -959,6 +961,18 @@ name = "iskin_selector"
 version = "0.1.0"
 dependencies = [
  "iskin_types",
+]
+
+[[package]]
+name = "iskin_session"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iskin_types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

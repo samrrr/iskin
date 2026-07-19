@@ -15,11 +15,9 @@ pub mod pinned;
 pub mod plan;
 pub mod relation;
 pub mod selection;
-pub mod session;
 pub mod stream;
 pub mod tool;
 pub mod traits;
-pub mod transcript;
 
 pub use action::{Action, ActionResult, ActionTier, Transition};
 pub use env::{FileEntry, FileMetadata};
@@ -28,17 +26,12 @@ pub use goal::{Goal, GoalId};
 pub use pinned::PinnedContext;
 pub use relation::Relation;
 pub use selection::{FactScores, RankedFacts, ScoredFact};
-pub use session::{
-    FactItem, Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
-    SessionRegistry,
-};
 pub use stream::{
     Assessment, AssessmentAxis, AssessmentLevel, AssessmentResult, DecomposedIntent,
     InboundUserMessage, OutboundAgentMessage, SessionState, StepResult, StreamEvent,
     StreamEventStatus, StreamId, StreamKind, StreamMessage,
 };
 pub use traits::{IskinError, Stream};
-pub use transcript::Transcript;
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer
 /// `chrono` timestamps are reserved for the stream model (`stream.rs`).

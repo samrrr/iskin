@@ -12,7 +12,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use crate::SessionState;
+use iskin_types::SessionState;
+
+use crate::transcript::Transcript;
 
 /// Crude token estimator: bytes ÷ 4 ≈ tokens.
 /// Used for compaction decisions — exact token count is not required.
@@ -245,6 +247,33 @@ impl Session {
             transcript_file_index: 0,
             compaction_count: 0,
         }
+    }
+
+    /// Build a [`Session`] from a [`Transcript`], inferring the session kind
+    /// from the stream id prefix.
+    pub fn from_transcript(stream_id: &str, transcript: &Transcript) -> Self {
+        let kind = if stream_id == "conversation" {
+            SessionKind::Conversation
+        } else if stream_id == "main" {
+            SessionKind::Main
+        } else {
+            SessionKind::Implementation
+        };
+
+        let mut session = Self::new(SessionId(stream_id.to_string()), kind, SessionState::Passive);
+
+        for msg in &transcript.pinned {
+            session.pinned_data.push(PinnedData {
+                kind: PinnedDataKind::Instruction,
+                content: msg.render(),
+            });
+        }
+        for msg in &transcript.entries {
+            session.messages.push(msg.clone());
+        }
+        session.next_message_index = transcript.entries.len() as u64;
+
+        session
     }
 
     pub fn push(&mut self, variant: MessageVariant) -> u64 {

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/iskin_types",
+    "crates/iskin_session",
     "crates/iskin_config",
     "crates/iskin_logger",
     "crates/iskin_memory",
@@ -34,6 +35,7 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 iskin_types = { path = "crates/iskin_types" }
+iskin_session = { path = "crates/iskin_session" }
 iskin_config = { path = "crates/iskin_config" }
 iskin_logger = { path = "crates/iskin_logger" }
 iskin_memory = { path = "crates/iskin_memory" }
