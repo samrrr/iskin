@@ -116,7 +116,7 @@ pub enum StreamEvent {
     Action {
         stream_id: String,
         step: usize,
-        /// "ReadFile", "WriteFile", "TaskSolved", "PlanCreated", etc.
+        /// "read", "write", "report_to_main", "plan_created", etc.
         action_type: String,
         /// File path, command, summary, etc.
         detail: String,

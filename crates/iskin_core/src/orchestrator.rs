@@ -886,7 +886,7 @@ async fn execute_plan_leaves(
         StreamEvent::Action {
             stream_id: "main".to_string(),
             step: 0,
-            action_type: "PlanCreated".to_string(),
+            action_type: "plan_created".to_string(),
             detail: format!("{total_leaves} step(s)"),
             state: SessionState::Active,
         },
@@ -2587,9 +2587,9 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 StreamEvent::Action { stream_id, action_type, .. }
-                    if stream_id == "main" && action_type == "PlanCreated"
+                    if stream_id == "main" && action_type == "plan_created"
             )),
-            "main session must emit a PlanCreated action"
+            "main session must emit a plan_created action"
         );
 
         // Each implementation leaf reported an action and a completed status.

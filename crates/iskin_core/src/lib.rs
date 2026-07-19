@@ -82,6 +82,7 @@ fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
     }
 }
 
+// DEPRECATED: legacy LLM NoOp normalisation. Remove after 2026-Q3 once LLMs stop emitting NoOp.
 /// Normalize LLM quirks in the "action" value before deserialization.
 ///
 /// LLMs sometimes emit `{"NoOp": null}` or `{"NoOp": {}}` for the
