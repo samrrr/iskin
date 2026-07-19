@@ -182,6 +182,9 @@ pub struct OrchestratorComponents {
     /// Resolved data directory for persisting session transcripts.
     /// Defaults to `.` when not configured.
     pub data_dir: std::path::PathBuf,
+    /// Optional receiver for API interaction log lines (→ Web UI log panel).
+    /// Each entry is one line; received lines are forwarded to WS clients.
+    pub log_rx: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
 }
 
 /// The three-session orchestrator. Constructed once, then consumed by
@@ -445,7 +448,13 @@ async fn run_conversation_stream(
         transcript.push(MessageVariant::User {
             text: user_message.text.clone(),
         });
-        persist_transcript("conversation", &transcript, &session_registry, &data_dir, &limits);
+        persist_transcript(
+            "conversation",
+            &transcript,
+            &session_registry,
+            &data_dir,
+            &limits,
+        );
 
         // Transition to running state now that we have something to do.
         emit_stream_event(
@@ -2674,6 +2683,7 @@ mod tests {
             two_stage_decomposer: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
+            log_rx: None,
             session_registry: None,
             data_dir: std::path::PathBuf::from("."),
         })
@@ -3040,6 +3050,7 @@ mod tests {
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
+            log_rx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
             session_registry: None,
             data_dir: std::path::PathBuf::from("."),
@@ -3381,6 +3392,7 @@ mod tests {
             planner: None,
             intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
             two_stage_decomposer: None,
+            log_rx: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
             session_registry: None,
@@ -4481,6 +4493,7 @@ mod tests {
             max_impl_steps: 4,
             planner: None,
             intent_decomposer: None,
+            log_rx: None,
             two_stage_decomposer: None,
             stream_event_tx: None,
             query_llm: Arc::new(MockLlmCaller::new("")),
@@ -4546,7 +4559,9 @@ mod tests {
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
-        assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "thinking"));
+        assert!(conv_lines
+            .iter()
+            .any(|e| e["variant"]["type"] == "thinking"));
         assert!(conv_lines.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
@@ -4633,6 +4648,7 @@ mod tests {
             session_entity: TEST_SESSION_ENTITY,
             max_impl_steps,
             planner: None,
+            log_rx: None,
             intent_decomposer: None,
             two_stage_decomposer: None,
             stream_event_tx: None,

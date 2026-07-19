@@ -105,8 +105,7 @@ fn main() {
     std::fs::rename(&main_js, &hashed).expect("rename main.js to hashed");
 
     // Generate dist/index.html from webui/index.html with hashed script src.
-    let index_html = std::fs::read_to_string(webui.join("index.html"))
-        .expect("index.html");
+    let index_html = std::fs::read_to_string(webui.join("index.html")).expect("index.html");
     let hashed_index = index_html.replace("dist/main.js", &format!("main.{}.js", hash));
     std::fs::write(webui.join("dist").join("index.html"), hashed_index)
         .expect("write dist/index.html");

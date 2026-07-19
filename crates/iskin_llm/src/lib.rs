@@ -22,6 +22,7 @@ use iskin_types::config::LayerSettings;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
@@ -101,6 +102,9 @@ pub struct DeepSeekClient {
     /// Maximum tokens in the LLM response. Defaults to 65536.
     /// Override with [`with_max_tokens`](Self::with_max_tokens).
     max_tokens: u32,
+    /// Optional channel for API interaction log entries (one line per
+    /// request/response). Sent after each API call—success or failure.
+    log_sender: Option<mpsc::UnboundedSender<String>>,
 }
 
 impl DeepSeekClient {
@@ -122,12 +126,20 @@ impl DeepSeekClient {
             settings,
             http_client,
             max_tokens: DEFAULT_MAX_TOKENS,
+            log_sender: None,
         })
     }
 
     /// Override `max_tokens` from [`Limits`](iskin_types::config::Limits).
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
+        self
+    }
+
+    /// Set an optional channel for API interaction log entries.
+    /// One-line summaries are sent after each request (success or failure).
+    pub fn with_log_sender(mut self, sender: mpsc::UnboundedSender<String>) -> Self {
+        self.log_sender = Some(sender);
         self
     }
 
@@ -230,7 +242,25 @@ impl DeepSeekClient {
         &self,
         request_body: &ChatCompletionRequestBody,
     ) -> Result<RawHttpResponse, IskinError> {
+        use std::time::Instant;
+
         let endpoint_url = format!("{}{}", self.base_url, CHAT_COMPLETIONS_PATH);
+
+        // Log the outgoing request (prompt truncated for readability).
+        let prompt_snippet = truncate_for_log(
+            request_body
+                .messages
+                .first()
+                .map(|m| m.content.as_str())
+                .unwrap_or(""),
+            REQUEST_LOG_MAX_CHARS,
+        );
+        self.emit_log(&format!(
+            "→ REQ  model={} prompt={}…",
+            request_body.model, prompt_snippet
+        ));
+
+        let start = Instant::now();
 
         let http_response = self
             .http_client
@@ -240,15 +270,53 @@ impl DeepSeekClient {
             .send()
             .map_err(|send_error| IskinError::Llm(format!("request failed: {send_error}")))?;
 
+        let elapsed_ms = start.elapsed().as_millis();
         let status_code = http_response.status().as_u16();
         let response_body_text = http_response.text().map_err(|read_error| {
             IskinError::Llm(format!("failed to read response body: {read_error}"))
         })?;
 
+        // Log the response.
+        if (200..300).contains(&status_code) {
+            // Parse the response to extract the first few chars for the log.
+            let content_snippet: String =
+                serde_json::from_str::<serde_json::Value>(&response_body_text)
+                    .ok()
+                    .and_then(|v| {
+                        v["choices"][0]["message"]["content"]
+                            .as_str()
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_default();
+            let source = if content_snippet.is_empty() {
+                &response_body_text
+            } else {
+                &content_snippet
+            };
+            let snippet = truncate_for_log(source, RESPONSE_LOG_MAX_CHARS);
+            self.emit_log(&format!(
+                "← RES  HTTP {}  {}ms  {}",
+                status_code, elapsed_ms, snippet
+            ));
+        } else {
+            let body_snippet = truncate_for_log(&response_body_text, RESPONSE_LOG_MAX_CHARS);
+            self.emit_log(&format!(
+                "← ERR  HTTP {}  {}ms  {}",
+                status_code, elapsed_ms, body_snippet
+            ));
+        }
+
         Ok(RawHttpResponse {
             status_code,
             body_text: response_body_text,
         })
+    }
+
+    /// Send a log line to the optional log channel (non-blocking).
+    fn emit_log(&self, line: &str) {
+        if let Some(ref sender) = self.log_sender {
+            let _ = sender.send(line.to_string());
+        }
     }
 }
 
@@ -305,6 +373,23 @@ fn build_chat_completion_request_body(
 
 /// Maximum characters of a raw error body echoed to the stderr debug log.
 const ERROR_BODY_LOG_MAX_CHARS: usize = 200;
+
+/// Maximum characters of a request prompt in an API log entry.
+const REQUEST_LOG_MAX_CHARS: usize = 120;
+
+/// Maximum characters of a response body in an API log entry.
+const RESPONSE_LOG_MAX_CHARS: usize = 250;
+
+/// Truncate text to at most `max_chars` characters (safe on multi-byte
+/// UTF-8, unlike byte slicing) for logging.
+pub(crate) fn truncate_for_log(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let truncated: String = text.chars().take(max_chars).collect();
+        format!("{truncated}…")
+    }
+}
 
 /// Truncate text to at most `max_chars` characters (safe on multi-byte
 /// UTF-8, unlike byte slicing) for stderr debug logging.

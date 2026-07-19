@@ -253,6 +253,7 @@ fn make_components(
         query_llm: Arc::new(FixedLlmCaller::new("")),
         session_registry: None,
         data_dir: std::path::PathBuf::from("."),
+        log_rx: None,
     }
 }
 

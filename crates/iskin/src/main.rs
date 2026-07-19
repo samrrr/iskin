@@ -284,8 +284,12 @@ fn make_cached_llm(
     api_key: &str,
     settings: &Arc<LayerSettings>,
     cache_db: &std::path::Path,
+    log_sender: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<CacheLayer, IskinError> {
-    let inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+    let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+    if let Some(sender) = log_sender {
+        inner = inner.with_log_sender(sender.clone());
+    }
     CacheLayer::new(
         Box::new(inner),
         cache_params_from_settings(settings),
@@ -362,6 +366,9 @@ fn build_orchestrator_components(
     });
     let limits = Arc::new(Limits::test_default());
 
+    // Shared channel for API interaction logs → Web UI.
+    let (log_tx, log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
     // Shared world model — also serves as the entity graph (WorldModel
     // implements both FactStore and EntityGraph). A session entity is
     // registered up front so P25 is satisfied from the first fact.
@@ -373,7 +380,7 @@ fn build_orchestrator_components(
     let cache_db = prepare_cache_db(data_dir)?;
 
     // implementation session LLM caller (the worker that drives AgentCore).
-    let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+    let impl_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
 
     match impl_llm.stats() {
         Ok(stats) => iskin_logger::log!(
@@ -391,15 +398,15 @@ fn build_orchestrator_components(
 
     // Planner LLM caller — separate instance (different reasoning stream,
     // could later use a different model or temperature).
-    let planner_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+    let planner_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
     let planner = Planner::new(Arc::new(planner_llm), Arc::clone(&limits));
 
     // Intent decomposer LLM caller — third independent instance.
-    let decomposer_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+    let decomposer_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
     let intent_decomposer = IntentDecomposer::new(Arc::new(decomposer_llm));
 
     // FactFeed query LLM — lightweight keyword extraction between steps.
-    let query_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+    let query_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
     let query_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(query_llm);
 
     // Tool executor — all world-mutating code and its safety policy.
@@ -453,6 +460,7 @@ fn build_orchestrator_components(
         query_llm,
         session_registry: Some(session_registry),
         data_dir: data_dir.to_path_buf(),
+        log_rx: Some(log_rx),
     })
 }
 
