@@ -5,8 +5,28 @@ Supersedes: the old `iskin_core::run_once()` single-loop model (removed).
 
 ## Agent Identity
 
-IskIn is **1 agent**. Single agent, single user conversation.
+IskIn is a **multi-agent orchestration network**. Multiple agent loops — Conversation, Main, Impl —
+cooperate through message-passing. Each stream is an independent agent loop with its own
+model, transcript, tools, and constraints. They are not threads inside one agent — they are
+separate agents that coordinate.
+
 One conversation stream. No parallel chats yet — not needed.
+
+## Streams Are Agent Loops
+
+Every stream is an independent agent loop. The model decides what to do.
+Differences exist in tools and constraints, but fundamentally they are
+the same thing — an LLM call, a tool call, a result, repeat.
+
+Each stream has exactly two states:
+
+- **Active** — currently working. Waiting for a tool result or an LLM response.
+- **Passive** — idle. Work is stopped until another agent kicks it with a message.
+
+When a tool is called (or any significant event occurs), the transcript
+must be flushed to disk immediately, not buffered in memory.
+
+Full details: [`stream-lifecycle.md`](stream-lifecycle.md).
 
 ## Streams Think on Transcripts (decided 2026-07-18)
 
@@ -19,17 +39,26 @@ including injected fact messages. Details: [`fact-feed.md`](fact-feed.md).
 
 ## Three Stream Types
 
-### 1. User Conversation Stream
+### 1. Conversation Stream
 
 The dialogue with the user. The user says what they want. IskIn responds.
+
+**Wakes on:** a user message, or a message from Main.
+
+**Sleeps when:**
+- Waiting for a user response.
+- Has reported everything needed — all work done.
 
 - Only 1 conversation stream (for now)
 - Read/write: receives user messages, sends replies
 - Delegates to the main thinking stream — never works itself
 
-### 2. Main Thinking Stream (Orchestrator)
+### 2. Main Stream (Orchestrator)
 
-The brain. **Never executes actions.** Has no ability to read files, write files, or run commands.
+The master control agent. **Never executes actions.** Has no ability to read files, write files, or run commands.
+
+**Sleeps only when:** all plans are completed, or all active plans are waiting for user input.
+Can also invoke a **sleep tool** to wait while Impl streams finish their work.
 
 Responsibilities:
 - Receives decomposed intent from the conversation stream
@@ -41,9 +70,15 @@ Responsibilities:
 
 **Critical constraint:** the main stream cannot touch the filesystem. It only manages. If an Impl stream reports "clang not found", the main stream must tell the user — it cannot install clang itself.
 
-### 3. Impl Stream (Implementation Worker)
+### 3. Impl Stream (Action Stream)
 
-A worker that executes a single piece of a plan. Like a chat agent, but with a critical difference:
+A worker agent that executes a single piece of a plan. Separated from Main so that
+Main can focus on the logic of solving the problem without diving into the details.
+
+Typical duration: **1–20 minutes** of active work.
+
+The Impl stream receives a simple plan — what to do — and works autonomously.
+If something is unclear or isn't working, it escalates to Main for clarification.
 
 - **System pre-fills context with the needed files and data** at creation time
 - **This context is pinned at the TOP of the context window**
