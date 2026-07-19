@@ -18,7 +18,7 @@ Session {
     state:               SessionState,      // Active | Passive
 
     // LLM API payload pieces
-    system_prompt:       String,            // fixed for the session lifetime
+    system_prompt:       String,            // mutable — changes trigger forced compaction
     pinned_files:        Vec<PinnedFile>,   // injected after system prompt, before messages
     messages:            Vec<Message>,      // the "transcript" — what the LLM sees
 
@@ -29,7 +29,26 @@ Session {
 }
 ```
 
-### 1.2 Message Variants
+### 1.3 System Prompt Is Mutable
+
+The system prompt is **not** fixed for the session lifetime. It can change when:
+
+1. **User updates their system prompt** (via config or UI).
+2. **IskIn self-updates** — a new version ships a new system prompt.
+
+When the system prompt changes and the session is mid-transcript, a **forced compaction**
+is triggered immediately — even if the token budget has not been exceeded and there
+is nothing meaningful to compact. This creates a new transcript file with the updated
+system prompt, and every message in the new file is interpreted under the new prompt.
+
+The old transcript files are preserved as history — they were generated under the
+old prompt, and that context is immutable. The new prompt governs the new file onward.
+
+This means the first message in `transcript-001` is always `SessionStart`, but for
+`transcript-002` it could be either a regular `Compaction` (budget exceeded) or a
+`Compaction` with a `"system_prompt_changed"` reason marker.
+
+### 1.4 Message Variants
 
 Every message has a monotonic `seq: u64`. Variants:
 
@@ -37,7 +56,7 @@ Every message has a monotonic `seq: u64`. Variants:
 |---------|--------|-------------|
 | `System` | Code | The system prompt. Always seq=0. |
 | `PinnedContext` | Code | Files injected after system prompt. seq=1..N. |
-| `Compaction` | Code | Synthetic: "messages 0–K were compacted into this summary." First message of every transcript file after transcript-001. |
+| `Compaction` | Code | Synthetic: "messages 0–K were compacted into this summary." First message of every transcript file after transcript-001. If caused by system prompt change, includes `reason: "system_prompt_changed"`. |
 | `SessionStart` | Code | Hardcoded string for the very first transcript ("session start"). seq=0 of transcript-001 only. |
 | `Thinking` | LLM API | Model's chain-of-thought (or reasoning tokens). |
 | `ToolCall` | LLM API | Model requests a tool execution. |
@@ -110,6 +129,8 @@ After compaction:
    The keep limit is measured in tokens of the serialised messages, not message count.
 2. **Compact everything above the keep limit** into one `Compaction` message.
    The LLM is called to produce the compaction summary text.
+   For forced compactions (system prompt change), if there is nothing above
+   the keep limit, the compaction range is empty and no LLM call is made.
 3. **Compaction creates a new transcript file.** The current file is closed,
    a new file is created, and the `Compaction` message is its first line.
 4. **For the very first transcript** (`transcript-001`): before any messages exist,
@@ -139,7 +160,12 @@ Compaction is NOT time-based. It fires when:
 
 1. **Token budget exceeded**: the serialised `messages` vector crosses a
    configurable threshold (`max_transcript_tokens`).
-2. **Explicit request**: the LLM calls a `compact` tool (future).
+2. **System prompt changed**: user or IskIn update changed the system prompt.
+   Compaction fires **immediately** — even if there is nothing to compact
+   (keep limit = total messages, compaction range is empty).
+   Reason: the old messages were generated under the old prompt; the new
+   transcript file must start clean with the new prompt as governing context.
+3. **Explicit request**: the LLM calls a `compact` tool (future).
 
 When triggered:
 1. The compaction summary is generated (LLM call to summarise the compacted range).
@@ -147,6 +173,11 @@ When triggered:
 3. `index.json` is updated.
 4. The session's in-memory `messages` vector is replaced with the compacted version.
 5. The compacted version is flushed to the new file.
+
+When triggered by system prompt change:
+1. Skip step 1 if nothing to compact (compaction range is empty).
+2. The `Compaction` message carries `reason: Some("system_prompt_changed")`.
+3. The new transcript file uses the updated system prompt.
 
 ## 4. Session Registry
 
