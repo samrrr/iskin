@@ -87,39 +87,45 @@ The model sees this in its next `messages` and self-corrects.
 
 ## 3. Tool Registry
 
-### 3.1 Conversation Session Tools
+### 3.1 Master Tool List
+
+Every tool that exists in the system. Arguments are listed with their types.
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `kind: String (required)`, `text: String (required)` | Send intent to main session. `kind`: `"new_task"` (user wants a new task) or `"modify_current"` (user wants to change the currently running task). |
+| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. Variants depend on who calls it: conversation session uses `kind` (`"new_task"` / `"modify_current"`), implementation session uses `status` (`"solved"` / `"need_info"` / `"failed"`). |
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message to a target. `target` = `"user"` (routes to conversation session → user) or a session_id (sends to a specific implementation session). MAIN SESSION ONLY. |
+| `create_plan` | `goal: String (required)` | Create a plan from an intent. MAIN SESSION ONLY. |
+| `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session. MAIN SESSION ONLY. |
+| `sleep` | — | Go Passive, wait for implementation sessions to report. MAIN SESSION ONLY. |
+| `read_file` | `path: Path (required)` | Read a file from disk. IMPL SESSION ONLY. |
+| `write_file` | `path: Path (required)`, `content: String (required)` | Write a file to disk. IMPL SESSION ONLY. |
+| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. IMPL SESSION ONLY. |
+| `delete_file` | `path: Path (required)` | Delete a file (moves to trash). IMPL SESSION ONLY. |
 
-The conversation session has exactly one tool. It classifies every user message into one
-of two intents and forwards it to the main session. No direct user messaging — the main
-session decides what the user sees.
+### 3.2 Tool Availability Matrix
 
-### 3.2 Main Session Tools
+Which sessions can call which tools.
 
-| Tool | Arguments | Description |
-|------|-----------|-------------|
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` (routes to conversation session → user) or a session_id of a specific implementation session (sends clarification/data to that Impl). |
-| `create_plan` | `goal: String (required)` | Create a plan from an intent |
-| `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session |
-| `sleep` | — | Go Passive, wait for implementation sessions to report |
+| Tool | Conversation | Main | Impl |
+|------|:---:|:---:|:---:|
+| `report_to_main` | ✅ | ❌ | ✅ |
+| `send_message` | ❌ | ✅ | ❌ |
+| `create_plan` | ❌ | ✅ | ❌ |
+| `spawn_impl` | ❌ | ✅ | ❌ |
+| `sleep` | ❌ | ✅ | ❌ |
+| `read_file` | ❌ | ❌ | ✅ |
+| `write_file` | ❌ | ❌ | ✅ |
+| `run_command` | ❌ | ❌ | ✅ |
+| `delete_file` | ❌ | ❌ | ✅ |
 
-### 3.3 Implementation Session Tools
+Rules:
 
-| Tool | Arguments | Description |
-|------|-----------|-------------|
-| `report_to_main` | `status: String (required)`, `text: String (required)` | Report to main session. `status`: `"solved"` (task completed — summary of what was done), `"need_info"` (stuck — a single clear question), `"failed"` (unrecoverable — honest description of the blocker). Replaces the old `TaskSolved`/`InsufficientData`/`TaskFailed` terminal action variants — one tool, three statuses. |
-| `read_file` | `path: Path (required)` | Read a file from disk |
-| `write_file` | `path: Path (required)`, `content: String (required)` | Write a file to disk |
-| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command |
-| `delete_file` | `path: Path (required)` | Delete a file (moves to trash) |
+- **Conversation** — one tool: `report_to_main`. Classifies user intent, forwards to main session. Never touches filesystem, never talks to user directly.
+- **Main** — manages plans and delegation. `send_message` to user or Impl sessions. Never touches filesystem.
+- **Impl** — executes concrete work. Filesystem tools + `report_to_main` for termination (three statuses). Never talks to user or other Impl sessions.
 
-`report_to_main` is the ONLY way an implementation session communicates. No other
-message tools. The three statuses cover all termination cases.
-
-### 3.4 Tool Execution Flow
+### 3.3 Tool Execution Flow
 
 ```
 LLM emits:  {"tool": "read_file", "arguments": {"path": "src/main.rs"}}
@@ -146,7 +152,7 @@ Push ToolResult { ok: true, output: "fn main() { ... }" } to transcript
 Next LLM turn — model sees the file content
 ```
 
-### 4.1 Rejection Flow
+#### Rejection Flow
 
 ```
 LLM emits:  {"tool": "read_file", "arguments": {}}
@@ -178,7 +184,7 @@ pub struct ToolResult {
 }
 ```
 
-### 5.1 Error Message Template
+### 4.1 Error Message Template
 
 Every error follows this pattern:
 
