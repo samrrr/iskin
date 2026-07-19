@@ -225,7 +225,7 @@ pub struct DecomposedIntent {
     /// M2.6: populated by the caller; the LLM only extracts text-level intent.
     pub entities: Vec<crate::EntityId>,
     /// When `Some`, the decomposer could not resolve an ambiguity but
-    /// forwarded anyway (e.g., after hitting the clarification cap).
+    /// forwarded as-is.
     /// The string describes what remains unclear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarification_needed: Option<String>,

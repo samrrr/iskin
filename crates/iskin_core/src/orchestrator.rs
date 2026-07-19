@@ -117,10 +117,6 @@ impl ToolExecutor for SharedToolExecutor {
     }
 }
 
-/// Maximum rounds of clarification before giving up and forwarding the
-/// raw user message to the main session (P17 — avoid infinite clarification loops).
-const MAX_CLARIFICATION_ROUNDS: usize = 3;
-
 /// Capacity of each internal stream-to-stream channel. Intents are
 /// strictly sequential — at most one is in flight at a time — so a
 /// single slot per channel is sufficient (further inbound messages queue in
@@ -389,8 +385,6 @@ async fn run_conversation_stream(
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
     let mut history: Vec<String> = Vec::new();
-    // Number of clarification rounds for the current request (capped).
-    let mut clarification_rounds: usize = 0;
     // M3.6: if the previous turn escalated, this holds the session_id of
     // the implementation session that needs user input. The next user
     // message is treated as a response to that escalation.
@@ -494,14 +488,12 @@ async fn run_conversation_stream(
                     text: "Decomposer unavailable — falling back to raw forwarding.".to_string(),
                 });
                 history.clear();
-                clarification_rounds = 0;
                 (user_message.text.clone(), Vec::new())
             } else {
                 let (assessment, decision) = result.unwrap();
                 let restated_goal = assessment.restated_goal.clone();
 
                 if decision.should_clarify {
-                    clarification_rounds += 1;
                     transcript.push(MessageVariant::System {
                         text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
@@ -509,75 +501,58 @@ async fn run_conversation_stream(
                         ),
                     });
 
-                    if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
-                        // Cap reached BEFORE calling clarify — skip the LLM
-                        // call that would generate a question we can't use.
-                        iskin_logger::log!(LogLevel::Warning, "[two_stage_decomposer] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
-                        transcript.push(MessageVariant::System { text: format!(
-                                "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
-                            ) });
-                        transcript.push(MessageVariant::Thinking {
-                            text: "Too many clarification rounds — falling back to raw forwarding."
-                                .to_string(),
-                        });
-                        history.clear();
-                        clarification_rounds = 0;
-                        (user_message.text.clone(), Vec::new())
-                    } else {
-                        // Cap not reached — call clarify (2nd LLM call).
-                        let msg = current_message.clone();
-                        let summary = decision.unclear_summary();
-                        let clarify_result = tokio::task::spawn_blocking(move || {
-                            decomposer_clarify.generate_clarification_question(&msg, &summary)
-                        })
-                        .await
-                        .expect("two-stage clarifier thread panicked");
+                    // Call clarify (2nd LLM call), no cap — conversation
+                    // continues until the intent is clear.
+                    let msg = current_message.clone();
+                    let summary = decision.unclear_summary();
+                    let clarify_result = tokio::task::spawn_blocking(move || {
+                        decomposer_clarify.generate_clarification_question(&msg, &summary)
+                    })
+                    .await
+                    .expect("two-stage clarifier thread panicked");
 
-                        match clarify_result {
-                            Ok(question) => {
-                                if question.is_empty()
-                                    || transcript.entries.iter().any(|e| {
-                                        matches!(e.variant, MessageVariant::Model { .. })
-                                            && e.variant.body() == question
-                                    })
-                                {
-                                    // Empty or duplicate question — fall
-                                    // through to forward raw.
-                                    history.clear();
-                                    clarification_rounds = 0;
-                                    (user_message.text.clone(), Vec::new())
-                                } else {
-                                    transcript.push(MessageVariant::Thinking {
-                                        text: format!(
-                                            "Request is ambiguous — asking clarification: {}",
-                                            question
-                                        ),
-                                    });
-                                    transcript.push(MessageVariant::Model {
-                                        text: question.clone(),
-                                    });
-                                    history.push(format!("Agent: {question}"));
-                                    let response = build_clarification_response(&question);
-                                    if outbound.send(response).await.is_err() {
-                                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
-                                        transcript.persist_now();
-                                        return;
-                                    }
-                                    continue;
-                                }
-                            }
-                            Err(error) => {
-                                iskin_logger::log!(
-                                    LogLevel::Error,
-                                    "[two_stage_decomposer] clarification LLM failed: {error}; forwarding raw message"
-                                );
-                                transcript.push(MessageVariant::System { text: format!(
-                                        "Intent analysis: clarification LLM error ({error}), forwarding raw message"
-                                    ) });
+                    match clarify_result {
+                        Ok(question) => {
+                            if question.is_empty()
+                                || transcript.entries.iter().any(|e| {
+                                    matches!(e.variant, MessageVariant::Model { .. })
+                                        && e.variant.body() == question
+                                })
+                            {
+                                // Empty or duplicate question — fall
+                                // through to forward raw.
                                 history.clear();
-                                clarification_rounds = 0;
                                 (user_message.text.clone(), Vec::new())
+                            } else {
+                                transcript.push(MessageVariant::Thinking {
+                                    text: format!(
+                                        "Request is ambiguous — asking clarification: {}",
+                                        question
+                                    ),
+                                });
+                                transcript.push(MessageVariant::Model {
+                                    text: question.clone(),
+                                });
+                                history.push(format!("Agent: {question}"));
+                                let response = build_clarification_response(&question);
+                                if outbound.send(response).await.is_err() {
+                                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
+                                    transcript.persist_now();
+                                    return;
+                                }
+                                continue;
                             }
+                        }
+                        Err(error) => {
+                            iskin_logger::log!(
+                                LogLevel::Error,
+                                "[two_stage_decomposer] clarification LLM failed: {error}; forwarding raw message"
+                            );
+                            transcript.push(MessageVariant::System { text: format!(
+                                    "Intent analysis: clarification LLM error ({error}), forwarding raw message"
+                                ) });
+                            history.clear();
+                            (user_message.text.clone(), Vec::new())
                         }
                     }
                 } else {
@@ -589,7 +564,6 @@ async fn run_conversation_stream(
                         clarification_needed: None,
                     };
                     history.clear();
-                    clarification_rounds = 0;
                     let intent_text = format_decomposed_intent(&decomposed);
                     let analysis = format!("Intent: {restated_goal}\nClarity: CLEAR");
                     transcript.push(MessageVariant::System { text: analysis });
@@ -616,7 +590,6 @@ async fn run_conversation_stream(
                 IntentResult::Ready(decomposed) => {
                     // Request resolved — clear history for the next one.
                     history.clear();
-                    clarification_rounds = 0;
                     let intent_text = format_decomposed_intent(&decomposed);
                     // Was ambiguous if clarification_needed is set.
                     let was_ambiguous = decomposed.clarification_needed.is_some();
@@ -642,7 +615,6 @@ async fn run_conversation_stream(
                     (intent_text, decomposed.entities)
                 }
                 IntentResult::Clarify(question) => {
-                    clarification_rounds += 1;
                     transcript.push(MessageVariant::System {
                         text: format!(
                             "Intent analysis: needs clarification\nRaw message: {}",
@@ -655,32 +627,15 @@ async fn run_conversation_stream(
                     transcript.push(MessageVariant::Model {
                         text: question.clone(),
                     });
-                    if clarification_rounds >= MAX_CLARIFICATION_ROUNDS {
-                        // Cap reached — give up clarifying, forward the raw
-                        // message to the main session instead (P17).
-                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] clarification cap ({}) reached; forwarding raw message to the main session", MAX_CLARIFICATION_ROUNDS);
-                        transcript.push(MessageVariant::System { text: format!(
-                                "Intent analysis: clarification cap ({MAX_CLARIFICATION_ROUNDS}) reached, forwarding raw message"
-                            ) });
-                        transcript.push(MessageVariant::Thinking {
-                            text: "Too many clarification rounds — falling back to raw forwarding."
-                                .to_string(),
-                        });
-                        history.clear();
-                        clarification_rounds = 0;
-                        (user_message.text.clone(), Vec::new())
-                    } else {
-                        // Tag the question in history so the LLM sees what
-                        // it asked on the next turn (M2.6 review — MEDIUM).
-                        history.push(format!("Agent: {question}"));
-                        let response = build_clarification_response(&question);
-                        if outbound.send(response).await.is_err() {
-                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending m2.6 clarification; shutting down");
-                            transcript.persist_now();
-                            return;
-                        }
-                        continue;
+                    // No cap — conversation continues until the intent is clear.
+                    history.push(format!("Agent: {question}"));
+                    let response = build_clarification_response(&question);
+                    if outbound.send(response).await.is_err() {
+                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending m2.6 clarification; shutting down");
+                        transcript.persist_now();
+                        return;
                     }
+                    continue;
                 }
             }
         } else {

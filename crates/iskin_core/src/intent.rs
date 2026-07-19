@@ -242,9 +242,10 @@ impl TwoStageDecomposer {
     /// Stage 1 + Stage 2: assess the message and decide (deterministically)
     /// whether to clarify — WITHOUT calling the LLM for clarification.
     ///
-    /// Use this when the caller needs to decide whether to clarify before
-    /// paying for the clarification call (e.g., when the clarification cap
-    /// is about to be reached).
+    /// Stage 3 (clarification) is called separately via
+    /// [`Self::generate_clarification_question`] when the decision is to
+    /// clarify. There is no cap on clarification rounds — the conversation
+    /// continues until the intent is clear.
     pub(crate) fn assess_and_decide(
         &self,
         history: &[String],
@@ -266,9 +267,9 @@ impl TwoStageDecomposer {
 
     /// Generate a specific clarification question from the LLM.
     ///
-    /// Only call this after [`Self::assess_and_decide`] returns a decision
-    /// that requires clarification AND the caller has verified that the
-    /// clarification cap has not been reached.
+    /// Call this after [`Self::assess_and_decide`] returns a decision
+    /// that requires clarification. No cap — clarification continues
+    /// until the intent is clear or the conversation ends.
     pub fn generate_clarification_question(
         &self,
         message: &str,
