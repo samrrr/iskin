@@ -1940,7 +1940,7 @@ fn action_summary(action: &Action) -> String {
 fn persist_transcript(
     stream_id: &str,
     transcript: &Transcript,
-    _session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
@@ -2011,6 +2011,21 @@ fn persist_transcript(
                 "cannot serialize transcript for '{}': {e}",
                 stream_id
             );
+        }
+    }
+
+    // M3.5: Keep the in-memory registry in sync with disk. Non-blocking
+    // try_write is used so the runtime thread is never blocked — if the
+    // lock is momentarily held (e.g. by archive), we skip and the next
+    // persist call will catch up.
+    if let Some(registry) = session_registry {
+        let session_id = SessionId(stream_id.to_string());
+        if let Ok(mut guard) = registry.try_write() {
+            // Only update if the session is already in the registry (don't
+            // create new entries here — that's the orchestrator's job).
+            if guard.get(&session_id).is_some() {
+                guard.insert(session);
+            }
         }
     }
 }

@@ -216,7 +216,7 @@ pub struct PinnedData {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PinnedDataKind {
     Plan,
@@ -422,7 +422,8 @@ impl SessionRegistry {
     /// the registry. Only the latest `transcript-NNN.jsonl` is loaded into
     /// memory — full history stays on disk.
     ///
-    /// Returns the number of sessions loaded.
+    /// Returns an empty registry if no sessions directory exists, or a
+    /// registry populated with all valid sessions found on disk.
     pub fn load_from_disk(data_dir: &Path) -> io::Result<Self> {
         let sessions_dir = data_dir.join("sessions");
         let mut registry = Self::new();
@@ -652,7 +653,7 @@ fn parse_transcript_number(filename: &str) -> Option<u64> {
 fn load_transcript_file(path: &Path) -> io::Result<Vec<Message>> {
     let content = std::fs::read_to_string(path)?;
     let mut messages: Vec<Message> = Vec::new();
-    for (_line_num, line) in content.lines().enumerate() {
+    for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -684,7 +685,7 @@ pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result
         pinned_data: session.pinned_data.clone(),
     };
     let index_json = serde_json::to_string_pretty(&index)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        .map_err(io::Error::other)?;
     std::fs::write(session.index_path(data_dir), &index_json)?;
 
     // Write transcript-NNN.jsonl — one Message per line.
@@ -692,7 +693,7 @@ pub fn persist_session_to_disk(session: &Session, data_dir: &Path) -> io::Result
     let mut lines = String::new();
     for msg in &session.messages {
         let line = serde_json::to_string(msg)
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            .map_err(io::Error::other)?;
         lines.push_str(&line);
         lines.push('\n');
     }

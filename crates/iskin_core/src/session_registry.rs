@@ -47,6 +47,12 @@ pub fn ensure_orchestrator_sessions(registry: &mut SessionRegistry) {
 ///
 /// Returns `Ok(())` on success. Silently returns `Ok(())` if the session
 /// is not in the registry (race between completion and archive).
+///
+/// TODO(M3.6): This is the intended bridge from in-memory registry to
+/// disk. Currently `persist_transcript` handles persistence directly and
+/// then updates the registry separately — this function could replace
+/// the disk-write step in `persist_transcript` for a cleaner single
+/// code-path.
 pub async fn persist_registry_session(
     registry: &SessionRegistry,
     session_id: &SessionId,
@@ -61,6 +67,12 @@ pub async fn persist_registry_session(
 
 /// Convenience: create an implementation session, insert into registry,
 /// and persist to disk.
+///
+/// TODO(M3.6): Wire this into the orchestrator's implementation job
+/// creation so the registry tracks impl sessions from birth (not just
+/// after first persist). Currently impl sessions enter the registry
+/// lazily via `persist_transcript`, which means they are absent from
+/// the registry until the first write to disk completes.
 pub async fn create_impl_session(
     registry: &mut SessionRegistry,
     session_id: &str,
