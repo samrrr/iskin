@@ -475,7 +475,6 @@ fn build_orchestrator_components(
         query_llm,
         session_registry: Some(session_registry),
         data_dir: data_dir.to_path_buf(),
-        log_rx: None,
     })
 }
 
