@@ -178,7 +178,7 @@ pub struct OrchestratorComponents {
     /// Optional session registry for M3.4. When `Some`, sessions are loaded
     /// from disk on startup and persisted through the registry.
     /// When `None` (tests, CLI mode), falls back to direct filesystem writes.
-    pub session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    pub session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     /// Resolved data directory for persisting session transcripts.
     /// Defaults to `.` when not configured.
     pub data_dir: std::path::PathBuf,
@@ -249,7 +249,7 @@ fn send_terminal_status(
     stream_id: &Option<String>,
     result: &StepResult,
     transcript: &Transcript,
-    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: &Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
@@ -388,7 +388,7 @@ async fn run_conversation_stream(
     intent_decomposer: Option<Arc<IntentDecomposer>>,
     two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
     limits: Arc<Limits>,
 ) {
@@ -1305,7 +1305,7 @@ struct SharedComponents {
     /// LLM for FactFeed query generation.
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
     /// Session registry for persistence (M3.4).
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     /// Data directory for session persistence.
     data_dir: std::path::PathBuf,
 }
@@ -1721,7 +1721,7 @@ fn execute_impl_job_inner(
     max_impl_steps: usize,
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
 ) -> StepResult {
 
@@ -1975,7 +1975,7 @@ fn execute_impl_job_inner(
             Ok(result) => result,
             Err(error) => {
                 iskin_logger::log!(
-                    LogLevel::Error,
+                    LogLevel::Warning,
                     "[orchestrator::transcript] step {step}: tool error: {error}"
                 );
                 transcript.push(MessageVariant::ToolResult {
@@ -2266,7 +2266,7 @@ fn action_summary(action: &Action) -> String {
 fn persist_transcript(
     stream_id: &str,
     transcript: &Transcript,
-    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
+    session_registry: &Option<Arc<std::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
 ) {
@@ -2277,9 +2277,9 @@ fn persist_transcript(
     // differs from what was previously stored.
     let mut force_compact = false;
     if let Some(ref registry) = session_registry {
-        let registry = registry.blocking_read();
+        let registry = registry.read().unwrap();
         if let Some(ptr) = registry.get(&session.id) {
-            let existing = ptr.blocking_read();
+            let existing = ptr.read().unwrap();
             if !existing.system_prompt.is_empty()
                 && existing.system_prompt != session.system_prompt
             {
@@ -2309,19 +2309,19 @@ fn persist_transcript(
         // M4: Use registry compaction when available — updates the in-memory
         // copy atomically so all holders see the compacted version.
         if let Some(ref registry) = session_registry {
-            let registry = registry.blocking_read();
+            let registry = registry.read().unwrap();
             if registry.get(&session.id).is_some() {
                 drop(registry);
                 let did_compact = session_registry
                     .as_ref()
                     .unwrap()
-                    .blocking_write()
+                    .write().unwrap()
                     .compact_sync(&session.id, limits.keep_recent_tokens);
                 if did_compact {
                     // Re-read the compacted session for disk persistence.
-                    let registry = session_registry.as_ref().unwrap().blocking_read();
+                    let registry = session_registry.as_ref().unwrap().read().unwrap();
                     if let Some(ptr) = registry.get(&session.id) {
-                        session = ptr.blocking_read().clone();
+                        session = ptr.read().unwrap().clone();
                     }
                 }
             } else {

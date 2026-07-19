@@ -61,7 +61,7 @@ pub async fn persist_registry_session(
     let Some(ptr) = registry.get(session_id) else {
         return Ok(());
     };
-    let session = ptr.read().await;
+    let session = ptr.read().unwrap();
     persist_session_to_disk(&session, data_dir)
 }
 
@@ -79,7 +79,7 @@ pub async fn create_impl_session(
     goal: &str,
     system_prompt: &str,
     data_dir: &Path,
-) -> io::Result<Arc<tokio::sync::RwLock<Session>>> {
+) -> io::Result<Arc<std::sync::RwLock<Session>>> {
     let id = SessionId(session_id.to_string());
     let mut session = Session::new(id.clone(), SessionKind::Implementation, SessionState::Passive);
     session.system_prompt = system_prompt.to_string();
@@ -88,7 +88,7 @@ pub async fn create_impl_session(
     });
     let ptr = registry.insert(session);
     {
-        let s = ptr.read().await;
+        let s = ptr.read().unwrap();
         persist_session_to_disk(&s, data_dir)?;
     }
     Ok(ptr)
@@ -109,7 +109,7 @@ mod tests {
         let conv = registry
             .get(&SessionId("conversation".into()))
             .expect("conversation should exist");
-        let conv = conv.blocking_read();
+        let conv = conv.read().unwrap();
         assert_eq!(conv.kind, SessionKind::Conversation);
         assert_eq!(conv.state, SessionState::Passive);
         assert!(!conv.system_prompt.is_empty());
@@ -117,7 +117,7 @@ mod tests {
         let main = registry
             .get(&SessionId("main".into()))
             .expect("main should exist");
-        let main = main.blocking_read();
+        let main = main.read().unwrap();
         assert_eq!(main.kind, SessionKind::Main);
         assert_eq!(main.state, SessionState::Passive);
     }
@@ -142,7 +142,7 @@ mod tests {
         let conv = registry
             .get(&SessionId("conversation".into()))
             .expect("conversation still exists");
-        let conv = conv.blocking_read();
+        let conv = conv.read().unwrap();
         assert_eq!(conv.state, SessionState::Active);
         assert_eq!(conv.system_prompt, "custom prompt");
         assert_eq!(conv.messages.len(), 1);
@@ -172,7 +172,7 @@ mod tests {
         assert!(session_dir.join("transcript-000.jsonl").exists());
 
         // Check in memory.
-        let s = ptr.read().await;
+        let s = ptr.read().unwrap();
         assert_eq!(s.id, SessionId("impl_test_1".into()));
         assert_eq!(s.kind, SessionKind::Implementation);
         assert_eq!(s.messages.len(), 1);

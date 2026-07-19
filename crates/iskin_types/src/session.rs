@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use std::sync::RwLock;
 
 use crate::SessionState;
 
@@ -587,11 +587,11 @@ impl SessionRegistry {
         let Some(ptr) = self.get(session_id) else {
             return false;
         };
-        let old_session = ptr.read().await;
+        let old_session = ptr.read().unwrap();
         let new_session = compact_session(&old_session, keep_recent_tokens);
         drop(old_session);
 
-        let mut lock = ptr.write().await;
+        let mut lock = ptr.write().unwrap();
         *lock = new_session;
         true
     }
@@ -608,7 +608,7 @@ impl SessionRegistry {
         let Some(ptr) = self.get(session_id) else {
             return false;
         };
-        let mut lock = ptr.write().await;
+        let mut lock = ptr.write().unwrap();
         *lock = session;
         true
     }
@@ -627,7 +627,7 @@ impl SessionRegistry {
             return false;
         };
         let needs = {
-            let session = ptr.read().await;
+            let session = ptr.read().unwrap();
             session_needs_compaction(&session, max_context_tokens)
         };
         if !needs {
@@ -635,7 +635,7 @@ impl SessionRegistry {
         }
 
         // Re-acquire write lock and swap.
-        let mut lock = ptr.write().await;
+        let mut lock = ptr.write().unwrap();
         let new_session = compact_session(&lock, keep_recent_tokens);
         *lock = new_session;
         true
@@ -647,10 +647,10 @@ impl SessionRegistry {
         let Some(ptr) = self.get(session_id) else {
             return false;
         };
-        let old_session = ptr.blocking_read();
+        let old_session = ptr.read().unwrap();
         let new_session = compact_session(&old_session, keep_recent_tokens);
         drop(old_session);
-        let mut lock = ptr.blocking_write();
+        let mut lock = ptr.write().unwrap();
         *lock = new_session;
         true
     }
@@ -666,13 +666,13 @@ impl SessionRegistry {
             return false;
         };
         let needs = {
-            let session = ptr.blocking_read();
+            let session = ptr.read().unwrap();
             session_needs_compaction(&session, max_context_tokens)
         };
         if !needs {
             return false;
         }
-        let mut lock = ptr.blocking_write();
+        let mut lock = ptr.write().unwrap();
         let new_session = compact_session(&lock, keep_recent_tokens);
         *lock = new_session;
         true
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(registry.len(), 1);
 
         let loaded = registry.get(&SessionId("test-session".into())).expect("get");
-        let loaded = loaded.blocking_read();
+        let loaded = loaded.read().unwrap();
         assert_eq!(loaded.id, SessionId("test-session".into()));
         assert_eq!(loaded.kind, SessionKind::Conversation);
         assert_eq!(loaded.state, SessionState::Active);
@@ -1239,7 +1239,7 @@ mod tests {
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
         let loaded = registry.get(&SessionId("roundtrip".into())).expect("get");
-        let loaded = loaded.blocking_read();
+        let loaded = loaded.read().unwrap();
         assert_eq!(loaded.transcript_file_index, 1);
         assert_eq!(loaded.compaction_count, 1);
         // Should have compaction message.
