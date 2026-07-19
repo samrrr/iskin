@@ -144,82 +144,44 @@ Rules:
 
 ### 3.3 Tool Execution Flow
 
-Every tool call goes through a validation pipeline. Each stage either passes the call
-forward or rejects it with a specific error.
+Every tool call goes through a validation pipeline. Each stage either passes
+the call forward or rejects it with a specific error.
 
-```
-LLM emits:  {"tool": "read", "arguments": {"path": "src/main.rs"}}
-    │
-    ▼
-┌─ Stage 1: TOOL EXISTS ─────────────────────────────────────────┐
-│ "read" in registry? yes ✓                                      │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 2: ARGS KNOWN ──────────────────────────────────────────┐
-│ All argument names match declared args? yes ✓                  │
-│ (no hallucinated/unknown args)                                 │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 3: REQUIRED PRESENT ────────────────────────────────────┐
-│ "path" is required — is it provided? yes ✓                     │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 4: TYPES MATCH ─────────────────────────────────────────┐
-│ "path" declared as Path — got String "src/main.rs"? yes ✓      │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 5: PRECONDITIONS ───────────────────────────────────────┐
-│ File "src/main.rs" exists? yes ✓                               │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage EXECUTE ────────────────────────────────────────────────┐
-│ fs::read_to_string("src/main.rs")                              │
-│ → Ok("fn main() { ... }")                                      │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-Push ToolResult { ok: true, output: "fn main() { ... }" }
-    │
-    ▼
-Next LLM turn
-```
+**Success example** — calling `read` with correct arguments:
 
-#### Rejection Flow
+1. LLM emits: `{"tool": "read", "arguments": {"path": "src/main.rs"}}`
 
-Each stage produces a specific, actionable error:
+2. **Stage 1: TOOL EXISTS** — `"read"` is in the registry? → **pass**
 
-```
-LLM emits:  {"tool": "read", "arguments": {}}
-    │
-    ▼
-┌─ Stage 1: TOOL EXISTS ─ pass───────────────────────────────────┐
-│ "read" in registry — yes                                       │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 2: ARGS KNOWN ─ pass────────────────────────────────────┐
-│ (no args provided — nothing to check)                          │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-┌─ Stage 3: REQUIRED PRESENT ─ REJECT────────────────────────────┐
-│ "path" is required, but not provided                           │
-│                                                                │
-│ Error: "Tool 'read' requires 'path'.                           │
-│ Provided args: {}. Missing: path."                             │
-└────────────────────────────────────────────────────────────────┘
-    │
-    ▼
-Push ToolResult { ok: false, error: "Tool 'read' requires ..." }
-    │
-    ▼
-Next LLM turn — model corrects: {"path": "src/main.rs"}
-```
+3. **Stage 2: ARGS KNOWN** — all arg names match declared args? No hallucinated args? → **pass**
+
+4. **Stage 3: REQUIRED PRESENT** — `"path"` is required. Is it provided? → **pass**
+
+5. **Stage 4: TYPES MATCH** — `"path"` declared as Path, got String `"src/main.rs"`? → **pass**
+
+6. **Stage 5: PRECONDITIONS** — file `"src/main.rs"` exists? → **pass**
+
+7. **Execute** — `fs::read_to_string("src/main.rs")` → `Ok("fn main() { ... }")`
+
+8. Push `ToolResult { ok: true, output: "fn main() { ... }" }` to transcript
+
+9. Next LLM turn — model sees the file content
+
+**Rejection example** — calling `read` without required argument:
+
+1. LLM emits: `{"tool": "read", "arguments": {}}`
+
+2. **Stage 1: TOOL EXISTS** — `"read"` in registry → pass
+
+3. **Stage 2: ARGS KNOWN** — no args provided, nothing to check → pass
+
+4. **Stage 3: REQUIRED PRESENT** — `"path"` is required, but not provided → **REJECT**
+
+   Error: `Tool 'read' requires 'path'. Provided args: {}. Missing: path.`
+
+5. Push `ToolResult { ok: false, error: "Tool 'read' requires 'path'..." }`
+
+6. Next LLM turn — model corrects itself: `{"tool": "read", "arguments": {"path": "src/main.rs"}}`
 
 ## 4. Tool Result Schema
 
