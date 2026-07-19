@@ -152,32 +152,32 @@ LLM emits:  {"tool": "read", "arguments": {"path": "src/main.rs"}}
     │
     ▼
 ┌─ Stage 1: TOOL EXISTS ─────────────────────────────────────────┐
-│ "read" in registry?                                yes ✓  │
+│ "read" in registry? yes ✓                                      │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
 ┌─ Stage 2: ARGS KNOWN ──────────────────────────────────────────┐
-│ All argument names match declared args?                 yes ✓  │
+│ All argument names match declared args? yes ✓                  │
 │ (no hallucinated/unknown args)                                 │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
 ┌─ Stage 3: REQUIRED PRESENT ────────────────────────────────────┐
-│ "path" is required — is it provided?                   yes ✓  │
+│ "path" is required — is it provided? yes ✓                     │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
 ┌─ Stage 4: TYPES MATCH ─────────────────────────────────────────┐
-│ "path" declared as Path — got String "src/main.rs"?    yes ✓  │
+│ "path" declared as Path — got String "src/main.rs"? yes ✓      │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
 ┌─ Stage 5: PRECONDITIONS ───────────────────────────────────────┐
-│ Tool-specific: file "src/main.rs" exists?              yes ✓  │
+│ File "src/main.rs" exists? yes ✓                               │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
-┌─ Execute ──────────────────────────────────────────────────────┐
+┌─ Stage EXECUTE ────────────────────────────────────────────────┐
 │ fs::read_to_string("src/main.rs")                              │
 │ → Ok("fn main() { ... }")                                      │
 └────────────────────────────────────────────────────────────────┘
@@ -197,21 +197,21 @@ Each stage produces a specific, actionable error:
 LLM emits:  {"tool": "read", "arguments": {}}
     │
     ▼
-┌─ Stage 1: TOOL EXISTS ───────────────── pass ──────────────────┐
-│ "read" in registry — yes                                  │
+┌─ Stage 1: TOOL EXISTS ─ pass───────────────────────────────────┐
+│ "read" in registry — yes                                       │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
-┌─ Stage 2: ARGS KNOWN ────────────────── pass ──────────────────┐
+┌─ Stage 2: ARGS KNOWN ─ pass────────────────────────────────────┐
 │ (no args provided — nothing to check)                          │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
-┌─ Stage 3: REQUIRED PRESENT ─────────── REJECT ─────────────────┐
+┌─ Stage 3: REQUIRED PRESENT ─ REJECT────────────────────────────┐
 │ "path" is required, but not provided                           │
 │                                                                │
-│ Error: "Tool 'read' requires 'path'.                      │
-│         Provided args: {}. Missing: path."                     │
+│ Error: "Tool 'read' requires 'path'.                           │
+│ Provided args: {}. Missing: path."                             │
 └────────────────────────────────────────────────────────────────┘
     │
     ▼
