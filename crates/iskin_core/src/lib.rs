@@ -15,6 +15,7 @@
 //! [`Transition`]s out of raw model text ([`parse_transition`]) and the
 //! sanitisation rules that keep raw LLM output out of error strings.
 
+pub mod auto_save_transcript;
 pub mod fact_feed;
 pub mod intent;
 pub mod orchestrator;
