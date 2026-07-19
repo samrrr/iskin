@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use iskin_core::intent::IntentDecomposer;
 use iskin_core::orchestrator::{Orchestrator, OrchestratorComponents};
 use iskin_core::planner::Planner;
+use iskin_session::{Session, SessionId, SessionKind, SessionRegistry};
 use iskin_types::config::Limits;
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage};
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
@@ -898,6 +899,67 @@ async fn create_file_with_content_end_to_end() {
     assert_eq!(
         content_on_disk, CREATED_FILE_CONTENT,
         "file content on disk must be exactly '{CREATED_FILE_CONTENT}'"
+    );
+
+    drop(inbound_sender);
+    tokio::time::timeout(TEST_TIMEOUT, run_handle)
+        .await
+        .expect("orchestrator must shut down after the inbound channel closes")
+        .expect("orchestrator task must not panic")
+        .expect("orchestrator must shut down cleanly");
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Test 9: Startup does not panic with session_registry wired
+// ══════════════════════════════════════════════════════════════════════════
+
+/// Verify that the orchestrator starts without panicking when
+/// `session_registry` is `Some(...)` — the initial `persist_transcript`
+/// calls in conversation and main sessions must use `try_read()` (not
+/// `blocking_read()`) to be safe from a tokio async context.
+#[tokio::test]
+async fn startup_with_session_registry_does_not_panic() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().to_path_buf();
+
+    let mut registry = SessionRegistry::new();
+    registry.insert(Session::new(
+        SessionId("conversation".into()),
+        SessionKind::Conversation,
+        iskin_types::SessionState::Passive,
+    ));
+    registry.insert(Session::new(
+        SessionId("main".into()),
+        SessionKind::Main,
+        iskin_types::SessionState::Passive,
+    ));
+    let session_registry = Arc::new(tokio::sync::RwLock::new(registry));
+
+    let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+    let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
+
+    let mut components = make_components(
+        Arc::new(FixedLlmCaller::new(DECOMPOSE_READY_JSON)),
+        Arc::new(FixedLlmCaller::new(TWO_STEP_PLAN_JSON)),
+        Arc::new(FixedLlmCaller::new(IMPL_TASKSOLVED_JSON)),
+        Box::new(SuccessToolExecutor),
+    );
+    components.session_registry = Some(session_registry);
+    components.data_dir = data_dir;
+
+    let orchestrator = Orchestrator::new(components);
+    let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+    inbound_sender
+        .send(make_inbound_message("Add unit tests for iskin_core"))
+        .await
+        .expect("orchestrator must accept inbound messages");
+
+    let response = receive_response(&mut outbound_receiver).await;
+    assert!(
+        response.id.starts_with(RESPONSE_ID_PREFIX),
+        "response id must start with 'resp_', got: {}",
+        response.id
     );
 
     drop(inbound_sender);
