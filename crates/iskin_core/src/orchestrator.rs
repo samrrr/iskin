@@ -47,8 +47,9 @@ use tokio::sync::{broadcast, mpsc};
 use iskin_types::config::Limits;
 use iskin_types::plan::{LeafStatus, Plan, PlanNode, PlanNodeId};
 use iskin_session::{
-    compact_session, persist_session_to_disk, session_needs_compaction, FactItem, Message,
-    MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
+    compact_session_with_text, compute_compaction_layout, default_compaction_text,
+    persist_session_to_disk, session_needs_compaction, CompactionLayout, FactItem,
+    Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
     SessionRegistry, Transcript,
 };
 use crate::auto_save_transcript::AutoSaveTranscript;
@@ -411,6 +412,7 @@ async fn run_conversation_stream(
         session_registry.clone(),
         data_dir.clone(),
         Arc::clone(&limits),
+        None,
     );
 
     // Persist the session skeleton to disk before any LLM call.
@@ -776,6 +778,7 @@ async fn run_main_session(
         shared.session_registry.clone(),
         shared.data_dir.clone(),
         Arc::clone(&shared.limits),
+        Some(Arc::clone(&shared.llm_caller)),
     );
 
     // Persist the session skeleton to disk before any LLM call.
@@ -1770,7 +1773,7 @@ struct ImplLoopState {
 /// prompt if present) and FactFeed. The caller then drives the loop
 /// one step at a time via [`run_one_impl_step`].
 fn build_impl_loop_state(
-    _llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
+    llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
     query_llm: &Arc<dyn LlmCaller + Send + Sync>,
     job: &ImplementationJob,
     session_entity: EntityId,
@@ -1817,6 +1820,7 @@ fn build_impl_loop_state(
             session_registry.clone(),
             data_dir.to_path_buf(),
             Arc::clone(limits),
+            Some(llm_caller.clone()),
         )
     } else {
         AutoSaveTranscript::new(
@@ -1833,6 +1837,7 @@ fn build_impl_loop_state(
             session_registry.clone(),
             data_dir.to_path_buf(),
             Arc::clone(limits),
+            Some(llm_caller.clone()),
         )
     };
 
@@ -2512,6 +2517,63 @@ fn action_summary(action: &Action) -> String {
         Action::Sleep { seconds } => format!("sleep({seconds}s)"),
     }
 }
+/// Maximum characters of compacted messages sent to the LLM for summarization.
+/// Keeps the summarization call cheap — the compacted span can be huge.
+const COMPACTION_SUMMARY_PROMPT_MAX_CHARS: usize = 4000;
+
+/// Build a summarization prompt from the messages being compacted.
+/// Truncates from the front (oldest) to keep the most recent portion
+/// within `max_chars`.
+fn build_compaction_summary_prompt(compacted_messages: &[Message], max_chars: usize) -> String {
+    let history: String = compacted_messages
+        .iter()
+        .map(|msg| msg.render())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let truncated = if history.len() > max_chars {
+        &history[history.len() - max_chars..]
+    } else {
+        &history
+    };
+
+    format!(
+        "Summarize the following conversation history into a single concise paragraph. \
+         Include: key decisions made, actions taken, outcomes achieved, and any unresolved work.\n\n\
+         {truncated}\n\n\
+         Summary:"
+    )
+}
+
+/// Generate compaction summary text via LLM. Falls back to deterministic
+/// text on any failure.
+fn generate_compaction_summary(
+    llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
+    session: &Session,
+    layout: &CompactionLayout,
+) -> String {
+    let compacted = &session.messages[..layout.keep_from_idx];
+    let prompt = build_compaction_summary_prompt(compacted, COMPACTION_SUMMARY_PROMPT_MAX_CHARS);
+
+    match llm_caller.call(LlmRequest::from_prompt(prompt)) {
+        Ok(response) => {
+            let text = response.text.trim().to_string();
+            if text.is_empty() {
+                default_compaction_text(layout)
+            } else {
+                text
+            }
+        }
+        Err(e) => {
+            iskin_logger::log!(
+                LogLevel::Warning,
+                "LLM compaction summary failed: {e}, using deterministic fallback"
+            );
+            default_compaction_text(layout)
+        }
+    }
+}
+
 /// Persist a transcript to disk in the session format (`sessions/{id}/`).
 ///
 /// When a `session_registry` is available, the session is also updated
@@ -2521,12 +2583,18 @@ fn action_summary(action: &Action) -> String {
 /// transcript exceeds `max_context_tokens`, triggers compaction — the
 /// old file is preserved as immutable history, and a new file with an
 /// incremented index is created.
+///
+/// When `llm_caller` is provided and the compaction goes through the
+/// direct (non-registry) path, the compaction summary text is generated
+/// by an explicit LLM call with a summarization prompt. Falls back to the
+/// deterministic marker on LLM failure.
 pub(crate) fn persist_transcript(
     stream_id: &str,
     transcript: &Transcript,
     session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
     limits: &Limits,
+    llm_caller: Option<&Arc<dyn LlmCaller + Send + Sync>>,
 ) {
     // Build a Session from the transcript.
     let mut session = Session::from_transcript(stream_id, transcript);
@@ -2596,7 +2664,16 @@ pub(crate) fn persist_transcript(
             }
         }
         if !compacted_via_registry {
-            session = compact_session(&session, limits.keep_recent_tokens);
+            let layout = compute_compaction_layout(&session, limits.keep_recent_tokens);
+            let compaction_text = match llm_caller {
+                Some(llm) => generate_compaction_summary(llm, &session, &layout),
+                None => default_compaction_text(&layout),
+            };
+            session = compact_session_with_text(
+                &session,
+                limits.keep_recent_tokens,
+                compaction_text,
+            );
         }
         iskin_logger::log!(
             LogLevel::Info,
@@ -4385,6 +4462,7 @@ mod tests {
             &None::<Arc<tokio::sync::RwLock<SessionRegistry>>>,
             &data_dir,
             &Limits::test_default(),
+            None,
         );
 
         let session_dir = data_dir.join("sessions").join("test_stream");
@@ -4429,6 +4507,7 @@ mod tests {
             &None::<Arc<tokio::sync::RwLock<SessionRegistry>>>,
             &std::path::PathBuf::from("."),
             &Limits::test_default(),
+            None,
         );
     }
 

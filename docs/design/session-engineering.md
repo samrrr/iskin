@@ -268,4 +268,4 @@ Listed for future reference, NOT planned for now:
 - Fact cleanup (deduplication, generalization, decay)
 - Web UI session management (suspended session display, multi-session view)
 - Session disk cleanup / GC policies
-- Compaction summary via LLM (deterministic for now)
+- Compaction summary: explicit LLM call with summarization prompt (deterministic placeholder for now)

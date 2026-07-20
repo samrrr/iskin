@@ -324,24 +324,32 @@ impl Session {
     }
 }
 
-/// Compact a session: drop old messages, keep the token-tail within
-/// `keep_recent_tokens`, and create a new session with an incremented
-/// `transcript_file_index`.
+/// Result of [`compute_compaction_layout`]: which messages get compacted
+/// vs kept, plus derived indices for the marker text.
+#[derive(Debug, Clone)]
+pub struct CompactionLayout {
+    /// Number of messages that will be compacted (those above `keep_from_idx`).
+    pub compacted_count: usize,
+    /// Index into `session.messages` where kept messages start.
+    pub keep_from_idx: usize,
+    /// The `Message::index` of the first kept message.
+    pub first_kept_index: u64,
+    /// The `Message::index` of the last compacted message (0 when nothing compacted).
+    pub last_compacted_index: u64,
+}
+
+/// Compute which messages stay and which get compacted for a given
+/// `keep_recent_tokens` budget.
 ///
-/// Returns a new [`Session`] with:
-/// - Messages replaced by `[Compaction(summary), tail...]`
-/// - `transcript_file_index` incremented by 1
-/// - All other fields (id, kind, state, system_prompt, pinned_data,
-///   next_message_index) preserved from the original
-///
-/// The old transcript file on disk is NOT touched — it becomes
-/// immutable history.
-pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session {
+/// Walks the message list backwards from the tail, accumulating rendered
+/// bytes until the budget is exhausted. Everything before that point is
+/// the compacted span.
+pub fn compute_compaction_layout(
+    session: &Session,
+    keep_recent_tokens: usize,
+) -> CompactionLayout {
     let keep_byte_budget = keep_recent_tokens.saturating_mul(BYTES_PER_TOKEN_ESTIMATE);
 
-    // Walk backwards from the tail, accumulating rendered bytes until
-    // we hit the keep budget. Everything before the keep window will be
-    // compacted into a single Compaction message.
     let mut tail_bytes: usize = 0;
     let mut keep_from_idx: usize = session.messages.len();
     for (i, msg) in session.messages.iter().enumerate().rev() {
@@ -360,26 +368,48 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
         .get(keep_from_idx)
         .map(|msg| msg.index)
         .unwrap_or(0);
-
-    // Build the compaction summary.
-    // Crude deterministic summary — LLM-generated summaries come in a
-    // future iteration.
-    let compaction_text = if compacted_count == 0 {
-        // Nothing to compact — this shouldn't happen but handle gracefully.
-        "session start".to_string()
-    } else {
-        let last_compacted_index = session
+    let last_compacted_index = if compacted_count > 0 {
+        session
             .messages
             .get(compacted_count - 1)
             .map(|msg| msg.index)
-            .unwrap_or(0);
-        format!(
-            "Compacted {compacted_count} messages (indices 0–{last_compacted_index}). Transcript continues at message {first_kept_index}."
-        )
+            .unwrap_or(0)
+    } else {
+        0
     };
 
+    CompactionLayout {
+        compacted_count,
+        keep_from_idx,
+        first_kept_index,
+        last_compacted_index,
+    }
+}
+
+/// Generate the default deterministic compaction summary text.
+/// Used when LLM-generated summary is unavailable (registry compaction,
+/// tests, or LLM call failure).
+pub fn default_compaction_text(layout: &CompactionLayout) -> String {
+    if layout.compacted_count == 0 {
+        "session start".to_string()
+    } else {
+        format!(
+            "Compacted {} messages (indices 0–{}). Transcript continues at message {}.",
+            layout.compacted_count, layout.last_compacted_index, layout.first_kept_index
+        )
+    }
+}
+
+/// Build a new [`Session`] from a compaction layout and summary text.
+/// Internal helper — callers use [`compact_session`] or
+/// [`compact_session_with_text`].
+fn build_compacted_session(
+    session: &Session,
+    layout: &CompactionLayout,
+    compaction_text: String,
+) -> Session {
     let mut new_messages: Vec<Message> =
-        Vec::with_capacity(1 + session.messages.len() - keep_from_idx);
+        Vec::with_capacity(1 + session.messages.len() - layout.keep_from_idx);
 
     // First message of every transcript-N.json (N > 0) is a Compaction marker.
     new_messages.push(Message::new(
@@ -390,7 +420,7 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
     ));
 
     // Copy kept messages unchanged.
-    for msg in &session.messages[keep_from_idx..] {
+    for msg in &session.messages[layout.keep_from_idx..] {
         new_messages.push(msg.clone());
     }
 
@@ -407,6 +437,42 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
     }
+}
+
+/// Compact a session: drop old messages, keep the token-tail within
+/// `keep_recent_tokens`, and create a new session with an incremented
+/// `transcript_file_index`.
+///
+/// Uses a deterministic summary text. For LLM-generated summaries, use
+/// [`compact_session_with_text`] with text produced by an explicit LLM call.
+///
+/// Returns a new [`Session`] with:
+/// - Messages replaced by `[Compaction(summary), tail...]`
+/// - `transcript_file_index` incremented by 1
+/// - All other fields (id, kind, state, system_prompt, pinned_data,
+///   next_message_index) preserved from the original
+///
+/// The old transcript file on disk is NOT touched — it becomes
+/// immutable history.
+pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session {
+    let layout = compute_compaction_layout(session, keep_recent_tokens);
+    let text = default_compaction_text(&layout);
+    build_compacted_session(session, &layout, text)
+}
+
+/// Like [`compact_session`], but with caller-provided compaction summary
+/// text (e.g. LLM-generated).
+///
+/// The caller is responsible for generating the summary — typically via
+/// an explicit LLM call with a summarization prompt over the compacted
+/// messages (see [`compute_compaction_layout`] to identify them).
+pub fn compact_session_with_text(
+    session: &Session,
+    keep_recent_tokens: usize,
+    compaction_text: String,
+) -> Session {
+    let layout = compute_compaction_layout(session, keep_recent_tokens);
+    build_compacted_session(session, &layout, compaction_text)
 }
 
 /// Check whether a session should be compacted based on its estimated

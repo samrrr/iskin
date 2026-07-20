@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use iskin_session::{MessageVariant, Transcript};
 use iskin_types::config::Limits;
+use iskin_types::traits::LlmCaller;
 
 use crate::orchestrator::persist_transcript;
 
@@ -20,6 +21,7 @@ pub struct AutoSaveTranscript {
     session_registry: Option<Arc<tokio::sync::RwLock<iskin_session::SessionRegistry>>>,
     data_dir: PathBuf,
     limits: Arc<Limits>,
+    llm_caller: Option<Arc<dyn LlmCaller + Send + Sync>>,
 }
 
 impl AutoSaveTranscript {
@@ -29,6 +31,7 @@ impl AutoSaveTranscript {
         session_registry: Option<Arc<tokio::sync::RwLock<iskin_session::SessionRegistry>>>,
         data_dir: PathBuf,
         limits: Arc<Limits>,
+        llm_caller: Option<Arc<dyn LlmCaller + Send + Sync>>,
     ) -> Self {
         Self {
             transcript,
@@ -36,6 +39,7 @@ impl AutoSaveTranscript {
             session_registry,
             data_dir,
             limits,
+            llm_caller,
         }
     }
 
@@ -50,6 +54,7 @@ impl AutoSaveTranscript {
                 &self.session_registry,
                 &self.data_dir,
                 &self.limits,
+                self.llm_caller.as_ref(),
             );
         }
         idx
@@ -75,6 +80,7 @@ impl AutoSaveTranscript {
                 &self.session_registry,
                 &self.data_dir,
                 &self.limits,
+                self.llm_caller.as_ref(),
             );
         }
     }
