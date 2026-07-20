@@ -405,7 +405,7 @@ and review instructions.
 |------------|-------------|
 | **Accept** | Plan goes to Stage 3 (final) |
 | **Revise** | User acts as reviewer — requests specific fixes. System regenerates the plan with user's feedback. User can revise as many times as they want. |
-| **Reject & restart** | Plan discarded. Return to Stage 1 — generate fresh strategies. |
+| **Reject & restart** | Plan discarded. Return to Conversation — user reformulates what they want. Planning pipeline restarts from intent clarification. |
 | **Write own plan** | User provides their own `plan.md` + `item-NNN.md` files. Goes directly to Stage 3. |
 
 **Key difference from Stage 1 user review:** the user is now a reviewer,
