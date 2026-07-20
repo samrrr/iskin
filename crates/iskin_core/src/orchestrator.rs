@@ -462,10 +462,6 @@ async fn run_conversation_stream(
             },
         );
 
-        // Save the original user text before the decomposer blocks may
-        // move it — needed later for the LLM response prompt (P35).
-        let user_request_text = user_message.text.clone();
-
         // M3/M2.6: decompose the user request before forwarding to the main session.
         // Precedence: M3 two-stage > M2.6 single-call > raw text.
         let (intent_text, entities) = if let Some(ref decomposer) = two_stage_decomposer {
@@ -720,18 +716,18 @@ async fn run_conversation_stream(
         transcript.push(MessageVariant::Tool { text: result_desc.clone() });
 
         // Call the LLM to compose a user-facing response (P35).
-        // The Conversation session thinks about how to phrase the outcome
-        // so the user gets a natural reply rather than raw internal status.
+        // The Conversation session sees the full transcript history so it
+        // can write a coherent reply with context of previous messages.
+        let history = transcript.render_for_llm(limits.max_context_tokens);
         let prompt = format!(
-            "You are the Conversation module of IskIn Works.\n\
-             The main session finished processing this request:\n\
-             \"{user_request}\"\n\n\
+            "{history}\n\n---\n\n\
+             The main session just finished the last request.\n\
              Outcome: {outcome}\n\n\
              Write a brief, friendly reply to the user summarising what happened.\n\
-             Use the same language as the original request. Be concise.\n\
+             Use the same language as the conversation above. Be concise.\n\
              If the task succeeded — celebrate briefly. If it failed — explain why.\n\
-             If there is a question — present it clearly.",
-            user_request = user_request_text,
+             If there is a question — present it clearly.\n\
+             Reply directly — do NOT include internal notes or reasoning.",
             outcome = result_desc,
         );
         let request = LlmRequest::from_prompt(prompt);
