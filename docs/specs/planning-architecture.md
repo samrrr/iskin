@@ -21,7 +21,7 @@ increasing detail. **The user always has the final say.**
 
 ```
 Stage 1: Strategy → 3 streams × 1-3 plans → dedup → review+fix → rank → user picks
-Stage 2: Code-level → flesh out selected strategy with file-level detail
+Stage 2: Code-level → expand to sub-items → append test/review/fix → concretize → review+fix → user reviews
 Stage 3: Final → precise edit sequences, verified against codebase
 ```
 
@@ -265,12 +265,160 @@ to Stage 2.
 
 ---
 
-## Stage 2 — Code-Level Refinement (to be specified)
+## Stage 2 — Code-Level Refinement
 
-Selected strategy from Stage 1 is fleshed out:
-- File-level detail: which files change, how
-- API surface impact: function signatures, type changes
-- Dependency analysis: what else breaks
+### Input
+
+A single plan from Stage 1 — either user-selected from the ranked list,
+user-modified with a comment, or user-written from scratch (zero-plans fallback).
+
+### High-Level Flow
+
+```
+Selected plan (Stage 1)
+       │
+       ▼
+  ┌─────────────────────┐
+  │  Expand plan        │  1 LLM: split into atomic sub-items
+  │  + per-item files   │  words only, no code blocks
+  └──────────┬──────────┘
+             │
+             ▼
+  ┌─────────────────────┐
+  │  System appends     │  + testing step
+  │  3 mandatory steps  │  + review step
+  │                     │  + fix step
+  └──────────┬──────────┘
+             │
+             ▼
+  ┌─────────────────────┐
+  │  Analyze plan       │  1 LLM: fill testing+review steps
+  │  (concretize)       │  with specifics
+  └──────────┬──────────┘
+             │
+             ▼
+  ┌─────────────────────┐
+  │  Review loop        │  up to 5 rounds
+  │  review → fix → …   │  adversarial, fresh LLM each round
+  └──────────┬──────────┘
+             │
+             ▼
+  ┌─────────────────────┐
+  │  USER REVIEWS       │
+  │  ✓ accept           │
+  │  ✏ revise           │
+  │  ✗ reject + restart │
+  │  ✎ write own        │
+  └─────────────────────┘
+```
+
+### Step 1: Expand the Plan
+
+One LLM stream receives the Stage 1 plan and expands it into detailed sub-items.
+
+**Instructions to the LLM:**
+- Split the high-level approach into atomic, concrete sub-items
+- Each sub-item must be ONE relatively simple operation
+- Describe what changes, in approximately which files, and what the
+expected result is
+- Still **words only** — no code blocks, no exact diff hunks
+- Many small items are better than a few huge ones
+- Do NOT add testing/review/fix steps — they are added automatically
+- You MAY add extra testing/review/fix steps if the task genuinely needs them
+
+**Output structure:**
+
+One main plan file + one detail file per sub-item:
+
+```
+plan/
+├── plan.md          ← overview: goal, approach, item list
+├── item-001.md      ← sub-item 1: what to change, where, expected result
+├── item-002.md      ← sub-item 2
+└── item-00N.md
+```
+
+**Atomic item rule:** each sub-item must be a single, relatively simple
+operation. "Rewrite the entire auth module" is NOT valid — that would be
+broken into "extract token validation", "add refresh logic", "update
+middleware", etc. An item may touch multiple files only if those files
+are all part of one coherent change.
+
+### Step 2: System Appends 3 Mandatory Steps
+
+After the architect produces the plan, the system automatically appends
+three final items to the item list:
+
+| Step | Purpose |
+|------|---------|
+| **Testing** | Verify the changes work correctly |
+| **Review** | Code review of all changed files |
+| **Fix** | Address issues found during review |
+
+The architect does NOT need to include these — the system guarantees they
+exist. The architect CAN add extra testing/review steps if the task needs
+intermediate checks (e.g., "after item-003, run integration tests before
+continuing").
+
+### Step 3: Concretize Testing & Review Steps
+
+A separate LLM stream (1 call) analyzes the expanded plan and fills in
+the testing and review steps with **concrete specifics**:
+
+For the testing step, it writes:
+- What exactly should be tested?
+- Which test framework or approach?
+- What expected outcomes verify correctness?
+
+For the review step, it writes:
+- What specific files/changes to focus on?
+- What patterns or edge cases to watch for?
+- What could silently break?
+
+This is NOT a review itself — it's **preparing the review instructions**
+that the implementation stage will follow.
+
+### Step 4: Review Loop (up to 5 rounds)
+
+Same adversarial pattern as Stage 1, but up to 5 rounds (more detail →
+more room for errors to catch).
+
+```
+Plan → Review #1 → fix → Review #2 → fix → … → Review #5
+```
+
+Each round: fresh LLM call from scratch. Reviewer sees only the current
+plan. Fixer sees only the plan + reviewer's issues.
+
+| Round 5 verdict | Result |
+|-----------------|--------|
+| `ok` | Plan is clean — goes to user review |
+| `fixable` | Plan survives with errors attached |
+| `destroy` | Plan eliminated |
+
+### Step 5: User Review
+
+User sees the expanded plan with all sub-items, testing instructions,
+and review instructions.
+
+| User action | What happens |
+|------------|-------------|
+| **Accept** | Plan goes to Stage 3 (final) |
+| **Revise** | User acts as reviewer — requests specific fixes. System regenerates the plan with user's feedback. User can revise as many times as they want. |
+| **Reject & restart** | Plan discarded. Return to Stage 1 — generate fresh strategies. |
+| **Write own plan** | User provides their own `plan.md` + `item-NNN.md` files. Goes directly to Stage 3. |
+
+**Key difference from Stage 1 user review:** the user is now a reviewer,
+not just a picker. They say "change item-003 to also handle the edge case
+where X is null" and the system regenerates accordingly. This loop
+continues until the user is satisfied.
+
+### Review Loop per Stage
+
+| Stage | Max review rounds | Why |
+|-------|-------------------|-----|
+| Stage 1 | 3 | Plans are 1-2 pages, high-level — fewer things to get wrong |
+| Stage 2 | 5 | Plans are detailed, multi-file, per-item — more surface area for errors |
 
 ---
 
