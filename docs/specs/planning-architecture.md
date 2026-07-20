@@ -247,9 +247,20 @@ each plan, plus one global option:
 | **Modify plan** | Plan goes to Stage 2 with the user's comment attached: "Do this but also consider Y, and don't touch Z" |
 | **Reject all** | All plans discarded. Conversation restarts — user clarifies what they actually want. System goes back to intent discussion. |
 
+**Edge case: zero plans survive.** If all plans are destroyed by review or
+no stream produced a viable strategy, the user still has a path forward:
+write their own preliminary plan. The user provides a free-text description
+of how they want the problem solved, and this user-written plan goes directly
+to Stage 2. The system doesn't second-guess — if the user says this is the
+approach, it's the approach.
+
 The user owns the final decision. The system proposes — the user disposes.
 
 If the user accepts or modifies a plan, that single selected plan proceeds
+to Stage 2.
+
+If zero plans survive (all destroyed by review or no stream produced anything),
+the user writes their own preliminary plan as free text and it goes directly
 to Stage 2.
 
 ---
@@ -298,9 +309,13 @@ Main
 | Stage | Min | Max |
 |-------|-----|-----|
 | After generation (3 streams × 1-3) | 3 | 9 |
-| After dedup | 1 | 7 |
-| After review + destroy | 1 | 7 |
-| After ranking | 1 | 7 |
+| After dedup | 0 | 7 |
+| After review + destroy | 0 | 7 |
+| After ranking | 0 | 7 |
+| Presented to user | 0 | 7 |
+
+**Zero plans:** all strategies destroyed or no stream produced anything.
+User falls back to writing their own preliminary plan → directly to Stage 2.
 
 ### Session kinds
 
