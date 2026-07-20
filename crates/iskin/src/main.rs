@@ -464,6 +464,7 @@ fn build_orchestrator_components(
             Box::new(world_model) as Box<dyn FactStore + Send>
         )),
         llm_caller: Arc::new(impl_llm),
+        conv_llm_caller: None,
         tool_executor,
         limits,
         session_entity,

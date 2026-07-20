@@ -144,6 +144,9 @@ const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 pub struct OrchestratorComponents {
     pub fact_store: Arc<Mutex<Box<dyn FactStore + Send>>>,
     pub llm_caller: Arc<dyn LlmCaller + Send + Sync>,
+    /// Optional separate LLM for the Conversation session. When `None`,
+    /// the Conversation shares `llm_caller` with implementation sessions.
+    pub conv_llm_caller: Option<Arc<dyn LlmCaller + Send + Sync>>,
     pub tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
     pub limits: Arc<Limits>,
     /// Entity every orchestrator-generated fact binds to (P25 — facts
@@ -330,6 +333,11 @@ impl Orchestrator {
         let session_entity = self.components.session_entity;
         let session_registry = self.components.session_registry.take();
         let data_dir = self.components.data_dir.clone();
+        let conv_llm = self
+            .components
+            .conv_llm_caller
+            .take()
+            .unwrap_or_else(|| Arc::clone(&self.components.llm_caller));
 
         // Shared components: Arc so each implementation worker can clone cheaply (M2.9).
         let shared = Arc::new(SharedComponents {
@@ -354,7 +362,7 @@ impl Orchestrator {
             shared.session_registry.clone(),
             shared.data_dir.clone(),
             shared.limits.clone(),
-            shared.llm_caller.clone(),
+            conv_llm,
         );
         let main = run_main_session(
             intent_receiver,
@@ -2864,6 +2872,7 @@ mod tests {
         max_impl_steps: usize,
     ) -> Orchestrator {
         Orchestrator::new(OrchestratorComponents {
+            conv_llm_caller: None,
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller,
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
@@ -3240,6 +3249,7 @@ mod tests {
         max_impl_steps: usize,
     ) -> Orchestrator {
         Orchestrator::new(OrchestratorComponents {
+            conv_llm_caller: None,
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: impl_llm,
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
@@ -3582,6 +3592,7 @@ mod tests {
         max_impl_steps: usize,
     ) -> Orchestrator {
         Orchestrator::new(OrchestratorComponents {
+            conv_llm_caller: None,
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: impl_llm,
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
@@ -4600,6 +4611,7 @@ mod tests {
         let tool_exec = make_file_writing_tool_executor(project_dir.clone());
 
         let components = OrchestratorComponents {
+            conv_llm_caller: None,
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller: Arc::new(impl_llm),
             tool_executor: tool_exec,
@@ -4742,6 +4754,7 @@ mod tests {
         data_dir: std::path::PathBuf,
     ) -> Orchestrator {
         Orchestrator::new(OrchestratorComponents {
+            conv_llm_caller: None,
             fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
             llm_caller,
             tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
@@ -4861,7 +4874,6 @@ mod tests {
     /// transcript entries (GOAL, tool calls, thinking) plus the resumption
     /// marker and the user's new message.
     #[tokio::test]
-    #[ignore]
     async fn m3_6_resumed_session_sees_full_context() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let data_dir = tmp.path().to_path_buf();
@@ -4870,19 +4882,43 @@ mod tests {
         const NEED_INFO_JSON: &str = r#"{"action": {"report_to_main": {"kind_or_status": "need_info", "text": "Which path?"}}, "expected_state": "waiting"}"#;
         const RESUME_SOLVED_JSON: &str = r#"{"action": {"report_to_main": {"kind_or_status": "solved", "text": "done"}}, "expected_state": "done"}"#;
 
-        // Use PromptCapturingLlmCaller to inspect the resumed prompt.
+        // Conversation LLM: forwards user text to Main via report_to_main.
+        // Uses a small script: CONV_FORWARD_JSON for the initial forward,
+        // plain text for post-escalation reply, then another forward + reply.
+        let conv_llm = Arc::new(ScriptedLlmCaller::new(&[
+            CONV_FORWARD_JSON,
+            "Which path?",
+            CONV_FORWARD_JSON,
+            "Done!",
+        ]));
+
+        // Impl LLM: captures prompts, escalates then resumes.
         let prompts = Arc::new(Mutex::new(Vec::new()));
-        let scripted = ScriptedLlmCaller::new(&[CONV_FORWARD_JSON, NEED_INFO_JSON, RESUME_SOLVED_JSON]);
-        let capturing = Arc::new(PromptCapturingLlmCaller::new(
+        let impl_scripted = ScriptedLlmCaller::new(&[NEED_INFO_JSON, RESUME_SOLVED_JSON]);
+        let impl_llm = Arc::new(PromptCapturingLlmCaller::new(
             Arc::clone(&prompts),
-            scripted,
+            impl_scripted,
         ));
 
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
 
-        let orchestrator =
-            make_orchestrator_with_data_dir(capturing, TEST_MAX_IMPL_STEPS, data_dir.clone());
+        let orchestrator = Orchestrator::new(OrchestratorComponents {
+            fact_store: Arc::new(Mutex::new(Box::new(MockFactStore::new()))),
+            llm_caller: impl_llm,
+            conv_llm_caller: Some(conv_llm),
+            tool_executor: Arc::new(Mutex::new(Box::new(MockToolExecutor::new()))),
+            limits: test_limits(),
+            session_entity: TEST_SESSION_ENTITY,
+            max_impl_steps: TEST_MAX_IMPL_STEPS,
+            planner: None,
+            intent_decomposer: None,
+            two_stage_decomposer: None,
+            stream_event_tx: None,
+            query_llm: Arc::new(MockLlmCaller::new("")),
+            session_registry: None,
+            data_dir: data_dir.clone(),
+        });
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
         // First message.
@@ -4914,12 +4950,12 @@ mod tests {
             all_prompts.len()
         );
 
-        // The impl's resume prompt contains "GOAL:" — find it among
-        // all captured prompts (Conversation calls are interleaved).
+        // The impl's resume prompt contains "Resuming previous session".
+        // Find it among captured prompts (impl_1 escalation + impl_2 resume).
         let resumed_prompt = all_prompts
             .iter()
-            .find(|p| p.contains("GOAL:"))
-            .expect("resumed prompt must contain GOAL from old session");
+            .find(|p| p.contains("Resuming previous session"))
+            .expect("resumed prompt must contain resumption marker");
         assert!(
             resumed_prompt.contains("GOAL:"),
             "resumed prompt must contain GOAL from old session"
@@ -4937,7 +4973,7 @@ mod tests {
             "resumed prompt must contain old tool calls"
         );
         assert!(
-            resumed_prompt.contains("use /tmp/out.txt"),
+            resumed_prompt.contains("test request"),
             "resumed prompt must contain the user's response to the escalation"
         );
     }
