@@ -22,7 +22,7 @@ increasing detail. **The user always has the final say.**
 ```
 Stage 1: Strategy → 3 streams × 1-3 plans → dedup → review+fix → rank → user picks
 Stage 2: Code-level → expand to sub-items → append test/review/fix → concretize → review+fix → user reviews
-Stage 3: Final → precise edit sequences, verified against codebase
+Stage 3: Final → N-stream code verify → user-LLM dialogue → final presentation → execution
 ```
 
 ---
@@ -422,12 +422,188 @@ continues until the user is satisfied.
 
 ---
 
-## Stage 3 — Final Plan (to be specified)
+## Stage 3 — Final Plan Verification
 
-Selected refinements become precise edit sequences:
-- Exact file paths, old_text → new_text
-- Step ordering (dependencies between edits)
-- Executable plan with expected outcomes per step
+### Purpose
+
+Before writing code, before running tests, before compilation — verify that
+the plan actually makes sense against the real codebase.
+
+- Stage 1: choose the approach
+- Stage 2: detail the approach into atomic items
+- Stage 3: **verify each item against actual code** — is this implementable or is the plan nonsense?
+
+### Key Difference from Stage 2
+
+Stage 2 uses ONE stream to expand the plan. Stage 3 uses **N parallel streams** —
+one per plan item — each checking its item against the real codebase.
+
+### Item IDs: 3 Random Characters
+
+Items are identified by a **3-random-character code**, not numeric indices:
+
+```
+plan/
+├── plan.md          ← overview
+├── a3k.md           ← item a3k: update token validation
+├── bf7.md           ← item bf7: add refresh logic
+└── xq2.md           ← item xq2: update middleware
+```
+
+**Why:** when items are inserted, deleted, or merged, numeric indices would
+require renumbering everything. 3-char codes are stable — references always
+point to the same item regardless of order changes.
+
+### High-Level Flow
+
+```
+Refined plan (Stage 2)
+       │
+       ▼
+  ┌─────────────────────────┐
+  │  Parallel Verification  │
+  │  N streams = N items    │
+  │                         │
+  │  Each stream:           │
+  │  ✓ reads actual code    │
+  │  ✓ checks feasibility   │
+  │  ✓ may request split    │
+  │  ✓ may flag impossible  │
+  └──────────┬──────────────┘
+             │
+      ┌──────┴──────┐
+      ▼              ▼
+   all ok        problems found
+      │              │
+      │              ▼
+      │    ┌──────────────────┐
+      │    │  User-LLM Dialog │
+      │    │  fix the plan    │
+      │    │  merge / split   │
+      │    │  modify items    │
+      │    │                  │
+      │    │  special word =  │
+      │    │  abort plan      │
+      │    └────────┬─────────┘
+      │             │
+      └──────┬──────┘
+             ▼
+  ┌─────────────────────────┐
+  │  Final Presentation     │
+  │  ✓ accept as-is         │
+  │  ✏ modify               │
+  │  ✗ full abort           │
+  └─────────────────────────┘
+```
+
+### Step 1: Parallel Code Verification (N streams)
+
+One LLM stream per plan item. All run in parallel.
+
+Each stream receives:
+- Its specific item description (e.g., item `a3k`: "update token validation in auth.rs")
+- The actual code from the referenced files (read from disk)
+- Context: "the preceding items X, Y, Z have already been implemented"
+
+Each stream must answer:
+
+| Question | Response |
+|----------|----------|
+| Is this item feasible given the actual code? | yes / no / partially |
+| Should this item be split into multiple items? | yes, suggest split / no |
+| Is the plan fundamentally impossible? | yes, explain why / no |
+| What changes to the item are needed? | list of specific corrections |
+
+Output:
+```json
+{
+  "item_id": "a3k",
+  "verdict": "ok" | "needs_changes" | "impossible",
+  "split_suggested": false,
+  "issues": ["The file uses JWT not session tokens — item description is wrong"],
+  "suggested_fix": "Change item to: update JWT validation in auth.rs, not token validation"
+}
+```
+
+**After all streams complete:**
+- All `ok` → plan is verified, go to final presentation
+- Any `needs_changes` or `impossible` → enter user-LLM dialogue
+
+### Step 2: User-LLM Dialogue (if problems found)
+
+If any item is flagged, user enters a dialogue with an LLM. The LLM has
+full context: the plan, all items, and the verification results.
+
+**User can:**
+- Ask LLM to merge items
+- Ask LLM to split an item
+- Ask LLM to rewrite item descriptions
+- Ask LLM to reorder items
+- Ask LLM to add/remove items
+
+**LLM can:**
+- Suggest merges where items overlap
+- Suggest splits where an item is too complex
+- Reject suggestions that contradict code reality
+
+After each change, 3-char IDs are stable — no renumbering needed.
+
+#### Special Abort Word
+
+The user can abort the entire plan at any point by sending a message
+consisting of **exactly and only** the special word:
+
+```
+ai_zz_plan_back_to_conversation
+```
+
+This word is designed to never be typed accidentally:
+- Long enough to be unambiguous
+- Contains underscores and uncommon letter combinations
+- Only recognized when it's the **entire message** (no other text)
+
+When received: plan is discarded, user returns to Conversation to
+reformulate their intent from scratch.
+
+### Step 3: Final Presentation
+
+After verification passes (all `ok`) or user-LLM dialogue resolves all issues,
+the final verified plan is presented to the user.
+
+| User action | What happens |
+|------------|-------------|
+| **Accept as-is** | Plan goes to execution — implementation begins |
+| **Modify** | User edits the plan directly (free-text changes to any item) → re-verify → present again |
+| **Full abort** | Plan discarded. Return to Conversation — user reformulates intent. |
+
+The user has now seen the plan at three levels (strategy → detail → code-verified)
+and makes the final call.
+
+### Review Loop Summary
+
+| Stage | Review focus | Rounds | Parallelism |
+|-------|-------------|--------|-------------|
+| Stage 1 | Is this strategy coherent? | 3 | N streams (per plan) |
+| Stage 2 | Are the atomic items well-formed? | 5 | 1 stream (sequential fix) |
+| Stage 3 | Does each item match the actual code? | user-guided dialogue | N streams (per item) |
+
+### Complete Pipeline
+
+```
+Conversation → user clarifies intent
+       │
+       ▼
+Stage 1: 3 streams → dedup → 3r review → rank → user picks approach
+       │
+       ▼
+Stage 2: expand → append test/review/fix → concretize → 5r review → user reviews
+       │
+       ▼
+Stage 3: N-stream code verify → user-LLM dialogue → final presentation → user accepts
+       │
+       ▼
+Execution (impl sessions)
+```
 
 ---
 
