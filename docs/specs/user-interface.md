@@ -1,6 +1,6 @@
 # Communication Interface — How Users Talk to IskIn
 
-Status: designed with Nikita, 2026-07-17. NOT implemented.
+Status: ✅ IMPLEMENTED — M2.2 WebSocket endpoint (38ca1cd, a2f3533), M2.8 WebUI (ed25d98).
 
 ## M1: File-Based Chat
 

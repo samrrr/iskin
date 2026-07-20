@@ -232,5 +232,5 @@ A separate pass that cleans the world model — deduplication, generalization, d
 
 ## See also
 
-- [Interface](interface.md) — how users talk to IskIn (file-based M1, HTTP API M2+)
-- [LLM & KV-cache](llm-and-cache.md) — why transcripts are append-only and how compaction must behave
+- [Interface](../specs/user-interface.md) — how users talk to IskIn (file-based M1, HTTP API M2+)
+- [LLM & KV-cache](../specs/llm-and-cache.md) — why transcripts are append-only and how compaction must behave

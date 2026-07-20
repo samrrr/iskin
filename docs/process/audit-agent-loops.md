@@ -1,6 +1,6 @@
 # Agent-Loop Session Model — Audit Report
 
-Date: 2026-07-19. Audited against `docs/design/stream-model.md` and `docs/design/stream-lifecycle.md`.
+Date: 2026-07-19. Audited against `docs/concepts/stream-model.md` and `docs/concepts/stream-lifecycle.md`.
 
 ## Summary
 

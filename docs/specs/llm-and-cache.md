@@ -1,7 +1,7 @@
 # LLM, KV-Cache, and Why Transcripts Are Append-Only
 
 Status: written 2026-07-18 with Nikita. Foundational background for
-[`stream-model.md`](stream-model.md) and [`fact-feed.md`](fact-feed.md).
+[`stream-model.md`](../concepts/stream-model.md) and [`fact-feed.md`](../concepts/fact-feed.md).
 This document explains the physics we build on: what an LLM call actually is,
 what the KV-cache does, why rewriting history is forbidden, and how compaction
 must work in IskIn transcripts.

@@ -98,4 +98,4 @@ Config structures are defined in `iskin_types::config` (W1: used by >1 crate): `
 - Pure DI even for paths (Option B): rejected — paths are genuinely global, boilerplate without benefit.
 - Env variables instead of config file: rejected — 20+ fields unreadable as env vars. JSON file is single source of truth.
 
-**See also:** `docs/design/config-strategy.md` — full analysis (1105 lines, 12 criteria, code sketches).
+**See also:** `docs/specs/config-strategy.md` — full analysis (1105 lines, 12 criteria, code sketches).

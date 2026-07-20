@@ -1,6 +1,6 @@
 # Plan Model — What a Plan Is in IskIn
 
-Status: captured from Nikita, 2026-07-17. NOT implemented.
+Status: ✅ IMPLEMENTED (M2.4 plan graph model, f8f95f1, 2026-07-17).
 Supersedes: `Plan`/`PlanStep`/`StepResult` from M2.1 (`iskin_types::stream`) — flat step list with `parallelizable: bool` is the wrong model.
 
 ## Place in the Architecture

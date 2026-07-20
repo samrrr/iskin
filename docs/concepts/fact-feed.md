@@ -211,5 +211,5 @@ This aligns with the stream model (see `stream-model.md`): an implementation ses
 
 ## See also
 
-- [LLM & KV-cache](llm-and-cache.md) — append-only rule, prefix caching,
+- [LLM & KV-cache](../specs/llm-and-cache.md) — append-only rule, prefix caching,
   compaction rules, and why fact visibility is derived from message metadata.

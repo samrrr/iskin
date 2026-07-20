@@ -170,4 +170,4 @@ The session is permanent (until terminal completion). The async task is disposab
 
 - [Stream Model](stream-model.md) — the three stream types and how they interact
 - [Fact Feed](fact-feed.md) — how facts are injected into stream transcripts
-- [LLM & KV-cache](llm-and-cache.md) — transcript compaction rules
+- [LLM & KV-cache](../specs/llm-and-cache.md) — transcript compaction rules
