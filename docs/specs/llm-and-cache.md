@@ -2,6 +2,7 @@
 
 Status: written 2026-07-18 with Nikita. Foundational background for
 [`stream-model.md`](../concepts/stream-model.md) and [`fact-feed.md`](../concepts/fact-feed.md).
+Also see [`deepseek-api.md`](deepseek-api.md) for the DeepSeek-specific message format.
 This document explains the physics we build on: what an LLM call actually is,
 what the KV-cache does, why rewriting history is forbidden, and how compaction
 must work in IskIn transcripts.
