@@ -1019,7 +1019,6 @@ async fn execute_plan_leaves(
                     shared2.max_impl_steps,
                     shared2.limits.clone(),
                     shared2.stream_event_tx.clone(),
-                    shared2.session_registry.clone(),
                     shared2.data_dir.clone(),
                     inner_tx,
                 );
@@ -1411,6 +1410,7 @@ fn build_impl_pinned(goal: &str, file_paths: &[String], registry: &ToolRegistry)
 ///
 /// Converts the transcript to a [`Session`] and persists it to disk. Returns the
 /// session id that can be used to load and resume it later.
+#[cfg(test)]
 fn save_impl_session_for_resume(
     job: &ImplementationJob,
     transcript: &Transcript,
@@ -1630,7 +1630,6 @@ async fn pursue_resume_intent(
         shared.max_impl_steps,
         shared.limits.clone(),
         shared.stream_event_tx.clone(),
-        shared.session_registry.clone(),
         shared.data_dir.clone(),
         result_tx,
     );
@@ -1742,7 +1741,6 @@ async fn pursue_dummy_intent(
         shared.max_impl_steps,
         shared.limits.clone(),
         shared.stream_event_tx.clone(),
-        shared.session_registry.clone(),
         shared.data_dir.clone(),
         result_tx,
     );
@@ -1882,6 +1880,7 @@ fn build_impl_loop_state(
         tool_registry,
     }
 }
+#[cfg(test)]
 
 fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepResult {
     let tool_executor = SharedToolExecutor {
@@ -1920,6 +1919,7 @@ fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepRe
 /// 7. Add tool result to the transcript.
 /// 8. Check for termination (report_to_main).
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn execute_impl_job_inner(
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
     query_llm: Arc<dyn LlmCaller + Send + Sync>,
@@ -1952,7 +1952,6 @@ fn execute_impl_job_inner(
             max_impl_steps,
             &limits,
             &stream_events,
-            &session_registry,
             &data_dir,
         );
         match result {
@@ -1987,7 +1986,6 @@ fn run_one_impl_step(
     max_impl_steps: usize,
     limits: &Arc<Limits>,
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
-    session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: &std::path::Path,
 ) -> StepResult {
     // 1. Inject facts (after first iteration).
@@ -2347,7 +2345,6 @@ fn spawn_impl_loop(
     max_impl_steps: usize,
     limits: Arc<Limits>,
     stream_events: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
     result_tx: tokio::sync::oneshot::Sender<StepResult>,
 ) {
@@ -2359,7 +2356,6 @@ fn spawn_impl_loop(
             let goal = goal_statement.clone();
             let sid = stream_id.clone();
             let s_events = stream_events.clone();
-            let s_registry = session_registry.clone();
             let d_dir = data_dir.clone();
             let lims = Arc::clone(&limits);
 
@@ -2377,7 +2373,6 @@ fn spawn_impl_loop(
                     max_impl_steps,
                     &lims,
                     &s_events,
-                    &s_registry,
                     &d_dir,
                 );
                 (result, state)
@@ -2392,7 +2387,7 @@ fn spawn_impl_loop(
                     state, llm_caller, tool_executor_arc, fact_store_arc,
                     goal_statement, stream_id, session_entity,
                     step + 1, max_impl_steps, limits,
-                    stream_events, session_registry, data_dir,
+                    stream_events, data_dir,
                     result_tx,
                 );
             }
