@@ -23,6 +23,7 @@ Technical contracts and formats.
 | [`tools.md`](specs/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
 | [`deepseek-api.md`](specs/deepseek-api.md) | DeepSeek V4 Flash API: message format, thinking mode, tool calling |
 | [`api-contract.md`](specs/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
+| [`planning-architecture.md`](specs/planning-architecture.md) | Multi-stage iterative planning (3 stages, parallel streams) |
 | [`user-interface.md`](specs/user-interface.md) | Communication interface — file-based (M1) and HTTP/WS (M2+) |
 | [`llm-and-cache.md`](specs/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
 | [`storage.md`](specs/storage.md) | Three separate stores, never mixed |
