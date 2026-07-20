@@ -11,23 +11,72 @@ Current planner makes one LLM call and produces a flat linear plan. This is frag
 - No review/validation of plan quality
 - No user visibility into trade-offs
 
-The new model treats planning as a multi-stage process with parallel exploration, merging, review, and refinement. Each stage narrows the solution space while increasing detail.
+The new model treats planning as a multi-stage process with parallel exploration,
+merging, review, and refinement. Each stage narrows the solution space while
+increasing detail. **The user always has the final say.**
 
 ---
 
 ## Overview: Three Stages
 
 ```
-Stage 1: Strategy → 3 streams, 1-3 high-level approaches each, merge, review
-Stage 2: Code-level → flesh out selected strategies with file-level detail
+Stage 1: Strategy → 3 streams × 1-3 plans → dedup → review+fix → rank → user picks
+Stage 2: Code-level → flesh out selected strategy with file-level detail
 Stage 3: Final → precise edit sequences, verified against codebase
 ```
-
-Each stage has the same structure: parallel generation → merge → review.
 
 ---
 
 ## Stage 1 — Strategy Generation
+
+### High-Level Flow
+
+```
+                         ┌─────────────────────┐
+                         │  User wants: "..."   │
+                         └─────────┬───────────┘
+                                   │
+              ┌────────────────────┼────────────────────┐
+              ▼                    ▼                    ▼
+    ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+    │  Minimal Fix    │ │   Balanced      │ │   Deep Fix      │
+    │  (1-3 plans)    │ │   (1-3 plans)   │ │   (1-3 plans)   │
+    └────────┬────────┘ └────────┬────────┘ └────────┬────────┘
+             │                   │                   │
+             └───────────────────┼───────────────────┘
+                                 │  up to 9 plans
+                                 ▼
+                      ┌─────────────────────┐
+                      │   Merge #1          │
+                      │   (dedup only)      │
+                      │   no ranking yet    │
+                      └──────────┬──────────┘
+                                 │  deduplicated list (N plans)
+                                 │
+              ┌──────────────────┼──────────────────┐
+              ▼                  ▼                  ▼
+    ┌─────────────────┐ ┌──────────────┐ ┌─────────────────┐
+    │  Review plan 1  │ │ Review ...   │ │  Review plan N  │
+    │  → fix → review │ │ → fix → rev  │ │  → fix → review │
+    │  (up to 3 rnds) │ │ (up to 3)    │ │  (up to 3 rnds) │
+    └────────┬────────┘ └──────┬───────┘ └────────┬────────┘
+             │                 │                   │
+             └─────────────────┼───────────────────┘
+                               │  surviving plans
+                               ▼
+                    ┌─────────────────────┐
+                    │   Merge #2          │
+                    │   (rank + present)  │
+                    └──────────┬──────────┘
+                               │  ranked list
+                               ▼
+                    ┌─────────────────────┐
+                    │   USER DECIDES      │
+                    │  ✓ accept one       │
+                    │  ✏ modify one       │
+                    │  ✗ reject all       │
+                    └─────────────────────┘
+```
 
 ### Trigger
 
@@ -39,27 +88,27 @@ User wants: {concrete goal}
 Context: {relevant facts, constraints, entities}
 ```
 
-### Parallel Streams (3 streams)
+### Step 1: Parallel Strategy Generation (3 streams)
 
 All three share the same **system prompt** describing the planning task.
 They differ only in the **goal directive** appended to the user's request.
 
 | Stream | Directive | Output |
 |--------|-----------|--------|
-| **Minimal Fix** | "Find 1-3 solutions with the **smallest possible change**. Minimize code delta, risk, and side effects. The user needs this fixed quickly and safely." | 1-3 strategies |
-| **Balanced** | "Find 1-3 **reasonable solutions** that balance effort and quality. Neither the smallest nor the most ambitious — pragmatic, well-scoped approaches." | 1-3 strategies |
-| **Deep Fix** | "Find 1-3 solutions that address the **root cause**, not just the symptom. Consider refactoring, architectural changes, or systemic improvements. The goal is to solve the underlying problem permanently." | 1-3 strategies |
+| **Minimal Fix** | "Find 1-3 solutions with the **smallest possible change**. Minimize code delta, risk, and side effects." | 1-3 strategies |
+| **Balanced** | "Find 1-3 **reasonable solutions** that balance effort and quality. Pragmatic, well-scoped." | 1-3 strategies |
+| **Deep Fix** | "Find 1-3 solutions that address the **root cause**, not just the symptom. Consider refactoring, architectural changes, or systemic improvements." | 1-3 strategies |
 
 **Output format** (each stream produces JSON):
 ```json
 {
   "strategies": [
     {
-      "id": "strategy-1",
+      "id": "strategy-uuid",
       "title": "Short descriptive title",
-      "summary": "2-3 sentence summary of the approach",
-      "approach": "High-level description of what would change. No code — only the shape of the solution.",
-      "pros": ["Why this is a good approach", "What improves", "What risks are avoided"],
+      "summary": "2-3 sentence summary",
+      "approach": "1-2 pages of markdown describing the approach. No code — only the shape of the solution, what would change, and why.",
+      "pros": ["Why this is good", "What improves", "What risks are avoided"],
       "cons": ["What could go wrong", "What might break", "What is not addressed"]
     }
   ]
@@ -70,51 +119,40 @@ Rules:
 - Minimum 1 strategy, maximum 3 per stream
 - If a stream cannot find a viable strategy, it returns an empty list (valid)
 - `pros` and `cons` are **mandatory** — if none exist, mark as `"none identified"` (NOT an empty array)
+- Plan is ~1-2 pages of markdown text — high-level, no code
 
-### Merge
+### Step 2: Merge #1 — Deduplication Only
 
-A **dedicated merge stream** (1 LLM call, non-parallel) receives all strategies from all 3 streams and:
+A **dedicated merge stream** (1 LLM call, non-parallel) receives all strategies
+from all 3 streams and does exactly ONE thing: remove duplicates.
 
-1. Collects all strategies into a flat list
-2. Identifies near-duplicates (same fundamental approach, different wording) → keeps the best-worded version
-3. Groups related strategies (same family of approaches)
-4. Produces a **ranked shortlist** with deduplication rationale
+Multiple streams may independently arrive at the same fundamental idea with
+different wording. The merge identifies near-duplicates and keeps the
+best-worded version.
+
+**Crucially: NO ranking at this stage.** Plans have not been reviewed yet —
+ranking unreviewed plans is meaningless.
 
 Output:
 ```json
 {
-  "shortlist": [
-    {
-      "id": "strategy-1",
-      "rank": 1,
-      "title": "...",
-      "summary": "...",
-      "approach": "...",
-      "pros": [...],
-      "cons": [...],
-      "source_stream": "balanced",
-      "dedup_note": "Merged with minimal-fix strategy that was substantively identical"
-    }
+  "strategies": [
+    { "id": "s1", "title": "...", "approach": "...", "pros": [...], "cons": [...] },
+    { "id": "s3", "title": "...", "approach": "...", "pros": [...], "cons": [...] }
   ],
   "removed_duplicates": 2,
-  "total_candidates": 7
+  "duplicates_note": "s1 and s2 were identical approaches — kept s1 (better wording)"
 }
 ```
 
-### Review (Guard against LLM nonsense)
+### Step 3: Parallel Review + Fix Loop
 
-**Purpose:** Review has exactly ONE job — catch nonsense that the LLM generated.
-The reviewer is NOT evaluating risk, feasibility for the user, or whether
-the approach is "good." It is checking whether the plan is **coherent**:
-- Is the plan properly written?
-- Are pros and cons correctly described?
-- Is anything important forgotten?
-- Is the plan even possible in principle?
+**Purpose:** Catch LLM-generated nonsense. Review has ONE job — check whether
+the plan is coherent, properly written, and possible in principle.
 
-This is a **filter**, not an evaluation. The goal is to prevent hallucinated
-or incoherent plans from reaching the user.
+**Process:**
 
-**Process:** N parallel review streams — one per shortlisted strategy.
+Each deduplicated plan gets its own review thread. All run in parallel.
 
 Each reviewer receives **only the plan** (no user request, no codebase context).
 The reviewer is told: "Here is a plan. Check it for coherence."
@@ -122,63 +160,106 @@ The reviewer is told: "Here is a plan. Check it for coherence."
 Review output:
 ```json
 {
-  "strategy_id": "strategy-1",
+  "strategy_id": "s1",
   "verdict": "ok" | "fixable" | "destroy",
   "issues": ["Specific problem 1", "Specific problem 2"],
   "summary": "One-sentence assessment"
 }
 ```
 
-Verdict meanings:
-| Verdict | Meaning | Action |
-|---------|---------|--------|
-| `ok` | Plan is coherent, well-formed, no nonsense detected | Plan proceeds to shortlist |
-| `fixable` | Plan has errors but the core idea is salvageable | Start fix round (see below) |
-| `destroy` | Plan is fundamentally impossible — cannot be implemented in any way | Eliminate permanently |
+| Verdict | Meaning | What happens |
+|---------|---------|-------------|
+| `ok` | Plan is coherent — no nonsense | Plan is ready |
+| `fixable` | Plan has errors but salvageable | Enter fix loop (see below) |
+| `destroy` | Fundamentally impossible | Eliminated permanently |
 
-#### Fix rounds (review → fix → review, exactly 3 rounds)
-
-The adversarial loop runs exactly 3 rounds:
+#### Fix loop: exactly 3 rounds
 
 ```
-Round 1: Review → fix → Round 2: Review → fix → Round 3: Review
+Plan → Review #1 → fix → Review #2 → fix → Review #3
 ```
 
-Each round is a **fresh context** — the fixer doesn't see history, only
-the plan and the issues. The reviewer doesn't see previous reviews, only
-the current plan.
-
-This creates a tight adversarial loop:
-```
-Plan → Review: "pros are generic, missing concrete argument"
-  → Fix → Review: "cons miss the edge case where X breaks"
-  → Fix → Review: "still missing detail on Y"
-```
+Each round is a **fresh LLM call from scratch**. The fixer sees only the plan
+and the reviewer's issues. The reviewer sees only the current plan (not
+previous reviews).
 
 **After Round 3:**
 
 | Round 3 verdict | Result |
 |-----------------|--------|
-| `ok` | Plan is clean — enters shortlist normally |
-| `fixable` (errors remain) | Plan is NOT fixed again. Plan enters shortlist **with errors attached** — the last reviewer's issues are displayed alongside the plan. The user sees: "Here is the plan. The reviewer found these remaining issues: …" — and decides whether to accept, destroy, or modify manually. |
-| `destroy` | Plan eliminated permanently (fundamentally impossible) |
+| `ok` | Plan is clean and ready |
+| `fixable` | Plan survives but is **flagged with errors attached**. The last reviewer's issues are shown to the user alongside the plan. |
+| `destroy` | Plan eliminated |
 
-The principle: we tried 3 times to fix it. If errors remain, we're honest
-about it — we show the user exactly what's wrong and let them decide.
+We tried 3 times. If errors remain, we're honest — the user sees the plan
+with a note: "The reviewer found these remaining issues: …" The user
+decides whether to accept anyway, modify, or reject.
 
-After all reviews and fix rounds complete, only `ok` plans survive. These are
-presented to the user.
+### Step 4: Merge #2 — Ranking
+
+Now we have a list of surviving plans — those that passed review (`ok`) or
+survived with flags (`fixable` after 3 rounds).
+
+A **second merge stream** (1 LLM call) takes all surviving plans and ranks them
+by quality:
+
+- How well does the plan address the user's goal?
+- How clear and actionable is the approach?
+- Are pros/cons well-reasoned?
+- Does the plan have reviewer flags? (flagged plans rank lower)
+
+Output:
+```json
+{
+  "ranked_plans": [
+    {
+      "rank": 1,
+      "strategy_id": "s3",
+      "title": "...",
+      "summary": "...",
+      "pros": [...],
+      "cons": [...],
+      "review_status": "ok",
+      "review_notes": null
+    },
+    {
+      "rank": 2,
+      "strategy_id": "s1",
+      "title": "...",
+      "summary": "...",
+      "pros": [...],
+      "cons": [...],
+      "review_status": "fixable",
+      "review_notes": ["The reviewer found: cons miss edge case X"]
+    }
+  ]
+}
+```
+
+### Step 5: User Decision
+
+The ranked list is presented to the user. The user has **three options** for
+each plan, plus one global option:
+
+| User action | What happens |
+|------------|-------------|
+| **Accept plan** | Plan goes to Stage 2 (code-level refinement) |
+| **Modify plan** | Plan goes to Stage 2 with the user's comment attached: "Do this but also consider Y, and don't touch Z" |
+| **Reject all** | All plans discarded. Conversation restarts — user clarifies what they actually want. System goes back to intent discussion. |
+
+The user owns the final decision. The system proposes — the user disposes.
+
+If the user accepts or modifies a plan, that single selected plan proceeds
+to Stage 2.
 
 ---
 
 ## Stage 2 — Code-Level Refinement (to be specified)
 
-Selected strategies from Stage 1 are fleshed out:
+Selected strategy from Stage 1 is fleshed out:
 - File-level detail: which files change, how
 - API surface impact: function signatures, type changes
 - Dependency analysis: what else breaks
-
-Same structure: parallel refinement → merge → review.
 
 ---
 
@@ -189,53 +270,56 @@ Selected refinements become precise edit sequences:
 - Step ordering (dependencies between edits)
 - Executable plan with expected outcomes per step
 
-Same structure: parallel generation → merge → review.
-
 ---
 
 ## Implementation Notes
 
 ### Stream orchestration
 
-Main session spawns sub-sessions for each planning stage:
 ```
 Main
 ├── Stage 1
-│   ├── strategy_stream_minimal  (tokio task)
-│   ├── strategy_stream_balanced (tokio task)
-│   ├── strategy_stream_deep     (tokio task)
-│   ├── merge_stream             (after all three complete)
-│   ├── review_stream_N          (N parallel, after merge)
-│   │   └── fix_stream + review  (adversarial loop per plan if fixable)
-│   └── shortlist → user
-├── Stage 2 (after Stage 1 completes)
+│   ├── strategy_stream_minimal  ─┐
+│   ├── strategy_stream_balanced ─┤ parallel
+│   ├── strategy_stream_deep     ─┘
+│   ├── merge_stream             (dedup only, after all 3)
+│   ├── review_thread_N          (N parallel)
+│   │   └── fix_rounds           (sequential per plan, max 3)
+│   ├── merge_ranking_stream     (rank survivors)
+│   └── present to user → user decides
+├── Stage 2 (after user accepts/modifies a plan)
 │   └── ...
 └── Stage 3 (after Stage 2 completes)
     └── ...
 ```
 
+### Plan count
+
+| Stage | Min | Max |
+|-------|-----|-----|
+| After generation (3 streams × 1-3) | 3 | 9 |
+| After dedup | 1 | 7 |
+| After review + destroy | 1 | 7 |
+| After ranking | 1 | 7 |
+
 ### Session kinds
 
 New `SessionKind` variants may be needed:
-- `PlanningStrategy` — generates strategies (Stage 1)
-- `PlanningMerge` — merges and deduplicates
-- `PlanningReview` — reviews a single strategy
+- `PlanningStrategy` — generates a strategy (per directive)
+- `PlanningMerge` — deduplicates or ranks
+- `PlanningReview` — checks coherence
+- `PlanningFix` — fixes a plan based on review feedback
 
-Or they could reuse `SessionKind::Implementation` with different system prompts.
+Or reuse `SessionKind::Implementation` with different system prompts.
 
 ### Comparison with current planner
 
 | Aspect | Current (M2.4b) | New |
 |--------|-----------------|-----|
-| LLM calls per plan | 1 | 3 + 1 + N (Stage 1 alone) |
-| Exploration | None — one answer | 3-9 strategies explored |
-| Review | None | Every strategy reviewed + adversarial fix loop |
-| Trade-offs | Not captured | pros/cons mandatory |
-| User visibility | None (plan is internal) | Strategies presented for review |
-| Parallelism | None | 3 streams in generation, N in review |
-
-### Metrics
-
-- **Stage 1 latency**: max(strategy_stream_times) + merge_time + max(review_stream_times)
-- **Stage 1 cost**: 3 strategy calls + 1 merge call + N review calls
-- **Typical N**: number of unique strategies after dedup (expected 4-7)
+| LLM calls | 1 | 3 + 1 + N + (N × up to 6 fix calls) + 1 |
+| Exploration | None | 3-9 strategies, 3 perspectives |
+| Dedup | N/A | Merge #1 |
+| Review | None | Adversarial 3-round per plan |
+| Ranking | N/A | Merge #2 after review |
+| User role | None | Picks, modifies, or rejects |
+| Plan size | Flat step list | 1-2 pages markdown (Stage 1) |
