@@ -979,13 +979,14 @@ async fn execute_plan_leaves(
             let leaf_id2 = leaf_id.clone();
             let pinned_goal = step_goal.clone();
             let pinned_files = extract_file_paths_from_goal(&step_goal);
+            let impl_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
             let job = ImplementationJob {
                 goal: Goal {
                     id: GoalId(current_goal_number),
                     statement: step_goal.clone(),
                     parent: None,
                 },
-                pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
+                pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files, &impl_registry)),
                 stream_id: Some(leaf_stream_id),
                 resume_from: None,
                 user_response: None,
@@ -1764,6 +1765,9 @@ struct ImplLoopState {
     transcript: AutoSaveTranscript,
     feed: FactFeed,
     artifacts: Vec<String>,
+    /// Tool registry for 5-stage validation (stages 1-4).
+    /// Impl sessions get: read, write, edit, delete, run_command, report_to_main.
+    tool_registry: ToolRegistry,
 }
 
 /// Build the initial [`ImplLoopState`] from a job and shared components.
@@ -1864,10 +1868,13 @@ fn build_impl_loop_state(
         );
     }
 
+    let tool_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
+
     ImplLoopState {
         transcript,
         feed,
         artifacts: Vec::new(),
+        tool_registry,
     }
 }
 
@@ -2066,8 +2073,13 @@ fn run_one_impl_step(
 
     // 4. Parse response: thinking + action.
     // Use the API's reasoning_content when available.
-    let (thinking_text, transition) = match parse_transition(&response.text) {
-        Ok(transition) => (response.thinking.clone(), transition),
+    let (thinking_text, transition, tool_name, tool_arguments) = match parse_transition(&response.text) {
+        Ok(parsed) => (
+            response.thinking.clone(),
+            parsed.transition,
+            parsed.tool_name,
+            parsed.tool_arguments,
+        ),
         Err(error) => {
             let preview: String = response.text.chars().take(500).collect();
             iskin_logger::log!(
@@ -2093,6 +2105,27 @@ fn run_one_impl_step(
     };
 
     let action = &transition.action;
+
+    // 4b. Validate tool call through registry (stages 1-4).
+    // Skips validation for legacy non-object action values (empty tool_name).
+    if !tool_name.is_empty() {
+        if let Err(validation_error) = state.tool_registry.validate(&tool_name, &tool_arguments) {
+            iskin_logger::log!(
+                LogLevel::Warning,
+                "step {step}: tool validation failed at stage {:?}: {}",
+                validation_error.stage,
+                validation_error.message
+            );
+            state.transcript.push(MessageVariant::ToolResult {
+                tool: tool_name.clone(),
+                ok: false,
+                output: String::new(),
+                error: Some(validation_error.message.clone()),
+            });
+            // auto-persisted by state.transcript.push above
+            return StepResult::Continue;
+        }
+    }
 
     // 5. Add thinking and action to transcript as separate entries.
     if let Some(ref thinking) = thinking_text {
