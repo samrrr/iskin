@@ -138,26 +138,33 @@ A stream is not ephemeral. Even when passive, it exists on disk:
 - Its stream ID (UUID) is stable for the lifetime of the stream
 
 When a new message arrives for a passive stream, the session orchestrator:
-1. Loads the transcript from disk
-2. Appends the incoming message
-3. Makes the stream active
-4. Runs the reasoning loop
+1. Loads the session from the registry (already in memory) or disk
+2. Pushes the incoming message into the transcript
+3. Calls `run_one_step()` repeatedly until terminal
 
-When the stream sleeps:
-1. Flushes the transcript to disk
-2. Marks itself passive
-3. The orchestrator stops its async task — nothing runs until the next message
+There is no «wake-up» in the actor sense. The session never ran between the
+escalation and the resume. It was just data. The next `run_one_step()` call
+is indistinguishable from any previous step — it reads the transcript, calls
+the LLM, and continues.
 
 ## Stream vs Async Task
 
-A stream is the *logical* construct — a role, a transcript, a set of tools. An async task
-is the *runtime* vehicle that runs it. When the stream is active, the async task is running.
-When the stream is passive, the async task is parked (blocked on a channel receive) or
-doesn't exist at all (for implementation sessions that complete and exit).
+A stream is the **logical** construct — a role, a transcript, a set of tools.
+An async task is the **runtime** vehicle that runs `run_one_step()` **once** —
+one LLM call, one tool execution, one transcript push.
 
-The important distinction: a stream's identity and transcript outlive any particular
-async task. If the process restarts, the stream is reconstructed from its transcript on
-disk and resumes. The async task is disposable — the stream is not.
+The orchestrator calls `run_one_step()` repeatedly in a loop. Between calls,
+the session is just data in `SessionRegistry`. No async task is running.
+No OS thread is parked. The session's identity and transcript outlive any
+particular async task.
+
+When a session escalates, the orchestrator's loop breaks. The session data stays
+in the registry. When the user responds, a new loop starts — calling the same
+`run_one_step()` on the same session data. If the process restarts, the session
+is reconstructed from its transcript on disk and resumes identically.
+
+The session is permanent (until terminal completion). The async task is disposable
+(one step).
 
 ## See Also
 

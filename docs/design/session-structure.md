@@ -5,9 +5,43 @@ Supersedes: the implicit "list of messages" model from M1/M2.
 
 ## 1. What Is a Session?
 
-A session is **the data structure you send to the LLM** plus its on-disk transcript.
+**A session is just data.** It has no async task, no mailbox, no actor loop.
+It is the serialisable state you load from disk and pass to the step function.
 
-### 1.0 Conceptual Model
+### 1.0 Session = Data + Step Function
+
+```
+Session (struct)
+  → run_one_step(&mut session, &shared) → StepResult
+```
+
+A session owns no process. It never «runs» on its own. Execution is external:
+the orchestrator calls `run_one_step()` once, the function does one LLM call +
+one tool execution + one transcript push, and returns:
+
+- `StepResult::Continue` — more work to do, call again
+- `StepResult::Success` / `Failure` — terminal, session done
+- `StepResult::Escalated` — needs user input, session parked as Passive data
+
+Between steps, there is nothing running. No thread is blocked, no channel is waited on.
+The session sits in `SessionRegistry` as an `Arc<RwLock<Session>>` — pure data.
+
+**Why this matters:**
+
+- Escalation is trivial. The step function returns `StepResult::Escalated`. The session
+  data is saved to disk (it already is, after every push). Nothing to park, no channels
+  to set up. When the user responds, push their message into the transcript, call
+  `run_one_step()` again — same function, same data, next step.
+
+- Resume is not special. It's the same `run_one_step()` call, just on a transcript that
+  now has a user message appended. No «continuation mode», no new session id, no
+  different code path.
+
+- Crash recovery is free. The session is on disk. Restart the process, load the session,
+  call `run_one_step()`. The LLM sees the last tool result and the user message, and
+  continues.
+
+### 1.1 Conceptual Model
 
 A session is a persistent **stream of consciousness** — a sequence of messages flowing
 from session start to the current moment. Each message is either:
@@ -30,7 +64,7 @@ The system prompt is NOT fixed — it can change mid-session (user update, IskIn
 When it does, a forced compaction creates a new transcript file. Old files are immutable
 history (generated under the old prompt), new files are governed by the new prompt.
 
-### 1.1 In-Memory Structure
+### 1.2 In-Memory Structure
 
 ```
 Session {
@@ -57,7 +91,7 @@ system_prompt → pinned_data → messages
 The system prompt and pinned data are passed to the LLM API as the first messages
 in the prompt array, followed by the actual `messages` transcript.
 
-### 1.2 Message Variants
+### 1.3 Message Variants
 
 Every message has a monotonic `index: u64`. Variants:
 
@@ -72,7 +106,7 @@ Every message has a monotonic `index: u64`. Variants:
 
 Note: `SessionStart` is NOT a separate variant. It is simply a `Compaction` with text `"session start"`. Every transcript file starts with two headers: `System(system_prompt)` followed by `Compaction(marker)`. The `System` header makes each file self-describing — you know which prompt was active without consulting `index.json`.
 
-### 1.3 Pinned Data
+### 1.4 Pinned Data
 
 `pinned_data` is immutable context injected between system prompt and messages.
 It survives compaction — compaction only touches `messages`, never `pinned_data`.
@@ -97,7 +131,7 @@ pub enum PinnedDataKind {
 }
 ```
 
-### 1.4 System Prompt Is Mutable
+### 1.5 System Prompt Is Mutable
 
 The system prompt can change when:
 
@@ -109,7 +143,7 @@ immediately — even if the token budget has not been exceeded. This creates a n
 transcript file with the updated prompt. Old transcript files are preserved as
 immutable history (generated under the old prompt).
 
-### 1.5 Error Tool Calls
+### 1.6 Error Tool Calls
 
 When the model calls a tool incorrectly, the call is rejected BEFORE execution.
 A `ToolResult { ok: false, error: "..." }` is pushed to the transcript so the
@@ -270,14 +304,18 @@ Pointers, not values — each session is independently lockable.
 
 ### 4.2 Lifecycle
 
+All state transitions happen by calling `run_one_step()` and checking the result.
+No session ever owns a long-lived OS thread or async task.
+
 | Operation | What happens |
 |-----------|-------------|
 | Create | Insert into registry, emit `StreamCreated`, Active |
-| Run | Messages grow, transcript flushes |
-| Compaction | New Session replaces old, `transcript_file_index` increments |
-| Escalate | Passive state, stays in registry |
-| Resume | Message injected, Active, continues |
-| Complete | Removed from registry, transcript dir kept for history |
+| Step | `run_one_step()`: LLM call → tool exec → transcript push. Atomic flush after each push. |
+| Continue | Step returned `Continue` → loop calls `run_one_step()` again |
+| Escalate | Step returned `Escalated` → session saved (already on disk after each push). State = Passive. **No thread is parked.** Orchestrator moves on. |
+| Resume | User message pushed into transcript. `run_one_step()` called again — same function, same session id, next step. |
+| Compaction | New Session replaces old, `transcript_file_index` increments. Flush to disk. |
+| Complete | Step returned `Success` or `Failure` → removed from registry. Transcript dir kept for history. |
 
 ## 5. Open Questions
 

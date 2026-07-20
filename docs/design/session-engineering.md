@@ -111,10 +111,17 @@ until shutdown. They are NOT spawned per-message — they have their own event l
 
 ### 3.3 Implementation session lifecycle
 
-Implementation sessions are created per plan leaf via `spawn_impl` tool.
-On completion (`report_to_main status="solved"`) → removed from registry.
-On escalation (`status="need_info"`) → stays in registry, Passive state.
-On failure (`status="failed"`) → stays in registry, Main decides next action.
+Implementation sessions are data, not actors. They are created per plan leaf via
+`spawn_impl` tool. The orchestrator calls `run_one_step()` on them in a loop.
+
+On `StepResult::Continue` → next step.
+On `StepResult::Success` or `Failure` → session removed from registry.
+On `StepResult::Escalated` → session stays in registry as Passive data. The
+orchestrator moves on. Nothing is parked, no thread is waiting.
+
+When the user responds, their message is pushed into the session transcript, and
+`run_one_step()` is called again. Same session id, same function, next step.
+Resume is not a special case — it's identical to any other step.
 
 ## Phase 4 — Transcript Persistence
 
@@ -138,26 +145,100 @@ Needs adaptation for new file layout and `Message` format.
 - Atomic replacement via `*lock = new_session`
 - Old transcript files preserved as history
 
-## Phase 5 — Resumable Implementation Sessions
+## Phase 5 — Step-Based Execution (no persistent actors)
 
-### 5.1 Escalation as suspension
+### 5.1 Core principle
 
-**Target:** `stream-lifecycle.md` §"Wake and Sleep"
+**Session = data. Execution = `run_one_step()`.**
 
-Current: `InsufficientData` / escalation is a terminal `return` from `execute_impl_job_inner`.
-Target: escalation transitions the session to Passive. When Main sends clarification,
-the session wakes up, loads its state, and continues from where it stopped.
+See `session-structure.md` §1.0.
 
-### 5.2 State preservation
+There is no long-lived async task for a session. No `spawn_blocking` that parks
+on a channel. The execution loop is just a `for`/`while` in the orchestrator that
+calls `run_one_step()` repeatedly:
 
-On escalation, the session's `messages`, `next_message_index`, `pinned_data` are
-preserved. The session stays in the registry. A message from Main triggers wake-up.
+```rust
+fn run_one_step(session: &mut Session, shared: &SharedComponents) -> StepResult {
+    // 1. Inject facts (FactFeed)
+    // 2. Build prompt from transcript
+    // 3. Call LLM (sync → spawn_blocking per call)
+    // 4. Parse response → thinking + action
+    // 5. Execute tool (sync → spawn_blocking per call)
+    // 6. Push thinking, tool call, tool result to transcript (auto-persist)
+    // 7. Return Continue | Success | Failure | Escalated
+}
 
-### 5.3 Continuation mode
+// Orchestrator loop:
+async fn run_impl_session(session: &mut Session, shared: &SharedComponents) -> StepResult {
+    for _ in 0..max_steps {
+        let result = tokio::task::spawn_blocking(|| run_one_step(session, shared)).await?;
+        match result {
+            StepResult::Continue => continue,
+            terminal => return terminal,
+        }
+    }
+    StepResult::Failure { reason: "step limit" }
+}
+```
 
-Alternative to full actor model: on escalation, Main receives the session state,
-and when the user responds, Main spawns a NEW implementation session with the old
-transcript pre-populated. Simpler, avoids persistent actors. Decision TBD.
+`spawn_blocking` is used per LLM call (seconds to a minute), not per session
+lifetime (minutes to hours). Between steps, no thread is occupied.
+
+### 5.2 Escalation is not a suspension
+
+When `run_one_step()` returns `StepResult::Escalated { question, session_id }`:
+
+1. The orchestrator's `for` loop breaks — it returns `Escalated` up the call chain.
+2. The session is already on disk (auto-persisted after every push).
+3. The session's `state` in the registry is `Passive`.
+4. No thread waits. No channel is parked on.
+
+The orchestrator processes the next intent (which may be unrelated or may be the
+resume for this session).
+
+### 5.3 Resume is not special
+
+When the user responds with `escalated_session_id`:
+
+1. Load session from registry (or from disk if process restarted).
+2. Push the user's message into the transcript:
+   `session.push(MessageVariant::User { text: user_response })`
+3. Call `run_impl_session()` — which calls `run_one_step()` in a loop.
+4. The LLM sees the full old transcript + the user's response + continues.
+
+No «continuation mode», no new session id, no different code path. It's the same
+`run_one_step()` on the same data with one extra message appended.
+
+### 5.4 What changes in the orchestrator
+
+**Current:** `execute_impl_job` wraps a `spawn_blocking` that runs the full loop
+inside and dies on completion. Escalation = `return StepResult::Escalated` which
+kills the task. Resume = load transcript, create new job, spawn new task.
+
+**Target:**
+- Remove `pursue_resume_intent` — no longer needed.
+- `run_one_step()` replaces the inner body of `execute_impl_job_inner`'s loop.
+- `run_impl_session()` is a thin async wrapper: `for` loop + `spawn_blocking(|| run_one_step())`.
+- `run_main_session` handles resume directly: loads session, pushes user message,
+  calls `run_impl_session()`.
+
+### 5.5 Interaction with plan execution
+
+When a plan leaf escalates:
+- The leaf's session stays in registry (Passive).
+- `execute_plan_leaves` reports `Escalated` up to Main.
+- Main sends outcome to Conversation, which asks the user.
+- The plan's other independent leaves may continue or also escalate.
+- When the user responds, Main loads the leaf's session and calls
+  `run_impl_session()` — which picks up from where the LLM left off.
+
+### 5.6 FactFeed continuity
+
+`FactFeed` state (which facts have been injected) is stored in the session's
+`messages` — the `MessageVariant::Facts` entries are already in the transcript.
+On resume, `FactFeed` is re-initialised from the session's message history:
+any facts that appear in existing `Facts` messages are marked as already injected.
+The LLM sees the same fact-injection pattern as if there was no interruption.
 
 ## Files Summary
 
