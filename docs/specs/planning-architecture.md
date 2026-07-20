@@ -136,28 +136,35 @@ Verdict meanings:
 | `fixable` | Plan has errors but the core idea is salvageable | Start fix round (see below) |
 | `destroy` | Plan is fundamentally impossible — cannot be implemented in any way | Eliminate permanently |
 
-#### Fix rounds (review → fix → review loop)
+#### Fix rounds (review → fix → review, exactly 3 rounds)
 
-When a plan receives `fixable`:
+The adversarial loop runs exactly 3 rounds:
 
-1. **Fix LLM call** — a new LLM is spawned from scratch, given **only the plan**
-   and the reviewer's list of issues. It produces a corrected version.
-2. **Review again** — a new reviewer (fresh LLM call) checks the corrected plan.
-3. Repeat until `ok` or `destroy`.
+```
+Round 1: Review → fix → Round 2: Review → fix → Round 3: Review
+```
 
-Each round is a **fresh context** — the fixer doesn't see history, only the plan
-and the issues. The reviewer doesn't see previous reviews, only the current plan.
+Each round is a **fresh context** — the fixer doesn't see history, only
+the plan and the issues. The reviewer doesn't see previous reviews, only
+the current plan.
 
 This creates a tight adversarial loop:
 ```
 Plan → Review: "pros are generic, missing concrete argument"
-  → Fix → Reviewed: "cons miss the edge case where X breaks"
-  → Fix → Reviewed: "ok"
-  → Plan enters shortlist
+  → Fix → Review: "cons miss the edge case where X breaks"
+  → Fix → Review: "still missing detail on Y"
 ```
 
-A plan that cycles through too many fix rounds without reaching `ok` eventually
-gets `destroy`-ed (configurable limit, e.g. 3 rounds).
+**After Round 3:**
+
+| Round 3 verdict | Result |
+|-----------------|--------|
+| `ok` | Plan is clean — enters shortlist normally |
+| `fixable` (errors remain) | Plan is NOT fixed again. Plan enters shortlist **with errors attached** — the last reviewer's issues are displayed alongside the plan. The user sees: "Here is the plan. The reviewer found these remaining issues: …" — and decides whether to accept, destroy, or modify manually. |
+| `destroy` | Plan eliminated permanently (fundamentally impossible) |
+
+The principle: we tried 3 times to fix it. If errors remain, we're honest
+about it — we show the user exactly what's wrong and let them decide.
 
 After all reviews and fix rounds complete, only `ok` plans survive. These are
 presented to the user.
