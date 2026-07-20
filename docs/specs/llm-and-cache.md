@@ -29,7 +29,7 @@ Key consequences:
   re-reads it, every single time.
 - **For IskIn this means: the transcript IS the stream's state.** The model is
   a stateless transition function applied to it (this is Layer 4 in
-  `architecture.md`, generalized: the "state" is the visible window of the
+  [`architecture.md`](architecture.md), generalized: the "state" is the visible window of the
   transcript). Whoever controls the transcript controls the cognition.
 
 ## 2. What the KV-Cache Is

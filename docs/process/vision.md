@@ -40,7 +40,7 @@ IskIn replaces the chat loop with a **designed cognitive architecture** of 7 lay
 6. **Monitor LLMs** — separate calls watch each stream, decide merge/continue/kill
 7. **Memory recording** — after every action, classify and store what's worth remembering
 
-Full architecture dive: [`architecture.md`](architecture.md).
+Full architecture dive: [`architecture.md`](../specs/architecture.md).
 
 ## Principles
 
@@ -54,7 +54,7 @@ Full architecture dive: [`architecture.md`](architecture.md).
 
 **Pure Rust.** Decided 2026-07-16 (see [`decisions.md`](decisions.md)). No Python sidecars.
 
-Workspace layout and component map: [`architecture.md`](architecture.md).
+Workspace layout and component map: [`architecture.md`](../specs/architecture.md).
 
 ## References
 

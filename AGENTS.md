@@ -89,7 +89,7 @@ This is a greenfield project. There is no deployed user base, no production data
 
 ## 📦 Workspace Rules (cargo)
 
-The project is a cargo workspace of 10 crates. Full map: `docs/architecture.md`, decision log: `docs/decisions.md`.
+The project is a cargo workspace of 10 crates. Full map: `docs/specs/architecture.md`, decision log: `docs/process/decisions.md`.
 
 ### W1 — Type Placement
 A type or trait used by more than one crate lives in `iskin_types`. A type used by one crate stays private to that crate. When a private type gains a second consumer — move it to `iskin_types`, don't duplicate it.

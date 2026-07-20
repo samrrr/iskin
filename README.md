@@ -27,22 +27,22 @@ IskIn replaces the standard agent chat loop with a **designed cognitive architec
 
 | Layer | Role | Docs |
 |---|---|---|
-| L1 — Ingress | Messages → structured facts | `docs/architecture.md` |
-| L2 — World Model | Entity graph with decay, confidence, versioning | `docs/architecture.md` |
-| L3 — Push Memory | System injects relevant facts — LLM doesn't search | `docs/architecture.md` |
-| L4 — LLM Interface | Typed state transitions, not chat | `docs/architecture.md` |
+| L1 — Ingress | Messages → structured facts | `docs/specs/architecture.md` |
+| L2 — World Model | Entity graph with decay, confidence, versioning | `docs/specs/architecture.md` |
+| L3 — Push Memory | System injects relevant facts — LLM doesn't search | `docs/specs/architecture.md` |
+| L4 — LLM Interface | Typed state transitions, not chat | `docs/specs/architecture.md` |
 | L5 — Parallel Streams | Multiple LLM calls in parallel on sub-tasks | `docs/concepts/stream-model.md` |
-| L6 — Monitors | LLMs watch streams, decide: merge/continue/kill | `docs/architecture.md` |
-| L7 — Recorder | Classifies and stores what's worth remembering | `docs/architecture.md` |
+| L6 — Monitors | LLMs watch streams, decide: merge/continue/kill | `docs/specs/architecture.md` |
+| L7 — Recorder | Classifies and stores what's worth remembering | `docs/specs/architecture.md` |
 
 ## Docs Map
 
 | What | Where |
 |---|---|
-| **Vision & why** | [`docs/vision.md`](docs/vision.md) |
-| **Architecture deep-dive** | [`docs/architecture.md`](docs/architecture.md) |
-| **Decision log** | [`docs/decisions.md`](docs/decisions.md) |
-| **Directory layout** | [`docs/directory-layout.md`](docs/directory-layout.md) |
+| **Vision & why** | [`docs/process/vision.md`](docs/process/vision.md) |
+| **Architecture deep-dive** | [`docs/specs/architecture.md`](docs/specs/architecture.md) |
+| **Decision log** | [`docs/process/decisions.md`](docs/process/decisions.md) |
+| **Directory layout** | [`docs/concepts/directory-layout.md`](docs/concepts/directory-layout.md) |
 | **Concepts** (streams, sessions, plans) | [`docs/concepts/`](docs/concepts/) |
 | **Specs** (tools, API, storage, config) | [`docs/specs/`](docs/specs/) |
 | **Process** (roadmap, milestones, audits) | [`docs/process/`](docs/process/) |

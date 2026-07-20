@@ -1,14 +1,5 @@
 # IskIn Documentation
 
-## Core Docs
-
-| File | What |
-|---|---|
-| [`vision.md`](vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
-| [`architecture.md`](architecture.md) | 7-layer cognitive architecture, crate map, component table |
-| [`decisions.md`](decisions.md) | Append-only decision log (D1–D5) |
-| [`directory-layout.md`](directory-layout.md) | Config / data / project directory conventions |
-
 ## Concepts
 
 Foundational ideas and models. Read these before specs.
@@ -20,6 +11,7 @@ Foundational ideas and models. Read these before specs.
 | [`session-structure.md`](concepts/session-structure.md) | Session data model, in-memory and on-disk representation |
 | [`plan-model.md`](concepts/plan-model.md) | Plan graph model (DAG), not flat step list |
 | [`fact-feed.md`](concepts/fact-feed.md) | Incremental fact injection into reasoning streams |
+| [`directory-layout.md`](concepts/directory-layout.md) | Config / data / project directory conventions |
 
 ## Specifications
 
@@ -27,6 +19,7 @@ Technical contracts and formats.
 
 | File | What |
 |---|---|
+| [`architecture.md`](specs/architecture.md) | 7-layer cognitive architecture, crate map, component table |
 | [`tools.md`](specs/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
 | [`deepseek-api.md`](specs/deepseek-api.md) | DeepSeek V4 Flash API: message format, thinking mode, tool calling |
 | [`api-contract.md`](specs/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
@@ -38,10 +31,12 @@ Technical contracts and formats.
 
 ## Process
 
-Roadmap, milestones, and engineering plans.
+Roadmap, milestones, decisions, and engineering plans.
 
 | File | What |
 |---|---|
+| [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
+| [`decisions.md`](process/decisions.md) | Append-only decision log (D1–D5) |
 | [`roadmap.md`](process/roadmap.md) | Milestones — M2 (complete), M3+ (planned) |
 | [`m3.md`](process/m3.md) | Milestone 3: session model implementation |
 | [`session-engineering.md`](process/session-engineering.md) | Code changes needed for session model |
