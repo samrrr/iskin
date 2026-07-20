@@ -328,14 +328,26 @@ expected result is
 
 **Output structure:**
 
-One main plan file + one detail file per sub-item:
+One main plan file + one detail file per item. The main `plan.md` includes
+an index of all items with their 3-char IDs:
 
 ```
 plan/
-├── plan.md          ← overview: goal, approach, item list
-├── item-001.md      ← sub-item 1: what to change, where, expected result
-├── item-002.md      ← sub-item 2
-└── item-00N.md
+├── plan.md          ← overview + INDEX of all items
+├── a3k.md           ← item a3k: update token validation
+├── bf7.md           ← item bf7: add refresh logic
+└── xq2.md           ← item xq2: update middleware
+```
+
+**plan.md index section:**
+```markdown
+## Items
+
+| ID | Description | File |
+|----|-------------|------|
+| a3k | Update token validation in auth.rs | a3k.md |
+| bf7 | Add refresh token logic | bf7.md |
+| xq2 | Update middleware for new tokens | xq2.md |
 ```
 
 **Atomic item rule:** each sub-item must be a single, relatively simple
