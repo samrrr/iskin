@@ -357,6 +357,7 @@ impl Orchestrator {
             shared.session_registry.clone(),
             shared.data_dir.clone(),
             shared.limits.clone(),
+            shared.llm_caller.clone(),
         );
         let main = run_main_session(
             intent_receiver,
@@ -386,6 +387,7 @@ async fn run_conversation_stream(
     session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
     limits: Arc<Limits>,
+    llm_caller: Arc<dyn LlmCaller + Send + Sync>,
 ) {
     // Multi-turn clarification history: each entry is one user message or
     // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
@@ -459,6 +461,10 @@ async fn run_conversation_stream(
                 state: SessionState::Active,
             },
         );
+
+        // Save the original user text before the decomposer blocks may
+        // move it — needed later for the LLM response prompt (P35).
+        let user_request_text = user_message.text.clone();
 
         // M3/M2.6: decompose the user request before forwarding to the main session.
         // Precedence: M3 two-stage > M2.6 single-call > raw text.
@@ -689,6 +695,13 @@ async fn run_conversation_stream(
             return;
         }
 
+        // M3.6: store the session_id for the next user message.
+        if let StepResult::Escalated { session_id, .. } = &outcome.step_result {
+            if session_id.is_some() {
+                last_escalated_session_id = session_id.clone();
+            }
+        }
+
         // Record the main session's outcome in the transcript.
         let result_desc = match &outcome.step_result {
             StepResult::Success { description, .. } => format!("Result: {description}"),
@@ -700,19 +713,53 @@ async fn run_conversation_stream(
             StepResult::Escalated {
                 description,
                 question,
-                session_id,
-            } => {
-                // M3.6: store the session_id for the next user message.
-                if session_id.is_some() {
-                    last_escalated_session_id = session_id.clone();
-                }
-                format!("Result: {description} — {question}")
-            }
+                ..
+            } => format!("Result: {description} — {question}"),
             StepResult::Continue => "Result: (internal: Continue in outcome)".to_string(),
         };
-        transcript.push(MessageVariant::Tool { text: result_desc });
+        transcript.push(MessageVariant::Tool { text: result_desc.clone() });
 
-        let response = build_outbound_response(&outcome.step_result);
+        // Call the LLM to compose a user-facing response (P35).
+        // The Conversation session thinks about how to phrase the outcome
+        // so the user gets a natural reply rather than raw internal status.
+        let prompt = format!(
+            "You are the Conversation module of IskIn Works.\n\
+             The main session finished processing this request:\n\
+             \"{user_request}\"\n\n\
+             Outcome: {outcome}\n\n\
+             Write a brief, friendly reply to the user summarising what happened.\n\
+             Use the same language as the original request. Be concise.\n\
+             If the task succeeded — celebrate briefly. If it failed — explain why.\n\
+             If there is a question — present it clearly.",
+            user_request = user_request_text,
+            outcome = result_desc,
+        );
+        let request = LlmRequest::from_prompt(prompt);
+
+        let llm = Arc::clone(&llm_caller);
+        let response_text = tokio::task::spawn_blocking(move || {
+            llm.call(request).map(|resp| resp.text)
+        })
+        .await
+        .expect("conversation LLM thread panicked")
+        .unwrap_or_else(|error| {
+            iskin_logger::log!(
+                LogLevel::Error,
+                "[orchestrator::conversation] LLM call for response generation failed: {error}; falling back to raw result"
+            );
+            build_outbound_response(&outcome.step_result).text
+        });
+
+        // Record the generated response in the transcript.
+        transcript.push(MessageVariant::System {
+            text: format!("Response to user: {response_text}"),
+        });
+
+        let response = OutboundAgentMessage {
+            id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+            text: response_text,
+            timestamp: Utc::now(),
+        };
         if outbound.send(response).await.is_err() {
             iskin_logger::log!(
                 LogLevel::Warning,
