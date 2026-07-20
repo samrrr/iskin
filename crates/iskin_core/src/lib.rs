@@ -27,11 +27,24 @@ pub(crate) mod test_support;
 
 use iskin_types::{Action, IskinError, Transition};
 
-/// Parse the LLM's raw text response into a typed `Transition`.
+/// Parsed LLM response: the typed [`Transition`] plus the raw tool name and
+/// arguments extracted before serde deserialization. These raw fields are used
+/// by [`ToolRegistry::validate`] to check exactly what the LLM provided — not
+/// what Rust filled in as defaults after deserialization.
+#[derive(Debug)]
+pub(crate) struct ParsedLlmResponse {
+    pub transition: Transition,
+    /// Tool name as provided by the LLM (e.g. "read").
+    pub tool_name: String,
+    /// Tool arguments as provided by the LLM (e.g. `{"path": "src/main.rs"}`).
+    pub tool_arguments: serde_json::Value,
+}
+
+/// Parse the LLM's raw text response into a typed `ParsedLlmResponse`.
 ///
 /// Handles JSON wrapped in markdown code fences and extracts the outermost
 /// JSON object. Returns `IskinError::Llm` on any parse or structural failure.
-pub(crate) fn parse_transition(raw_text: &str) -> Result<Transition, IskinError> {
+pub(crate) fn parse_transition(raw_text: &str) -> Result<ParsedLlmResponse, IskinError> {
     let json_text = extract_json_block(raw_text);
 
     let value: serde_json::Value = serde_json::from_str(json_text).map_err(|error| {
@@ -46,6 +59,13 @@ pub(crate) fn parse_transition(raw_text: &str) -> Result<Transition, IskinError>
         // strings flow into facts and future prompts.
         IskinError::Llm("transition response missing \"action\" field".to_string())
     })?;
+
+    // Extract raw tool name + arguments BEFORE normalization and deserialization
+    // so ToolRegistry::validate() sees exactly what the LLM provided — not
+    // what Rust filled in after deserialization.
+    // Falls back to empty tool_name for legacy non-object action values ("NoOp").
+    let (tool_name, tool_arguments) = extract_tool_name_and_args(action_value)
+        .unwrap_or_else(|_| (String::new(), serde_json::Value::Null));
 
     let action_value = normalize_action_value(action_value.clone());
 
@@ -64,10 +84,30 @@ pub(crate) fn parse_transition(raw_text: &str) -> Result<Transition, IskinError>
             IskinError::Llm("transition response missing \"expected_state\" field".to_string())
         })?;
 
-    Ok(Transition {
-        action,
-        expected_state,
+    Ok(ParsedLlmResponse {
+        transition: Transition {
+            action,
+            expected_state,
+        },
+        tool_name,
+        tool_arguments,
     })
+}
+
+/// Extract the tool name (first object key) and its arguments from the
+/// action value. E.g. `{"read": {"path": "src/main.rs"}}` → `("read", {"path": "src/main.rs"})`.
+fn extract_tool_name_and_args(
+    action_value: &serde_json::Value,
+) -> Result<(String, serde_json::Value), IskinError> {
+    match action_value {
+        serde_json::Value::Object(map) if map.len() == 1 => {
+            let (name, args) = map.iter().next().unwrap();
+            Ok((name.clone(), args.clone()))
+        }
+        _ => Err(IskinError::Llm(
+            "action must be a single-key object like {\"tool_name\": {...}}".to_string(),
+        )),
+    }
 }
 
 /// Render a `serde_json` error without echoing LLM-supplied content.
@@ -171,7 +211,7 @@ mod tests {
     use super::*;
     use crate::test_support::{MockEntityGraph, VALID_READ_FILE_JSON, VALID_WRITE_FILE_JSON};
     use iskin_types::traits::EntityGraph;
-    use iskin_types::{EntityId, IskinError};
+    use iskin_types::EntityId;
 
     // Confirm MockEntityGraph still compiles and is usable.
     #[test]
@@ -187,25 +227,30 @@ mod tests {
 
     #[test]
     fn test_parse_transition_valid_read_file() {
-        let transition = parse_transition(VALID_READ_FILE_JSON).expect("should parse");
+        let parsed = parse_transition(VALID_READ_FILE_JSON).expect("should parse");
 
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::Read {
                 offset: None,
                 limit: None,
                 path: "/tmp/test.txt".to_string()
             }
         );
-        assert_eq!(transition.expected_state, "File /tmp/test.txt is readable");
+        assert_eq!(parsed.transition.expected_state, "File /tmp/test.txt is readable");
+        assert_eq!(parsed.tool_name, "read");
+        assert_eq!(
+            parsed.tool_arguments,
+            serde_json::json!({"path": "/tmp/test.txt"})
+        );
     }
 
     #[test]
     fn test_parse_transition_valid_write_file() {
-        let transition = parse_transition(VALID_WRITE_FILE_JSON).expect("should parse");
+        let parsed = parse_transition(VALID_WRITE_FILE_JSON).expect("should parse");
 
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::Write {
                 overwrite: None,
                 path: "/tmp/out.txt".to_string(),
@@ -213,8 +258,13 @@ mod tests {
             }
         );
         assert_eq!(
-            transition.expected_state,
+            parsed.transition.expected_state,
             "File /tmp/out.txt contains hello"
+        );
+        assert_eq!(parsed.tool_name, "write");
+        assert_eq!(
+            parsed.tool_arguments,
+            serde_json::json!({"path": "/tmp/out.txt", "content": "hello"})
         );
     }
 
@@ -288,56 +338,63 @@ mod tests {
     #[test]
     fn test_parse_transition_noop_bare_string_normalized_to_report_to_main() {
         // Legacy LLMs may still emit bare "NoOp"; normalize to ReportToMain.
-        let transition = parse_transition(r#"{"action": "NoOp", "expected_state": "done"}"#)
+        // Bare string "NoOp" is not a single-key object → extract_tool_name_and_args
+        // returns an error. This path must still work via normalization.
+        let parsed = parse_transition(r#"{"action": "NoOp", "expected_state": "done"}"#)
             .expect("bare-string NoOp should parse as ReportToMain");
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::ReportToMain {
                 kind_or_status: "solved".to_string(),
                 text: String::new(),
             }
         );
-        assert_eq!(transition.expected_state, "done");
+        assert_eq!(parsed.transition.expected_state, "done");
+        // Bare "NoOp" string → tool_name is empty (not a single-key object).
+        assert_eq!(parsed.tool_name, "");
     }
 
     #[test]
     fn test_parse_transition_noop_empty_object_normalized_to_report_to_main() {
         // LLMs often emit {"NoOp": {}} by analogy with struct variants.
-        let transition = parse_transition(r#"{"action": {"NoOp": {}}, "expected_state": "done"}"#)
+        let parsed = parse_transition(r#"{"action": {"NoOp": {}}, "expected_state": "done"}"#)
             .expect("object-wrapped NoOp should be normalized to ReportToMain");
         assert!(
-            matches!(transition.action, Action::ReportToMain { .. }),
+            matches!(parsed.transition.action, Action::ReportToMain { .. }),
             "expected ReportToMain, got {:?}",
-            transition.action
+            parsed.transition.action
         );
+        assert_eq!(parsed.tool_name, "NoOp");
     }
 
     #[test]
     fn test_parse_transition_noop_null_normalized_to_report_to_main() {
-        let transition =
+        let parsed =
             parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
                 .expect("null-wrapped NoOp should be normalized to ReportToMain");
         assert!(
-            matches!(transition.action, Action::ReportToMain { .. }),
+            matches!(parsed.transition.action, Action::ReportToMain { .. }),
             "expected ReportToMain, got {:?}",
-            transition.action
+            parsed.transition.action
         );
+        assert_eq!(parsed.tool_name, "NoOp");
     }
 
     #[test]
     fn test_parse_transition_noop_with_string_normalized_to_report_to_main() {
         // LLM emits {"NoOp": "the thing is done"} → should become ReportToMain with summary.
-        let transition = parse_transition(
+        let parsed = parse_transition(
             r#"{"action": {"NoOp": "wrote all files"}, "expected_state": "done"}"#,
         )
         .expect("NoOp with string should normalize to ReportToMain");
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::ReportToMain {
                 kind_or_status: "solved".to_string(),
                 text: "wrote all files".to_string(),
             }
         );
+        assert_eq!(parsed.tool_name, "NoOp");
     }
 
     #[test]
@@ -377,16 +434,17 @@ mod tests {
             r#"{"action": {"read": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
             "\n```"
         );
-        let transition = parse_transition(json).expect("should parse");
+        let parsed = parse_transition(json).expect("should parse");
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::Read {
                 offset: None,
                 limit: None,
                 path: "/tmp/f.md".to_string()
             }
         );
-        assert_eq!(transition.expected_state, "readable");
+        assert_eq!(parsed.transition.expected_state, "readable");
+        assert_eq!(parsed.tool_name, "read");
     }
 
     #[test]
@@ -397,16 +455,17 @@ mod tests {
             r#"{"action": {"read": {"path": "/tmp/f.md"}}, "expected_state": "readable"}"#,
             "\n```"
         );
-        let transition = parse_transition(json).expect("should parse");
+        let parsed = parse_transition(json).expect("should parse");
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::Read {
                 offset: None,
                 limit: None,
                 path: "/tmp/f.md".to_string()
             }
         );
-        assert_eq!(transition.expected_state, "readable");
+        assert_eq!(parsed.transition.expected_state, "readable");
+        assert_eq!(parsed.tool_name, "read");
     }
 
     #[test]
@@ -416,14 +475,19 @@ mod tests {
             r#"{"action": {"run_command": {"command": "cargo build"}}, "expected_state": "build succeeds"}"#,
             "\nLet me know if that works."
         );
-        let transition = parse_transition(text).expect("should parse");
+        let parsed = parse_transition(text).expect("should parse");
         assert_eq!(
-            transition.action,
+            parsed.transition.action,
             Action::RunCommand {
                 cwd: None,
                 command: "cargo build".to_string(),
             }
         );
-        assert_eq!(transition.expected_state, "build succeeds");
+        assert_eq!(parsed.transition.expected_state, "build succeeds");
+        assert_eq!(parsed.tool_name, "run_command");
+        assert_eq!(
+            parsed.tool_arguments,
+            serde_json::json!({"command": "cargo build"})
+        );
     }
 }

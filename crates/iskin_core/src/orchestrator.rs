@@ -39,7 +39,7 @@ use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use iskin_logger::Level as LogLevel;
 use iskin_prompts::{
-    render_core_prompt, ACTIONS_DESCRIPTION, DECOMPOSER_ASSESSMENT, DECOMPOSER_CLARIFY,
+    render_core_prompt, DECOMPOSER_ASSESSMENT, DECOMPOSER_CLARIFY,
     INTENT_DECOMPOSITION, PLANNER_PLAN_GENERATION,
 };
 use tokio::sync::{broadcast, mpsc};
@@ -58,7 +58,7 @@ use iskin_types::stream::{
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
     Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId,
-    IskinError, StepResult, Timestamp,
+    IskinError, StepResult, Timestamp, ToolRegistry, ToolSessionKind,
 };
 
 use crate::fact_feed::FactFeed;
@@ -972,13 +972,14 @@ async fn execute_plan_leaves(
             tokio::task::spawn_blocking(move || {
                 let pinned_goal = step_goal.clone();
                 let pinned_files = extract_file_paths_from_goal(&step_goal);
+                let impl_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
                 let job = ImplementationJob {
                     goal: Goal {
                         id: GoalId(current_goal_number),
                         statement: step_goal,
                         parent: None,
                     },
-                    pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
+                    pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files, &impl_registry)),
                     stream_id: Some(leaf_stream_id),
                     resume_from: None,
                     user_response: None,
@@ -1332,8 +1333,9 @@ fn extract_file_paths_from_goal(goal: &str) -> Vec<String> {
     paths
 }
 
-fn build_impl_pinned(goal: &str, file_paths: &[String]) -> iskin_types::pinned::PinnedContext {
-    let instructions = render_core_prompt(goal, "(none)", ACTIONS_DESCRIPTION);
+fn build_impl_pinned(goal: &str, file_paths: &[String], registry: &ToolRegistry) -> iskin_types::pinned::PinnedContext {
+    let actions_desc = registry.format_for_llm();
+    let instructions = render_core_prompt(goal, "(none)", &actions_desc);
     iskin_types::pinned::PinnedContext {
         files: file_paths.to_vec(),
         instructions,
@@ -1601,9 +1603,10 @@ async fn pursue_dummy_intent(
     let _session_entity = shared.session_entity;
     let pinned_goal = goal.statement.clone();
     let pinned_files = extract_file_paths_from_goal(&pinned_goal);
+    let impl_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
     let job = ImplementationJob {
         goal,
-        pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files)),
+        pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files, &impl_registry)),
         stream_id: Some(stream_id),
         resume_from: None,
         user_response: None,
@@ -1755,6 +1758,10 @@ fn execute_impl_job_inner(
         limits.fact_feed_batch_size,
     );
 
+    // Tool registry for 5-stage validation (stages 1-4) and LLM prompt generation.
+    // Impl sessions get: read, write, edit, delete, run_command, report_to_main.
+    let tool_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
+
     let mut artifacts: Vec<String> = Vec::new();
 
     // Stream is now idle — waiting for its first LLM call.
@@ -1860,8 +1867,13 @@ fn execute_impl_job_inner(
 
         // 4. Parse response: thinking + action.
         // Use the API's reasoning_content when available.
-        let (thinking_text, transition) = match parse_transition(&response.text) {
-            Ok(transition) => (response.thinking.clone(), transition),
+        let (thinking_text, transition, tool_name, tool_arguments) = match parse_transition(&response.text) {
+            Ok(parsed) => (
+                response.thinking.clone(),
+                parsed.transition,
+                parsed.tool_name,
+                parsed.tool_arguments,
+            ),
             Err(error) => {
                 let preview: String = response.text.chars().take(500).collect();
                 iskin_logger::log!(
@@ -1887,6 +1899,27 @@ fn execute_impl_job_inner(
         };
 
         let action = &transition.action;
+
+        // 4b. Validate tool call through registry (stages 1-4).
+        // Skips validation for legacy non-object action values (empty tool_name).
+        if !tool_name.is_empty() {
+            if let Err(validation_error) = tool_registry.validate(&tool_name, &tool_arguments) {
+                iskin_logger::log!(
+                    LogLevel::Warning,
+                    "step {step}: tool validation failed at stage {:?}: {}",
+                    validation_error.stage,
+                    validation_error.message
+                );
+                transcript.push(MessageVariant::ToolResult {
+                    tool: tool_name.clone(),
+                    ok: false,
+                    output: String::new(),
+                    error: Some(validation_error.message.clone()),
+                });
+                // auto-persisted by transcript.push above
+                continue; // Give LLM another turn with actionable error feedback.
+            }
+        }
 
         // 5. Add thinking and action to transcript as separate entries.
         if let Some(ref thinking) = thinking_text {
@@ -1934,7 +1967,7 @@ fn execute_impl_job_inner(
             );
         }
 
-        // 6. Execute tool.
+        // 6. Execute tool (stage 5 preconditions handled by the executor).
         let action_result = match tool_executor.execute(action) {
             Ok(result) => result,
             Err(error) => {

@@ -509,6 +509,39 @@ impl ToolRegistry {
         // Stage 5: PRECONDITIONS — registy always passes; executor handles this.
         Ok(())
     }
+
+    /// Generate an LLM-facing description of all tools in this registry.
+    ///
+    /// One line per tool in the format:
+    /// `tool_name { arg: Type, opt_arg?: Type } — description`
+    pub fn format_for_llm(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for tool in self.tools.values() {
+            let args: Vec<String> = tool
+                .arguments
+                .iter()
+                .map(|a| {
+                    let marker = if a.required { "" } else { "?" };
+                    let type_name = match a.kind {
+                        ArgumentKind::String => "String",
+                        ArgumentKind::Integer => "Integer",
+                        ArgumentKind::Float => "Float",
+                        ArgumentKind::Boolean => "Boolean",
+                        ArgumentKind::Path => "String",
+                        ArgumentKind::Json => "Json",
+                    };
+                    format!("{}{}: {}", a.name, marker, type_name)
+                })
+                .collect();
+            lines.push(format!(
+                "{} {{ {} }} — {}",
+                tool.name,
+                args.join(", "),
+                tool.description
+            ));
+        }
+        lines.join("\n")
+    }
 }
 
 // ── tests ─────────────────────────────────────────────────────────────
@@ -1020,5 +1053,31 @@ mod tests {
         assert!(!names.contains(&"create_plan"));
         assert!(!names.contains(&"spawn_impl"));
         assert!(!names.contains(&"sleep"));
+    }
+
+    #[test]
+    fn test_format_for_llm_impl_registry() {
+        let reg = ToolRegistry::for_session(SessionKind::Impl);
+        let formatted = reg.format_for_llm();
+        // Must contain all 6 tools.
+        assert!(formatted.contains("read {"));
+        assert!(formatted.contains("write {"));
+        assert!(formatted.contains("edit {"));
+        assert!(formatted.contains("delete {"));
+        assert!(formatted.contains("run_command {"));
+        assert!(formatted.contains("report_to_main {"));
+        // Must NOT contain main-session tools.
+        assert!(!formatted.contains("send_message {"));
+        assert!(!formatted.contains("create_plan {"));
+        assert!(!formatted.contains("spawn_impl {"));
+        assert!(!formatted.contains("sleep {"));
+    }
+
+    #[test]
+    fn test_format_for_llm_conversation_registry() {
+        let reg = ToolRegistry::for_session(SessionKind::Conversation);
+        let formatted = reg.format_for_llm();
+        assert!(formatted.contains("report_to_main"));
+        assert!(!formatted.contains("read"));
     }
 }
