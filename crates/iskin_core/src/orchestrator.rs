@@ -57,12 +57,12 @@ use iskin_types::stream::{
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId,
+    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId,
     IskinError, StepResult, Timestamp, ToolRegistry, ToolSessionKind,
 };
 
 use crate::fact_feed::FactFeed;
-use crate::intent::{IntentDecomposer, TwoStageDecomposer};
+use crate::intent::{DecomposerDecision, IntentDecomposer, IntentResult, TwoStageDecomposer};
 use crate::parse_transition;
 use crate::planner::Planner;
 
@@ -328,8 +328,8 @@ impl Orchestrator {
             },
         );
         let planner = self.components.planner.take().map(Arc::new);
-        let _intent_decomposer = self.components.intent_decomposer.take();
-        let _two_stage_decomposer = self.components.two_stage_decomposer.take();
+        let intent_decomposer = self.components.intent_decomposer.take().map(Arc::new);
+        let two_stage_decomposer = self.components.two_stage_decomposer.take().map(Arc::new);
         let session_entity = self.components.session_entity;
         let session_registry = self.components.session_registry.take();
         let data_dir = self.components.data_dir.clone();
@@ -370,6 +370,8 @@ impl Orchestrator {
             shared,
             session_entity,
             planner,
+            intent_decomposer,
+            two_stage_decomposer,
         );
 
         let ((), ()) = tokio::join!(conversation, main);
@@ -435,7 +437,7 @@ fn format_step_result(result: &StepResult) -> String {
 fn run_one_conversation_step(
     transcript: &mut AutoSaveTranscript,
     llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
-    limits: &Limits,
+    _limits: &Limits,
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
 ) -> ConversationStep {
     let llm_messages = transcript.to_llm_messages();
@@ -700,6 +702,78 @@ async fn run_conversation_stream(
     }
 }
 
+/// Format a [`DecomposedIntent`] into a planner-ready goal string that
+/// includes constraints when present.
+fn format_decomposed_intent(intent: &DecomposedIntent) -> String {
+    if intent.constraints.is_empty() {
+        intent.goal.clone()
+    } else {
+        let constraints_text = intent
+            .constraints
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Goal: {}\nConstraints:\n{constraints_text}", intent.goal)
+    }
+}
+
+/// Runs the planning phase: emit status events, call the planner,
+/// and execute the resulting plan leaves. Extracted for reuse across
+/// decomposer and direct-planner paths.
+async fn run_planning_phase(
+    intent_text: &str,
+    entities: &[EntityId],
+    planner: &Option<Arc<Planner>>,
+    shared: &SharedComponents,
+    transcript: &mut AutoSaveTranscript,
+    session_entity: EntityId,
+    next_goal_number: &mut u64,
+) -> Option<StepResult> {
+    let planner = match planner {
+        Some(p) => Arc::clone(p),
+        None => return pursue_dummy_intent(intent_text, shared, next_goal_number).await,
+    };
+
+    emit_stream_event(
+        shared.stream_event_tx.as_ref(),
+        StreamEvent::StreamStatus {
+            stream_id: "main".to_string(),
+            status: StreamEventStatus::Running,
+            state: SessionState::Active,
+        },
+    );
+    emit_stream_event(
+        shared.stream_event_tx.as_ref(),
+        StreamEvent::Thinking {
+            stream_id: "main".to_string(),
+            content: format!("Planning for intent: {intent_text}"),
+            step: None,
+            state: SessionState::Active,
+        },
+    );
+    transcript.push(MessageVariant::Tool {
+        text: format!("Planning: {intent_text}"),
+    });
+
+    let mut entities = entities.to_vec();
+    if !entities.contains(&session_entity) {
+        entities.push(session_entity);
+    }
+    let intent_text = intent_text.to_string();
+    match tokio::task::spawn_blocking(move || planner.plan(&intent_text, entities))
+        .await
+        .expect("planner thread panicked")
+    {
+        Ok(plan) => execute_plan_leaves(plan, shared, next_goal_number).await,
+        Err(planner_error) => Some(StepResult::Failure {
+            description: "Failed to build a plan for the request".to_string(),
+            reason: planner_error.to_string(),
+            recoverable: true,
+        }),
+    }
+}
+
 /// main session: plans and delegates, never acts (it has no tool access —
 /// the ToolExecutor is shared via [`SharedComponents`]).
 ///
@@ -715,6 +789,8 @@ async fn run_main_session(
     shared: Arc<SharedComponents>,
     session_entity: EntityId,
     planner: Option<Arc<Planner>>,
+    intent_decomposer: Option<Arc<IntentDecomposer>>,
+    two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
 ) {
     let mut next_goal_number: u64 = 1;
 
@@ -764,47 +840,90 @@ async fn run_main_session(
             )
             .await;
             Some(resume_result)
-        } else if let Some(ref planner) = planner {
-            emit_stream_event(
-                shared.stream_event_tx.as_ref(),
-                StreamEvent::StreamStatus {
-                    stream_id: "main".to_string(),
-                    status: StreamEventStatus::Running,
-                    state: SessionState::Active,
-                },
-            );
-            emit_stream_event(
-                shared.stream_event_tx.as_ref(),
-                StreamEvent::Thinking {
-                    stream_id: "main".to_string(),
-                    content: format!("Planning for intent: {}", intent.intent_text),
-                    step: None,
-                    state: SessionState::Active,
-                },
-            );
-            transcript.push(MessageVariant::Tool {
-                text: format!("Planning: {}", intent.intent_text),
-            });
-
-            // Auto-persist: the transcript.push above already saved to disk.
-
-            let planner = Arc::clone(planner);
+        } else if let Some(ref two_stage) = two_stage_decomposer {
+            let decomposer = Arc::clone(two_stage);
             let intent_text = intent.intent_text.clone();
-            let mut entities = intent.entities;
-            if !entities.contains(&session_entity) {
-                entities.push(session_entity);
-            }
-            match tokio::task::spawn_blocking(move || planner.plan(&intent_text, entities))
-                .await
-                .expect("planner thread panicked")
-            {
-                Ok(plan) => execute_plan_leaves(plan, &shared, &mut next_goal_number).await,
-                Err(planner_error) => Some(StepResult::Failure {
-                    description: "Failed to build a plan for the request".to_string(),
-                    reason: planner_error.to_string(),
+            let result = tokio::task::spawn_blocking(move || {
+                decomposer.decompose(&[], &intent_text)
+            })
+            .await
+            .expect("two-stage decomposer thread panicked");
+            match result {
+                Ok(DecomposerDecision::Forward(decomposed)) => {
+                    let goal = format_decomposed_intent(&decomposed);
+                    transcript.push(MessageVariant::Tool {
+                        text: format!("Intent decomposed: {goal}"),
+                    });
+                    let mut entities = intent.entities;
+                    entities.extend(decomposed.entities);
+                    run_planning_phase(
+                        &goal,
+                        &entities,
+                        &planner,
+                        &shared,
+                        &mut transcript,
+                        session_entity,
+                        &mut next_goal_number,
+                    )
+                    .await
+                }
+                Ok(DecomposerDecision::Clarify(question)) => {
+                    Some(StepResult::Escalated {
+                        description: "Need clarification from user".to_string(),
+                        question,
+                        session_id: None,
+                    })
+                }
+                Err(error) => Some(StepResult::Failure {
+                    description: "Decomposer stage 1 failed".to_string(),
+                    reason: error,
                     recoverable: true,
                 }),
             }
+        } else if let Some(ref decomposer) = intent_decomposer {
+            let decomposer = Arc::clone(decomposer);
+            let intent_text = intent.intent_text.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                decomposer.decompose(&[intent_text])
+            })
+            .await
+            .expect("intent decomposer thread panicked");
+            match result {
+                IntentResult::Ready(decomposed) => {
+                    let goal = format_decomposed_intent(&decomposed);
+                    transcript.push(MessageVariant::Tool {
+                        text: format!("Intent decomposed: {goal}"),
+                    });
+                    let mut entities = intent.entities;
+                    entities.extend(decomposed.entities);
+                    run_planning_phase(
+                        &goal,
+                        &entities,
+                        &planner,
+                        &shared,
+                        &mut transcript,
+                        session_entity,
+                        &mut next_goal_number,
+                    )
+                    .await
+                }
+                IntentResult::Clarify(question) => Some(StepResult::Escalated {
+                    description: "Need clarification from user".to_string(),
+                    question,
+                    session_id: None,
+                }),
+            }
+        } else if let Some(ref planner) = planner {
+            run_planning_phase(
+                &intent.intent_text,
+                &intent.entities,
+                &Some(Arc::clone(planner)),
+                &shared,
+                &mut transcript,
+                session_entity,
+                &mut next_goal_number,
+            )
+            .await
         } else {
             pursue_dummy_intent(&intent.intent_text, &shared, &mut next_goal_number).await
         };
