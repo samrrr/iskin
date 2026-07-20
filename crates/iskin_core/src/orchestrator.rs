@@ -39,8 +39,7 @@ use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use iskin_logger::Level as LogLevel;
 use iskin_prompts::{
-    render_core_prompt, DECOMPOSER_ASSESSMENT, DECOMPOSER_CLARIFY,
-    INTENT_DECOMPOSITION, PLANNER_PLAN_GENERATION,
+    render_core_prompt, PLANNER_PLAN_GENERATION,
 };
 use tokio::sync::{broadcast, mpsc};
 
@@ -58,12 +57,12 @@ use iskin_types::stream::{
 };
 use iskin_types::traits::{FactStore, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, DecomposedIntent, EntityId, Fact, FactId, Goal, GoalId,
+    Action, ActionResult, EntityId, Fact, FactId, Goal, GoalId,
     IskinError, StepResult, Timestamp, ToolRegistry, ToolSessionKind,
 };
 
 use crate::fact_feed::FactFeed;
-use crate::intent::{IntentDecomposer, IntentResult, TwoStageDecomposer};
+use crate::intent::{IntentDecomposer, TwoStageDecomposer};
 use crate::parse_transition;
 use crate::planner::Planner;
 
@@ -326,8 +325,8 @@ impl Orchestrator {
             },
         );
         let planner = self.components.planner.take().map(Arc::new);
-        let intent_decomposer = self.components.intent_decomposer.take().map(Arc::new);
-        let two_stage_decomposer = self.components.two_stage_decomposer.take().map(Arc::new);
+        let _intent_decomposer = self.components.intent_decomposer.take();
+        let _two_stage_decomposer = self.components.two_stage_decomposer.take();
         let session_entity = self.components.session_entity;
         let session_registry = self.components.session_registry.take();
         let data_dir = self.components.data_dir.clone();
@@ -351,8 +350,6 @@ impl Orchestrator {
             outbound,
             intent_sender,
             outcome_receiver,
-            intent_decomposer,
-            two_stage_decomposer,
             shared.stream_event_tx.clone(),
             shared.session_registry.clone(),
             shared.data_dir.clone(),
@@ -372,42 +369,170 @@ impl Orchestrator {
     }
 }
 
+/// Result of one Conversation LLM step.
+enum ConversationStep {
+    /// Forward this intent to the main session for planning.
+    ForwardToMain { kind: String, text: String },
+    /// Send this text directly to the user.
+    RespondToUser { text: String },
+}
+
+/// Core prompt for the Conversation session.
+/// The LLM sees this as the first message in its transcript every turn.
+const CONVERSATION_SYSTEM_PROMPT: &str = r#"You are the Conversation front-end of IskIn Works — an AI coding assistant speaking directly to the user.
+
+YOUR JOB:
+- Understand the user's request.
+- If the request is CLEAR → forward it to the planning system via `report_to_main`.
+- If the request is AMBIGUOUS → ask ONE short clarifying question (plain text, no tool).
+- When the planning system reports a result → tell the user what happened (plain text, no tool).
+
+TOOLS:
+- report_to_main(kind_or_status: "new_task"|"modify_current", text: String)
+  Use `new_task` for a new request, `modify_current` to change the current task.
+
+RULES:
+1. Do NOT call `report_to_main` after the planning system already responded — just reply.
+2. Keep responses brief and friendly. Match the user's language.
+3. If a task succeeded — celebrate briefly. If it failed — explain why.
+4. If the planning system asks a question — present it clearly to the user.
+5. NEVER use filesystem tools (read/write/edit/delete) or run commands.
+
+OUTPUT FORMAT (tool call):
+{"thinking": "...", "action": {"report_to_main": {"kind_or_status": "new_task", "text": "..."}}, "expected_state": "..."}
+
+OUTPUT FORMAT (direct reply — no JSON needed):
+Just write your message to the user."#;
+
+/// Build a human-readable summary of a [`StepResult`] for the transcript.
+fn format_step_result(result: &StepResult) -> String {
+    match result {
+        StepResult::Success { description, .. } => format!("Main session completed: {description}"),
+        StepResult::Failure { description, reason, .. } => {
+            format!("Main session failed: {description} — {reason}")
+        }
+        StepResult::Escalated { description, question, .. } => {
+            format!("Main session needs input: {description} — {question}")
+        }
+        StepResult::Continue => "Internal: unexpected Continue in outcome".to_string(),
+    }
+}
+
+/// Run ONE Conversation LLM step.
+///
+/// Builds a prompt from the full transcript, calls the LLM, and parses
+/// the response. Returns either a [`ConversationStep::ForwardToMain`]
+/// (LLM wants to delegate to the planner) or [`ConversationStep::RespondToUser`]
+/// (LLM produced a user-facing reply).
+fn run_one_conversation_step(
+    transcript: &mut AutoSaveTranscript,
+    llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
+    limits: &Limits,
+    stream_events: &Option<broadcast::Sender<StreamEvent>>,
+) -> ConversationStep {
+    let prompt = transcript.render_for_llm(limits.max_context_tokens);
+    let request = LlmRequest::from_prompt(prompt);
+
+    emit_stream_event(
+        stream_events.as_ref(),
+        StreamEvent::StreamStatus {
+            stream_id: "conversation".to_string(),
+            status: StreamEventStatus::Running,
+            state: SessionState::Active,
+        },
+    );
+
+    let response = match llm_caller.call(request) {
+        Ok(r) => r,
+        Err(error) => {
+            iskin_logger::log!(
+                LogLevel::Error,
+                "[conversation] LLM call failed: {error}"
+            );
+            return ConversationStep::RespondToUser {
+                text: "Sorry, I encountered an error. Please try again.".to_string(),
+            };
+        }
+    };
+
+    // Try to parse as a tool-call JSON.
+    match parse_transition(&response.text) {
+        Ok(parsed) => {
+            // Record the LLM's reasoning.
+            if let Some(ref thinking) = response.thinking {
+                if !thinking.is_empty() {
+                    transcript.push(MessageVariant::Thinking {
+                        text: thinking.clone(),
+                    });
+                }
+            }
+
+            if let Action::ReportToMain { kind_or_status, text } = &parsed.transition.action {
+                transcript.push(MessageVariant::Tool {
+                    text: format!("report_to_main({kind_or_status}): {text}"),
+                });
+                ConversationStep::ForwardToMain {
+                    kind: kind_or_status.clone(),
+                    text: text.clone(),
+                }
+            } else {
+                // Not report_to_main — treat as user-facing message.
+                let text = clean_llm_response(&response.text);
+                transcript.push(MessageVariant::System {
+                    text: format!("Response to user: {text}"),
+                });
+                ConversationStep::RespondToUser { text }
+            }
+        }
+        Err(_) => {
+            // Not valid tool-call JSON — treat as direct user reply.
+            let text = clean_llm_response(&response.text);
+            transcript.push(MessageVariant::System {
+                text: format!("Response to user: {text}"),
+            });
+            ConversationStep::RespondToUser { text }
+        }
+    }
+}
+
+/// Strip whitespace from an LLM response for use as a user-facing message.
+fn clean_llm_response(raw: &str) -> String {
+    raw.trim().to_string()
+}
+
 /// Conversation session: user I/O. Receives inbound messages, delegates each
 /// to the main session as an intent, and answers with exactly one outbound message per
 /// inbound message. Never works on the task itself.
+///
+/// LLM-driven: every turn the full transcript is rendered and the LLM decides
+/// whether to forward to Main ([`ConversationStep::ForwardToMain`]) or reply
+/// to the user directly ([`ConversationStep::RespondToUser`]).
 #[allow(clippy::too_many_arguments)]
 async fn run_conversation_stream(
     mut inbound: mpsc::Receiver<InboundUserMessage>,
     outbound: mpsc::Sender<OutboundAgentMessage>,
     intent_sender: mpsc::Sender<IntentRequest>,
     mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
-    intent_decomposer: Option<Arc<IntentDecomposer>>,
-    two_stage_decomposer: Option<Arc<TwoStageDecomposer>>,
     stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
     session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
     data_dir: std::path::PathBuf,
     limits: Arc<Limits>,
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
 ) {
-    // Multi-turn clarification history: each entry is one user message or
-    // an "Agent: ..." tag so the LLM sees its own clarifications (M2.6).
-    let mut history: Vec<String> = Vec::new();
     // M3.6: if the previous turn escalated, this holds the session_id of
-    // the implementation session that needs user input. The next user
-    // message is treated as a response to that escalation.
+    // the implementation session that needs user input.
     let mut last_escalated_session_id: Option<String> = None;
 
-    // Unified transcript for the Conversation stream — all user messages,
-    // decomposition analysis, clarifications, and Main results are recorded.
-    // Uses AutoSaveTranscript so every `push` persists to disk automatically.
-    let _now = current_unix_timestamp();
+    // Conversation transcript — accumulates all messages (user, system,
+    // LLM reasoning, tool calls). Auto-persisted after every push.
     let mut transcript = AutoSaveTranscript::new(
         Transcript {
-            entries: vec![
-                Message::new(0, MessageVariant::System { text: format!(
-                    "SYSTEM INSTRUCTIONS:\n{DECOMPOSER_ASSESSMENT}\n\n{DECOMPOSER_CLARIFY}\n\n{INTENT_DECOMPOSITION}"
-                ) }),
-            ],
+            entries: vec![Message::new(
+                0,
+                MessageVariant::System {
+                    text: CONVERSATION_SYSTEM_PROMPT.to_string(),
+                },
+            )],
             pinned: vec![],
         },
         "conversation".to_string(),
@@ -416,8 +541,6 @@ async fn run_conversation_stream(
         Arc::clone(&limits),
         None,
     );
-
-    // Persist the session skeleton to disk before any LLM call.
     transcript.persist_now();
 
     loop {
@@ -425,18 +548,18 @@ async fn run_conversation_stream(
             received = inbound.recv() => match received {
                 Some(message) => message,
                 None => {
-                                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
                     transcript.persist_now();
                     return;
                 }
             },
             () = intent_sender.closed() => {
-                                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while idle; shutting down");
+                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while idle; shutting down");
                 transcript.persist_now();
                 return;
             },
             () = outbound.closed() => {
-                                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
+                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
                 transcript.persist_now();
                 return;
             },
@@ -447,12 +570,11 @@ async fn run_conversation_stream(
             "[orchestrator::conversation] received user message"
         );
 
-        // Record user message in the Conversation transcript.
+        // Record user message.
         transcript.push(MessageVariant::User {
             text: user_message.text.clone(),
         });
 
-        // Transition to running state now that we have something to do.
         emit_stream_event(
             stream_event_tx.as_ref(),
             StreamEvent::StreamStatus {
@@ -462,327 +584,110 @@ async fn run_conversation_stream(
             },
         );
 
-        // M3/M2.6: decompose the user request before forwarding to the main session.
-        // Precedence: M3 two-stage > M2.6 single-call > raw text.
-        let (intent_text, entities) = if let Some(ref decomposer) = two_stage_decomposer {
-            history.push(user_message.text.clone());
-            let decomposer_assess = Arc::clone(decomposer);
-            let decomposer_clarify = Arc::clone(decomposer);
-            let current_history = history.clone();
-            let current_message = user_message.text.clone();
-            let cm = current_message.clone();
+        // LLM step 1: the LLM sees the full transcript and decides whether
+        // to forward to Main (report_to_main) or reply directly.
+        match run_one_conversation_step(
+            &mut transcript,
+            &llm_caller,
+            &limits,
+            &stream_event_tx,
+        ) {
+            ConversationStep::ForwardToMain { kind: _kind, text } => {
+                let escalated_session_id = last_escalated_session_id.take();
+                let request = IntentRequest {
+                    inbound_message_id: user_message.id.clone(),
+                    intent_text: text.clone(),
+                    entities: Vec::new(),
+                    escalated_session_id,
+                };
 
-            // Stage 1+2: assess and decide (1 LLM call). Stage 3 (clarify)
-            // is deferred — we only call the LLM for a clarification
-            // question if the cap hasn't been reached (avoids wasting an
-            // API call on a question that will be discarded).
-            let result = tokio::task::spawn_blocking(move || {
-                decomposer_assess.assess_and_decide(&current_history, &cm)
-            })
-            .await
-            .expect("two-stage decomposer thread panicked");
-
-            if let Err(error) = result {
-                iskin_logger::log!(
-                    LogLevel::Error,
-                    "[two_stage_decomposer] assessment failed: {error}; forwarding raw message"
-                );
-                transcript.push(MessageVariant::System {
-                    text: format!(
-                        "Intent analysis: assessment error ({error}), forwarding raw message"
-                    ),
+                transcript.push(MessageVariant::Tool {
+                    text: format!("Sent to main session: {text}"),
                 });
-                transcript.push(MessageVariant::Thinking {
-                    text: "Decomposer unavailable — falling back to raw forwarding.".to_string(),
-                });
-                history.clear();
-                (user_message.text.clone(), Vec::new())
-            } else {
-                let (assessment, decision) = result.unwrap();
-                let restated_goal = assessment.restated_goal.clone();
 
-                if decision.should_clarify {
-                    transcript.push(MessageVariant::System {
-                        text: format!(
-                            "Intent analysis: needs clarification\nRaw message: {}",
-                            user_message.text
-                        ),
-                    });
+                if intent_sender.send(request).await.is_err() {
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
+                    transcript.persist_now();
+                    return;
+                }
 
-                    // Call clarify (2nd LLM call), no cap — conversation
-                    // continues until the intent is clear.
-                    let msg = current_message.clone();
-                    let summary = decision.unclear_summary();
-                    let clarify_result = tokio::task::spawn_blocking(move || {
-                        decomposer_clarify.generate_clarification_question(&msg, &summary)
-                    })
-                    .await
-                    .expect("two-stage clarifier thread panicked");
+                // Wait for main session outcome.
+                let Some(outcome) = outcome_receiver.recv().await else {
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated before reporting outcome for message '{}'; shutting down", user_message.id);
+                    transcript.persist_now();
+                    return;
+                };
+                if outcome.inbound_message_id != user_message.id {
+                    iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
+                    transcript.persist_now();
+                    return;
+                }
 
-                    match clarify_result {
-                        Ok(question) => {
-                            if question.is_empty()
-                                || transcript.entries.iter().any(|e| {
-                                    matches!(e.variant, MessageVariant::Model { .. })
-                                        && e.variant.body() == question
-                                })
-                            {
-                                // Empty or duplicate question — fall
-                                // through to forward raw.
-                                history.clear();
-                                (user_message.text.clone(), Vec::new())
-                            } else {
-                                transcript.push(MessageVariant::Thinking {
-                                    text: format!(
-                                        "Request is ambiguous — asking clarification: {}",
-                                        question
-                                    ),
-                                });
-                                transcript.push(MessageVariant::Model {
-                                    text: question.clone(),
-                                });
-                                history.push(format!("Agent: {question}"));
-                                let response = build_clarification_response(&question);
-                                if outbound.send(response).await.is_err() {
-                                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending two-stage clarification; shutting down");
-                                    transcript.persist_now();
-                                    return;
-                                }
-                                continue;
-                            }
-                        }
-                        Err(error) => {
-                            iskin_logger::log!(
-                                LogLevel::Error,
-                                "[two_stage_decomposer] clarification LLM failed: {error}; forwarding raw message"
-                            );
-                            transcript.push(MessageVariant::System { text: format!(
-                                    "Intent analysis: clarification LLM error ({error}), forwarding raw message"
-                                ) });
-                            history.clear();
-                            (user_message.text.clone(), Vec::new())
-                        }
+                // M3.6: store escalation session id.
+                if let StepResult::Escalated { session_id, .. } = &outcome.step_result {
+                    if session_id.is_some() {
+                        last_escalated_session_id = session_id.clone();
                     }
-                } else {
-                    // Forward — intent is clear.
-                    let decomposed = DecomposedIntent {
-                        goal: restated_goal.clone(),
-                        constraints: Vec::new(),
-                        entities: Vec::new(),
-                        clarification_needed: None,
+                }
+
+                // Record outcome in transcript.
+                let result_desc = format_step_result(&outcome.step_result);
+                transcript.push(MessageVariant::Tool {
+                    text: result_desc,
+                });
+
+                // LLM step 2: formulate a user-facing response.
+                let response_text =
+                    match run_one_conversation_step(
+                        &mut transcript,
+                        &llm_caller,
+                        &limits,
+                        &stream_event_tx,
+                    ) {
+                        ConversationStep::RespondToUser { text } => text,
+                        ConversationStep::ForwardToMain { .. } => {
+                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] LLM called report_to_main after receiving outcome — falling back");
+                            build_outbound_response(&outcome.step_result).text
+                        }
                     };
-                    history.clear();
-                    let intent_text = format_decomposed_intent(&decomposed);
-                    let analysis = format!("Intent: {restated_goal}\nClarity: CLEAR");
-                    transcript.push(MessageVariant::System { text: analysis });
-                    transcript.push(MessageVariant::Thinking {
-                        text: format!(
-                            "Decomposed user intent:\n  Goal: {restated_goal}\n  Clarity: CLEAR"
-                        ),
-                    });
-                    (intent_text, decomposed.entities)
+
+                let response = OutboundAgentMessage {
+                    id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+                    text: response_text,
+                    timestamp: Utc::now(),
+                };
+                if outbound.send(response).await.is_err() {
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
+                    transcript.persist_now();
+                    return;
                 }
             }
-        } else if let Some(ref decomposer) = intent_decomposer {
-            history.push(user_message.text.clone());
-            // Run the synchronous decompose call on a blocking thread so it
-            // doesn't stall the async executor (same pattern as the planner).
-            let decomposer = Arc::clone(decomposer);
-            let current_history = history.clone();
-            let intent_result =
-                tokio::task::spawn_blocking(move || decomposer.decompose(&current_history))
-                    .await
-                    .expect("intent decomposer thread panicked");
-
-            match intent_result {
-                IntentResult::Ready(decomposed) => {
-                    // Request resolved — clear history for the next one.
-                    history.clear();
-                    let intent_text = format_decomposed_intent(&decomposed);
-                    // Was ambiguous if clarification_needed is set.
-                    let was_ambiguous = decomposed.clarification_needed.is_some();
-                    let analysis = format!(
-                        "Intent: {}\nConstraints: {}\nClarity: {}",
-                        decomposed.goal,
-                        decomposed.constraints.join(", "),
-                        if was_ambiguous {
-                            "NEEDS CLARIFICATION"
-                        } else {
-                            "CLEAR"
-                        }
-                    );
-                    transcript.push(MessageVariant::System { text: analysis });
-                    // Record the decomposer's reasoning as thinking.
-                    transcript.push(MessageVariant::Thinking {
-                        text: format!(
-                            "Decomposed user intent:\n  Goal: {}\n  Constraints: {}",
-                            decomposed.goal,
-                            decomposed.constraints.join(", ")
-                        ),
-                    });
-                    (intent_text, decomposed.entities)
+            ConversationStep::RespondToUser { text } => {
+                // Direct reply — clarification question or immediate response.
+                let response = OutboundAgentMessage {
+                    id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+                    text,
+                    timestamp: Utc::now(),
+                };
+                if outbound.send(response).await.is_err() {
+                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending direct response; shutting down");
+                    transcript.persist_now();
+                    return;
                 }
-                IntentResult::Clarify(question) => {
-                    transcript.push(MessageVariant::System {
-                        text: format!(
-                            "Intent analysis: needs clarification\nRaw message: {}",
-                            user_message.text
-                        ),
-                    });
-                    transcript.push(MessageVariant::Thinking {
-                        text: format!("Request is ambiguous — asking clarification: {}", question),
-                    });
-                    transcript.push(MessageVariant::Model {
-                        text: question.clone(),
-                    });
-                    // No cap — conversation continues until the intent is clear.
-                    history.push(format!("Agent: {question}"));
-                    let response = build_clarification_response(&question);
-                    if outbound.send(response).await.is_err() {
-                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending m2.6 clarification; shutting down");
-                        transcript.persist_now();
-                        return;
-                    }
-                    continue;
-                }
-            }
-        } else {
-            // Raw text passthrough — no decomposer, log as clear intent.
-            let analysis = format!("Intent: {}\nClarity: CLEAR (raw)", user_message.text);
-            transcript.push(MessageVariant::System { text: analysis });
-            transcript.push(MessageVariant::Thinking { text: "No decomposer active — forwarding raw message to the main session for planning."
-                    .to_string() });
-            (user_message.text, Vec::new())
-        };
-
-        // M3.6: if we have a pending escalation, pass the session_id so
-        // Main can create a resume job.
-        let escalated_session_id = last_escalated_session_id.take();
-        let request = IntentRequest {
-            inbound_message_id: user_message.id.clone(),
-            intent_text: intent_text.clone(),
-            entities,
-            escalated_session_id,
-        };
-
-        // Record the forwarding as a tool call — same semantics as
-        // write/run_command in implementation sessions.
-        transcript.push(MessageVariant::Tool {
-            text: format!("Sent to main session: {}", intent_text),
-        });
-
-        if intent_sender.send(request).await.is_err() {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
-            transcript.persist_now();
-            return;
-        }
-
-        let Some(outcome) = outcome_receiver.recv().await else {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated before reporting outcome for message '{}'; shutting down", user_message.id);
-            transcript.persist_now();
-            return;
-        };
-        if outcome.inbound_message_id != user_message.id {
-            // The pipeline is strictly sequential, so a mismatch means the
-            // stream wiring is broken — stop instead of answering the wrong
-            // message (P17).
-            iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
-            transcript.persist_now();
-            return;
-        }
-
-        // M3.6: store the session_id for the next user message.
-        if let StepResult::Escalated { session_id, .. } = &outcome.step_result {
-            if session_id.is_some() {
-                last_escalated_session_id = session_id.clone();
             }
         }
 
-        // Record the main session's outcome in the transcript.
-        let result_desc = match &outcome.step_result {
-            StepResult::Success { description, .. } => format!("Result: {description}"),
-            StepResult::Failure {
-                description,
-                reason,
-                ..
-            } => format!("Result: {description}: {reason}"),
-            StepResult::Escalated {
-                description,
-                question,
-                ..
-            } => format!("Result: {description} — {question}"),
-            StepResult::Continue => "Result: (internal: Continue in outcome)".to_string(),
-        };
-        transcript.push(MessageVariant::Tool { text: result_desc.clone() });
-
-        // Call the LLM to compose a user-facing response (P35).
-        // The Conversation session sees the full transcript history so it
-        // can write a coherent reply with context of previous messages.
-        let history = transcript.render_for_llm(limits.max_context_tokens);
-        let prompt = format!(
-            "{history}\n\n---\n\n\
-             The main session just finished the last request.\n\
-             Outcome: {outcome}\n\n\
-             Write a brief, friendly reply to the user summarising what happened.\n\
-             Use the same language as the conversation above. Be concise.\n\
-             If the task succeeded — celebrate briefly. If it failed — explain why.\n\
-             If there is a question — present it clearly.\n\
-             Reply directly — do NOT include internal notes or reasoning.",
-            outcome = result_desc,
+        // Transition back to passive — waiting for the next user message.
+        emit_stream_event(
+            stream_event_tx.as_ref(),
+            StreamEvent::StreamStatus {
+                stream_id: "conversation".to_string(),
+                status: StreamEventStatus::Completed {
+                    summary: String::new(),
+                },
+                state: SessionState::Passive,
+            },
         );
-        let request = LlmRequest::from_prompt(prompt);
-
-        let llm = Arc::clone(&llm_caller);
-        let response_text = tokio::task::spawn_blocking(move || {
-            llm.call(request).map(|resp| resp.text)
-        })
-        .await
-        .expect("conversation LLM thread panicked")
-        .unwrap_or_else(|error| {
-            iskin_logger::log!(
-                LogLevel::Error,
-                "[orchestrator::conversation] LLM call for response generation failed: {error}; falling back to raw result"
-            );
-            build_outbound_response(&outcome.step_result).text
-        });
-
-        // Record the generated response in the transcript.
-        transcript.push(MessageVariant::System {
-            text: format!("Response to user: {response_text}"),
-        });
-
-        let response = OutboundAgentMessage {
-            id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
-            text: response_text,
-            timestamp: Utc::now(),
-        };
-        if outbound.send(response).await.is_err() {
-            iskin_logger::log!(
-                LogLevel::Warning,
-                "[orchestrator::conversation] outbound channel closed; shutting down"
-            );
-            transcript.persist_now();
-            return;
-        }
-        // Auto-persist: the transcript.push above already saved to disk.
-    }
-}
-
-/// Format a [`DecomposedIntent`] as a single string for the planner.
-///
-/// Prepends the goal, then lists the constraints so the planner can see
-/// the user's explicit requirements.
-fn format_decomposed_intent(intent: &iskin_types::DecomposedIntent) -> String {
-    if intent.constraints.is_empty() {
-        intent.goal.clone()
-    } else {
-        let constraints_text = intent
-            .constraints
-            .iter()
-            .map(|c| format!("- {c}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("Goal: {}\nConstraints:\n{constraints_text}", intent.goal)
     }
 }
 
@@ -2496,16 +2401,6 @@ impl LlmCaller for SharedLlmCallerForBox {
     }
 }
 
-/// Build a standalone outbound response for a clarification question (M2.6).
-/// Like [`build_outbound_response`], the id follows the `resp_<uuid>` contract.
-fn build_clarification_response(question: &str) -> OutboundAgentMessage {
-    OutboundAgentMessage {
-        id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
-        text: question.to_string(),
-        timestamp: Utc::now(),
-    }
-}
-
 /// Turn an implementation outcome into the user-facing response message
 /// (`resp_<uuid>`, per `docs/design/api-contract.md`).
 fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
@@ -2817,6 +2712,11 @@ mod tests {
     const TEST_CHANNEL_CAPACITY: usize = 8;
     const TEST_SESSION_ENTITY: EntityId = EntityId(1);
 
+    /// Scripted LLM response for the Conversation — forwards the intent to Main.
+    const CONV_FORWARD_JSON: &str = r#"{"action": {"report_to_main": {"kind_or_status": "new_task", "text": "test request"}}, "expected_state": "forwarding to main"}"#;
+    /// Scripted LLM response for the Conversation — user-facing reply after outcome.
+    const CONV_RESPONSE_TEXT: &str = "Done!";
+
     /// Serialises tests that mutate global `iskin_config` paths so they
     /// don't stomp on each other when run in parallel.
     ///
@@ -3036,7 +2936,7 @@ mod tests {
     async fn write_file_then_noop_reports_artifacts() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let scripted = ScriptedLlmCaller::new(&[VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
+        let scripted = ScriptedLlmCaller::new(&[CONV_FORWARD_JSON, VALID_WRITE_FILE_JSON, TASKSOLVED_TRANSITION_JSON]);
         let orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
@@ -3070,8 +2970,16 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         // The LLM never reports completion — every step writes a file.
-        let orchestrator =
-            make_orchestrator(Arc::new(MockLlmCaller::new(VALID_WRITE_FILE_JSON)), 2);
+        // Use ScriptedLlmCaller: first response goes to Conversation
+        // (report_to_main), middle two keep the impl busy (never terminates),
+        // last is the Conversation's post-outcome reply.
+        let llm = ScriptedLlmCaller::new(&[
+            CONV_FORWARD_JSON,
+            VALID_WRITE_FILE_JSON,
+            VALID_WRITE_FILE_JSON,
+            "Goal not complete after 2 step(s): step limit reached",
+        ]);
+        let orchestrator = make_orchestrator(Arc::new(llm), 2);
         let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
 
         inbound_sender
@@ -3205,7 +3113,7 @@ mod tests {
     async fn llm_storage_error_aborts_job() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let scripted = ScriptedLlmCaller::with_error(vec![Err(IskinError::Storage(
+        let scripted = ScriptedLlmCaller::with_error(vec![Ok(CONV_FORWARD_JSON), Err(IskinError::Storage(
             "mock storage failure".to_string(),
         ))]);
         let orchestrator = make_orchestrator(Arc::new(scripted), TEST_MAX_IMPL_STEPS);
@@ -3238,6 +3146,7 @@ mod tests {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let scripted = ScriptedLlmCaller::with_error(vec![
+            Ok(CONV_FORWARD_JSON),
             Err(IskinError::Llm("transient failure".to_string())),
             Ok(TASKSOLVED_TRANSITION_JSON),
         ]);
@@ -3268,7 +3177,7 @@ mod tests {
     async fn unavailable_error_aborts_job() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let scripted = ScriptedLlmCaller::with_error(vec![Err(IskinError::Unavailable(
+        let scripted = ScriptedLlmCaller::with_error(vec![Ok(CONV_FORWARD_JSON), Err(IskinError::Unavailable(
             "LLM API down after retries".to_string(),
         ))]);
         let orchestrator = make_orchestrator(Arc::new(scripted), 4);
@@ -3726,44 +3635,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decomposer_clarify_sends_question_directly_and_skips_main() {
-        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-
-        // Decomposer returns Clarify — the question must go directly to the
-        // user and the implementation LLM must never be called.
-        let orchestrator = make_orchestrator_with_intent_decomposer(
-            Arc::new(MockLlmCaller::new(DECOMPOSE_CLARIFY_JSON)),
-            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-            TEST_MAX_IMPL_STEPS,
-        );
-        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
-
-        inbound_sender
-            .send(make_inbound_message("fix it"))
-            .await
-            .expect("orchestrator must accept inbound messages");
-
-        let response = receive_response(&mut outbound_receiver).await;
-        assert!(
-            response.text.contains("Which file do you want me to fix?"),
-            "clarification question must reach the user, got: {}",
-            response.text
-        );
-        assert!(
-            response.id.starts_with(RESPONSE_ID_PREFIX),
-            "clarification response must follow the resp_<uuid> contract"
-        );
-
-        drop(inbound_sender);
-        tokio::time::timeout(TEST_TIMEOUT, run_handle)
-            .await
-            .expect("orchestrator must shut down after the inbound channel closes")
-            .expect("orchestrator task must not panic")
-            .expect("orchestrator must shut down cleanly");
-    }
-
-    #[tokio::test]
     async fn no_decomposer_passes_raw_text_through() {
         let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
         let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
@@ -3785,57 +3656,6 @@ mod tests {
         assert!(
             response.text.contains("goal complete"),
             "no-decomposer path must still work, got: {}",
-            response.text
-        );
-
-        drop(inbound_sender);
-        tokio::time::timeout(TEST_TIMEOUT, run_handle)
-            .await
-            .expect("orchestrator must shut down after the inbound channel closes")
-            .expect("orchestrator task must not panic")
-            .expect("orchestrator must shut down cleanly");
-    }
-
-    #[tokio::test]
-    async fn decomposer_multiturn_clarify_then_ready() {
-        let (inbound_sender, inbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-        let (outbound_sender, mut outbound_receiver) = mpsc::channel(TEST_CHANNEL_CAPACITY);
-
-        // First call: clarify. Second call: ready.
-        let decomposer_llm =
-            ScriptedLlmCaller::new(&[DECOMPOSE_CLARIFY_JSON, DECOMPOSE_READY_JSON]);
-        let orchestrator = make_orchestrator_with_intent_decomposer(
-            Arc::new(decomposer_llm),
-            Arc::new(MockLlmCaller::new(TASKSOLVED_TRANSITION_JSON)),
-            TEST_MAX_IMPL_STEPS,
-        );
-        let run_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
-
-        // First message — trigger clarification.
-        inbound_sender
-            .send(make_inbound_message("fix it"))
-            .await
-            .expect("orchestrator must accept inbound messages");
-
-        let clarification = receive_response(&mut outbound_receiver).await;
-        assert!(
-            clarification
-                .text
-                .contains("Which file do you want me to fix?"),
-            "first response must be the clarification question, got: {}",
-            clarification.text
-        );
-
-        // Second message — the user answers, history is passed to decompose.
-        inbound_sender
-            .send(make_inbound_message("the build.rs file"))
-            .await
-            .expect("orchestrator must accept inbound messages");
-
-        let response = receive_response(&mut outbound_receiver).await;
-        assert!(
-            response.text.contains("goal complete"),
-            "after clarification, the resolved intent must reach Main, got: {}",
             response.text
         );
 
@@ -4755,13 +4575,25 @@ mod tests {
         // ── Build orchestrator ──────────────────────────────────────────
         let cpp_code = "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, World!\" << std::endl;\n    return 0;\n}";
         let impl_llm = ScriptedLlmCaller::with_responses(vec![
+            // Conversation: forward to Main.
+            Ok(LlmResponse {
+                text: CONV_FORWARD_JSON.to_string(),
+                thinking: Some("User wants a hello world. Forwarding to planner.".to_string()),
+            }),
+            // Impl: write the file.
             Ok(LlmResponse {
                 text: build_write_file_json("hello.cpp", cpp_code),
                 thinking: Some("User wants C++17 hello world. I'll create the file.".to_string()),
             }),
+            // Impl: report done.
             Ok(LlmResponse {
                 text: TASKSOLVED_TRANSITION_JSON.to_string(),
                 thinking: Some("File created successfully. Task complete.".to_string()),
+            }),
+            // Conversation: reply to user.
+            Ok(LlmResponse {
+                text: "Готово! hello.cpp создан.".to_string(),
+                thinking: None,
             }),
         ]);
 
@@ -4836,7 +4668,7 @@ mod tests {
         assert!(messages.iter().any(|e| e["variant"]["type"] == "user"
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
         assert!(messages.iter().any(|e| e["variant"]["type"] == "system"
-            && e["variant"]["text"].as_str().unwrap().contains("Clarity")));
+            && e["variant"]["text"].as_str().unwrap().contains("Conversation front-end")));
         assert!(messages.iter().any(|e| e["variant"]["type"] == "thinking"));
         assert!(messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
