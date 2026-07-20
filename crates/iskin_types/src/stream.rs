@@ -76,6 +76,11 @@ pub enum StepResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
     },
+    /// One step completed successfully but more work remains.
+    /// The orchestrator should call run_one_step() again.
+    /// Never serialized — internal to the orchestrator loop.
+    #[serde(skip)]
+    Continue,
 }
 
 // ===== Stream lifecycle events (Web UI live view) =====
@@ -300,6 +305,7 @@ mod tests {
             }
             StepResult::Escalated { .. } => panic!("expected Failure variant"),
             StepResult::Success { .. } => panic!("expected Failure variant"),
+            StepResult::Continue => panic!("expected Failure variant"),
         }
     }
 
