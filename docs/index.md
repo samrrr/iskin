@@ -23,7 +23,11 @@ Technical contracts and formats.
 | [`tools.md`](specs/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
 | [`deepseek-api.md`](specs/deepseek-api.md) | DeepSeek V4 Flash API: message format, thinking mode, tool calling |
 | [`api-contract.md`](specs/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
-| [`planning-architecture.md`](specs/planning-architecture.md) | Multi-stage iterative planning (3 stages, parallel streams) |
+| [`planning-architecture.md`](specs/planning-architecture.md) | Multi-stage iterative planning — overview, pipeline, validation rules |
+| [`planning-stage0.md`](specs/planning-stage0.md) | Stage 0 — initial dialogue, free-form plan formation |
+| [`planning-stage1.md`](specs/planning-stage1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
+| [`planning-stage2.md`](specs/planning-stage2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
+| [`planning-stage3.md`](specs/planning-stage3.md) | Stage 3 — final verification against actual code |
 | [`user-interface.md`](specs/user-interface.md) | Communication interface — file-based (M1) and HTTP/WS (M2+) |
 | [`llm-and-cache.md`](specs/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
 | [`storage.md`](specs/storage.md) | Three separate stores, never mixed |

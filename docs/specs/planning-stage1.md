@@ -1,0 +1,141 @@
+# Stage 1 — Strategy Generation
+
+Status: 📋 DESIGN (2026-07-20).
+Part of: [Planning Architecture](planning-architecture.md).
+Diagram: [stage1-flow.html](../diagrams/stage1-flow.html).
+
+## Purpose
+
+Given a free-form user plan, explore 3 strategic perspectives in parallel,
+deduplicate, review, rank, and let the user choose the best approach.
+
+## Input
+
+The free-form `plan.md` from Stage 0.
+
+## Output Format
+
+Each strategy is a **simple markdown document** with a strict structure:
+
+```markdown
+# [Title]
+
+## Plan
+
+1. First numbered item — what to do
+2. Second numbered item — what to do
+3. ...
+
+## Pros
+
+- Why this approach is good
+- What improves
+- What risks are avoided
+
+## Cons
+
+- What could go wrong
+- What might break
+- What is not addressed
+```
+
+**Structure validation:**
+- MUST have a `# Title` heading
+- MUST have a `## Plan` section with numbered items
+- MUST have a `## Pros` section (non-empty — at minimum "none identified")
+- MUST have a `## Cons` section (non-empty — at minimum "none identified")
+- Missing any section → malformed → error → retry (up to 20 attempts)
+
+## Flow
+
+```
+Stage 0 plan (free form)
+       │
+       ▼
+  ┌─────────────────────┐
+  │  Stage 1: Strategy  │
+  │                     │
+  │  3 parallel streams │
+  │  ┌─────┐ ┌─────┐ ┌──┴──┐
+  │  │ Min │ │ Bal │ │Deep │
+  │  └──┬──┘ └──┬──┘ └──┬──┘
+  │     └───────┼───────┘
+  │             ▼
+  │       Merge #1 (dedup)
+  │             │
+  │     N parallel reviews
+  │     (3-round fix loop)
+  │             │
+  │       Merge #2 (rank)
+  │             │
+  │       User decides ✓✏✗
+  └─────────────────────┘
+```
+
+## Steps
+
+### Step 1: Parallel Strategy Generation (3 streams)
+
+All three share the same **system prompt**. They differ only in the
+**goal directive** appended to the user's request.
+
+| Stream | Directive | Output |
+|--------|-----------|--------|
+| **Minimal Fix** | "Find 1-3 solutions with the **smallest possible change**. Minimize code delta, risk, and side effects." | 1-3 strategies |
+| **Balanced** | "Find 1-3 **reasonable solutions** that balance effort and quality. Pragmatic, well-scoped." | 1-3 strategies |
+| **Deep Fix** | "Find 1-3 solutions that address the **root cause**, not just the symptom. Consider refactoring, architectural changes, or systemic improvements." | 1-3 strategies |
+
+Rules:
+- Minimum 1 strategy, maximum 3 per stream
+- If a stream cannot find a viable strategy, returns empty list (valid)
+- Structure validation applies — up to 20 retries per output
+- Each strategy is ~1-2 pages of markdown, words only, no code
+
+### Step 2: Merge #1 — Deduplication Only
+
+One LLM call. Receives all strategies from all 3 streams.
+
+Does exactly ONE thing: remove near-duplicates. Keeps the best-worded version
+of each unique approach.
+
+**NO ranking at this stage.** Plans have not been reviewed yet.
+
+### Step 3: Parallel Review + Fix Loop
+
+N parallel review threads — one per deduplicated plan.
+
+Each reviewer receives **only the plan**. One job: catch LLM nonsense.
+
+| Verdict | Meaning |
+|---------|---------|
+| `ok` | Plan is coherent — no nonsense |
+| `fixable` | Plan has errors but salvageable |
+| `destroy` | Fundamentally impossible — eliminate |
+
+Fix loop: exactly **3 rounds** (review → fix → review → fix → review).
+Each round = fresh LLM call from scratch.
+
+**After Round 3:**
+
+| Verdict | Result |
+|---------|--------|
+| `ok` | Plan is clean |
+| `fixable` | Plan survives with errors attached — shown to user with reviewer notes |
+| `destroy` | Plan eliminated |
+
+### Step 4: Merge #2 — Ranking
+
+One LLM call. Takes all surviving plans and ranks them by quality:
+- How well does the plan address the user's goal?
+- Are the pros/cons well-reasoned?
+- Flagged plans (fixable after 3 rounds) rank lower.
+
+### Step 5: User Decision
+
+| User action | What happens |
+|------------|-------------|
+| **Accept plan** | → Stage 2 |
+| **Modify plan** | → Stage 2 with user's comment attached |
+| **Reject all** | All discarded → back to Conversation |
+
+**Zero plans survive:** user writes their own preliminary plan → directly to Stage 2.
