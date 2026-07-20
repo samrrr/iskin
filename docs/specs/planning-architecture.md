@@ -101,29 +101,66 @@ Output:
 }
 ```
 
-### Review
+### Review (Guard against LLM nonsense)
 
-**N parallel review streams** — one per shortlisted strategy.
+**Purpose:** Review has exactly ONE job — catch nonsense that the LLM generated.
+The reviewer is NOT evaluating risk, feasibility for the user, or whether
+the approach is "good." It is checking whether the plan is **coherent**:
+- Is the plan properly written?
+- Are pros and cons correctly described?
+- Is anything important forgotten?
+- Is the plan even possible in principle?
 
-Each reviewer receives:
-- The full strategy JSON
-- The original user request
-- Relevant codebase context (if available)
+This is a **filter**, not an evaluation. The goal is to prevent hallucinated
+or incoherent plans from reaching the user.
+
+**Process:** N parallel review streams — one per shortlisted strategy.
+
+Each reviewer receives **only the plan** (no user request, no codebase context).
+The reviewer is told: "Here is a plan. Check it for coherence."
 
 Review output:
 ```json
 {
   "strategy_id": "strategy-1",
-  "verdict": "feasible" | "risky" | "infeasible",
-  "feasibility": "high" | "medium" | "low",
-  "strengths": ["What's good about this approach"],
-  "weaknesses": ["What's problematic"],
-  "blind_spots": ["What the strategy doesn't consider"],
-  "recommendation": "proceed" | "proceed_with_caution" | "reject"
+  "verdict": "ok" | "fixable" | "destroy",
+  "issues": ["Specific problem 1", "Specific problem 2"],
+  "summary": "One-sentence assessment"
 }
 ```
 
-After all reviews complete, strategies ranked by review score are presented to the user for selection (future: automatic selection with user override).
+Verdict meanings:
+| Verdict | Meaning | Action |
+|---------|---------|--------|
+| `ok` | Plan is coherent, well-formed, no nonsense detected | Plan proceeds to shortlist |
+| `fixable` | Plan has errors but the core idea is salvageable | Start fix round (see below) |
+| `destroy` | Plan is fundamentally impossible — cannot be implemented in any way | Eliminate permanently |
+
+#### Fix rounds (review → fix → review loop)
+
+When a plan receives `fixable`:
+
+1. **Fix LLM call** — a new LLM is spawned from scratch, given **only the plan**
+   and the reviewer's list of issues. It produces a corrected version.
+2. **Review again** — a new reviewer (fresh LLM call) checks the corrected plan.
+3. Repeat until `ok` or `destroy`.
+
+Each round is a **fresh context** — the fixer doesn't see history, only the plan
+and the issues. The reviewer doesn't see previous reviews, only the current plan.
+
+This creates a tight adversarial loop:
+```
+Plan → Review: "pros are generic, missing concrete argument"
+  → Fix → Reviewed: "cons miss the edge case where X breaks"
+  → Fix → Reviewed: "ok"
+  → Plan enters shortlist
+```
+
+A plan that cycles through too many fix rounds without reaching `ok` eventually
+gets `destroy`-ed (configurable limit, e.g. 3 rounds).
+
+After all reviews and fix rounds complete, only `ok` plans survive. These are
+presented to the user.
 
 ---
 
@@ -157,11 +194,13 @@ Main session spawns sub-sessions for each planning stage:
 ```
 Main
 ├── Stage 1
-│   ├── strategy_stream_minimal (tokio task)
+│   ├── strategy_stream_minimal  (tokio task)
 │   ├── strategy_stream_balanced (tokio task)
 │   ├── strategy_stream_deep     (tokio task)
 │   ├── merge_stream             (after all three complete)
-│   └── review_stream_N          (N parallel, after merge)
+│   ├── review_stream_N          (N parallel, after merge)
+│   │   └── fix_stream + review  (adversarial loop per plan if fixable)
+│   └── shortlist → user
 ├── Stage 2 (after Stage 1 completes)
 │   └── ...
 └── Stage 3 (after Stage 2 completes)
@@ -183,7 +222,7 @@ Or they could reuse `SessionKind::Implementation` with different system prompts.
 |--------|-----------------|-----|
 | LLM calls per plan | 1 | 3 + 1 + N (Stage 1 alone) |
 | Exploration | None — one answer | 3-9 strategies explored |
-| Review | None | Every strategy reviewed |
+| Review | None | Every strategy reviewed + adversarial fix loop |
 | Trade-offs | Not captured | pros/cons mandatory |
 | User visibility | None (plan is internal) | Strategies presented for review |
 | Parallelism | None | 3 streams in generation, N in review |
