@@ -102,7 +102,13 @@ pub enum MessageVariant {
     User { text: String },
 
     /// Model text response (not thinking).
-    Model { text: String },
+    Model {
+        text: String,
+        /// Reasoning/thinking tokens (DeepSeek `reasoning_content`).
+        /// Preserved across turns for thinking-mode streams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<String>,
+    },
 
     /// Markdown or plain-text content rendered by a tool (action log, result record).
     Tool { text: String },
@@ -152,6 +158,14 @@ pub enum MessageVariant {
 }
 
 impl MessageVariant {
+    /// Convenience: Model variant without reasoning content.
+    pub fn model(text: impl Into<String>) -> Self {
+        MessageVariant::Model {
+            text: text.into(),
+            reasoning_content: None,
+        }
+    }
+
     /// Role tag used in LLM prompt rendering.
     pub fn role_prefix(&self) -> &'static str {
         match self {
@@ -172,7 +186,7 @@ impl MessageVariant {
         match self {
             MessageVariant::System { text }
             | MessageVariant::User { text }
-            | MessageVariant::Model { text }
+            | MessageVariant::Model { text, .. }
             | MessageVariant::Tool { text }
             | MessageVariant::Compaction { text }
             | MessageVariant::Thinking { text } => text.clone(),
@@ -282,6 +296,94 @@ impl Session {
         self.messages.push(msg);
         self.next_message_index += 1;
         index
+    }
+
+    /// Render the session as structured LLM messages (OpenAI-compatible).
+    ///
+    /// System prompt → System. Pinned data → System. Messages map:
+    /// - System/Compaction/Facts/Thinking → System
+    /// - User → User
+    /// - Model → Assistant (with `reasoning_content` preserved)
+    /// - Tool/ToolCall/ToolResult → User
+    pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
+        use iskin_types::traits::{LlmMessage, LlmRole};
+        let mut messages: Vec<LlmMessage> = Vec::new();
+
+        // System prompt first.
+        if !self.system_prompt.is_empty() {
+            messages.push(LlmMessage {
+                role: LlmRole::System,
+                content: self.system_prompt.clone(),
+                reasoning_content: None,
+            });
+        }
+
+        // Pinned data → System.
+        for pinned in &self.pinned_data {
+            messages.push(LlmMessage {
+                role: LlmRole::System,
+                content: pinned.content.clone(),
+                reasoning_content: None,
+            });
+        }
+
+        for msg in &self.messages {
+            let (role, content, reasoning) = match &msg.variant {
+                MessageVariant::System { text }
+                | MessageVariant::Compaction { text }
+                | MessageVariant::Thinking { text } => {
+                    (LlmRole::System, text.clone(), None)
+                }
+                MessageVariant::Facts { items } => {
+                    let lines: Vec<String> = items
+                        .iter()
+                        .map(|item| format!("- {}", item.content))
+                        .collect();
+                    (
+                        LlmRole::System,
+                        format!("RELEVANT FACTS:\n{}", lines.join("\n")),
+                        None,
+                    )
+                }
+                MessageVariant::User { text } => (LlmRole::User, text.clone(), None),
+                MessageVariant::Model {
+                    text,
+                    reasoning_content,
+                } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
+                MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
+                MessageVariant::ToolCall { tool, arguments } => {
+                    (
+                        LlmRole::User,
+                        format!("Action: {} with arguments: {}", tool, arguments),
+                        None,
+                    )
+                }
+                MessageVariant::ToolResult {
+                    tool,
+                    ok,
+                    output,
+                    error,
+                } => {
+                    let body = if *ok {
+                        format!("Action {}: {}", tool, output)
+                    } else {
+                        format!(
+                            "Action {} error: {}",
+                            tool,
+                            error.as_deref().unwrap_or("unknown")
+                        )
+                    };
+                    (LlmRole::User, body, None)
+                }
+            };
+            messages.push(LlmMessage {
+                role,
+                content,
+                reasoning_content: reasoning,
+            });
+        }
+
+        messages
     }
 
     pub fn len(&self) -> usize {
@@ -858,7 +960,7 @@ mod tests {
             "User:"
         );
         assert_eq!(
-            MessageVariant::Model { text: "".into() }.role_prefix(),
+            MessageVariant::model("").role_prefix(),
             "Model:"
         );
         assert_eq!(
@@ -923,7 +1025,7 @@ mod tests {
             }),
             0
         );
-        assert_eq!(session.push(MessageVariant::Model { text: "hi".into() }), 1);
+        assert_eq!(session.push(MessageVariant::model("hi")), 1);
         assert_eq!(session.len(), 2);
         assert_eq!(session.messages[0].index, 0);
         assert_eq!(session.messages[1].index, 1);
@@ -993,9 +1095,7 @@ mod tests {
         session.push(MessageVariant::User {
             text: "hello".into(),
         });
-        session.push(MessageVariant::Model {
-            text: "hi there".into(),
-        });
+        session.push(MessageVariant::model("hi there"));
 
         persist_session_to_disk(&session, data_dir).expect("persist");
 
@@ -1125,11 +1225,9 @@ mod tests {
         );
         // Add many messages to exceed any reasonable token budget.
         for i in 0..100 {
-            session.push(MessageVariant::Model {
-                text: format!(
+            session.push(MessageVariant::model(format!(
                     "This is a very verbose message number {i} with lots of padding text to fill up the transcript and make it exceed the token budget for compaction tests"
-                ),
-            });
+                )));
         }
         assert_eq!(session.transcript_file_index, 0);
 
@@ -1173,9 +1271,7 @@ mod tests {
             content: "pinned rule".to_string(),
         });
         for i in 0..50 {
-            session.push(MessageVariant::Model {
-                text: format!("Message {i}"),
-            });
+            session.push(MessageVariant::model(format!("Message {i}")));
         }
 
         let compacted = compact_session(&session, 500);
@@ -1198,9 +1294,7 @@ mod tests {
             SessionState::Active,
         );
         for i in 0..10 {
-            session.push(MessageVariant::Model {
-                text: format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction"),
-            });
+            session.push(MessageVariant::model(format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction")));
         }
 
         let compacted = compact_session(&session, 200);
@@ -1227,11 +1321,9 @@ mod tests {
         );
         // Add many verbose messages.
         for i in 0..200 {
-            session.push(MessageVariant::Model {
-                text: format!(
+            session.push(MessageVariant::model(format!(
                     "This is message {i} with a lot of extra text that will make the transcript grow beyond the token limit for the compaction test"
-                ),
-            });
+                )));
         }
 
         // Should need compaction with a tiny budget.
@@ -1292,9 +1384,7 @@ mod tests {
             text: "session start".into(),
         });
         for i in 0..50 {
-            session.push(MessageVariant::Model {
-                text: format!("verbose message {i} with extra padding text to make the overall transcript larger"),
-            });
+            session.push(MessageVariant::model(format!("verbose message {i} with extra padding text to make the overall transcript larger")));
         }
         persist_session_to_disk(&session, data_dir).expect("persist original");
         assert!(data_dir
@@ -1341,9 +1431,7 @@ mod tests {
             SessionState::Active,
         );
         for _ in 0..10 {
-            session.push(MessageVariant::Model {
-                text: "some text".into(),
-            });
+            session.push(MessageVariant::model("some text"));
         }
         assert!(session.messages_token_estimate() > 0);
     }
@@ -1370,11 +1458,9 @@ mod tests {
         );
         // Fill with many messages to ensure it exceeds any token budget.
         for i in 0..200 {
-            session.push(MessageVariant::Model {
-                text: format!(
+            session.push(MessageVariant::model(format!(
                     "This is a very verbose message number {i} with lots of padding text to fill up the transcript"
-                ),
-            });
+                )));
         }
         registry.insert(session);
 

@@ -228,8 +228,10 @@ impl CacheLayer {
 
 impl LlmCaller for CacheLayer {
     fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        let prompt = request.prompt.clone();
-        let key = Self::make_key(&self.params, &prompt);
+        // Use serialized messages as cache key — captures the full prompt content.
+        let messages_json = serde_json::to_string(&request.messages)
+            .unwrap_or_else(|_| String::new());
+        let key = Self::make_key(&self.params, &messages_json);
 
         // Cache hit — return immediately, zero tokens.
         if let Some(cached) = self.lookup(&key) {
@@ -242,7 +244,7 @@ impl LlmCaller for CacheLayer {
 
         // Cache miss — call inner, then persist.
         let response = self.inner.call(request)?;
-        self.insert(&key, &prompt, &response.text);
+        self.insert(&key, &messages_json, &response.text);
 
         Ok(response)
     }
@@ -433,9 +435,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
 
-        // Pre-populate the database directly.
+        // Build the request first so we can compute the correct cache key.
+        let req = LlmRequest::from_prompt("preloaded prompt".to_string());
+        let messages_json = serde_json::to_string(&req.messages).expect("serialize messages");
+
+        // Pre-populate the database directly with the matching key.
         let params = test_params_with_model();
-        let key = CacheLayer::make_key(&params, "preloaded prompt");
+        let key = CacheLayer::make_key(&params, &messages_json);
         {
             let conn = Connection::open(&db).expect("open raw connection");
             conn.execute_batch(
@@ -458,7 +464,7 @@ mod tests {
                  VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, 1)",
                 rusqlite::params![
                     key,
-                    "preloaded prompt",
+                    messages_json,
                     serde_json::to_string(&params).expect("serialize"),
                     "preloaded answer",
                     4i64,
@@ -472,7 +478,6 @@ mod tests {
         let mock = CountingMock::new(Arc::clone(&count), "should not be called");
         let layer = CacheLayer::new(Box::new(mock), params, Some(db)).expect("open");
 
-        let req = LlmRequest::from_prompt("preloaded prompt".to_string());
         let response = layer.call(req).expect("cached call must succeed");
 
         assert_eq!(response.text, "preloaded answer");

@@ -43,6 +43,36 @@ pub trait FactStore {
     // contradiction flagging, "as of" versioned queries.
 }
 
+// ── Structured LLM messages ──────────────────────────────────────────────
+
+/// Role in a structured LLM message (mapped to DeepSeek/OpenAI wire format).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+/// One structured message for the LLM API — replaces the flat prompt string.
+///
+/// Maps directly to the DeepSeek/OpenAI `messages` array wire format.
+/// `reasoning_content` is preserved across turns for thinking-mode streams:
+/// DeepSeek requires it back for every assistant message or multi-turn
+/// requests fail with HTTP 400.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LlmMessage {
+    pub role: LlmRole,
+    pub content: String,
+    /// Reasoning/thinking tokens (DeepSeek `reasoning_content`).
+    /// MUST be sent back for every assistant message in thinking mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+}
+
+// ── LlmRequest / LlmResponse ─────────────────────────────────────────────
+
 /// A request to the LLM. Transport-level: `iskin_llm` does not interpret it.
 ///
 /// Contains every parameter that affects the response for cache-key purposes.
@@ -50,8 +80,9 @@ pub trait FactStore {
 /// when available.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LlmRequest {
-    /// Fully assembled prompt (facts + goal + available actions).
-    pub prompt: String,
+    /// Structured message array (system prompt + user + assistant + tool results).
+    /// Replaces the old flat `prompt: String`.
+    pub messages: Vec<LlmMessage>,
     /// Model name (e.g. "deepseek-chat", "deepseek-reasoner").
     pub model: String,
     /// Sampling temperature [0.0, 2.0].
@@ -71,12 +102,16 @@ pub struct LlmRequest {
 }
 
 impl LlmRequest {
-    /// Constructs a minimal request from a prompt string, suitable for tests
-    /// and places where caller parameters are not yet threaded through. All
-    /// optional fields are set to their provider-default sentinel values.
+    /// Constructs a minimal request from a single user message, suitable for
+    /// tests and places where caller parameters are not yet threaded through.
+    /// All optional fields are set to their provider-default sentinel values.
     pub fn from_prompt(prompt: String) -> Self {
         Self {
-            prompt,
+            messages: vec![LlmMessage {
+                role: LlmRole::User,
+                content: prompt,
+                reasoning_content: None,
+            }],
             model: String::new(),
             temperature: 0.0,
             max_tokens: 65536,

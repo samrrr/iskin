@@ -141,7 +141,9 @@ mod tests {
 
     impl LlmCaller for FixedResponseLlmCaller {
         fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-            *self.last_prompt.borrow_mut() = Some(request.prompt);
+            *self.last_prompt.borrow_mut() = Some(
+                request.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n"),
+            );
             Ok(LlmResponse {
                 text: self.response_text.clone(),
                 thinking: None,

@@ -19,7 +19,7 @@ use std::time::Duration;
 pub mod cache;
 
 use iskin_types::config::LayerSettings;
-use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
+use iskin_types::traits::{IskinError, LlmCaller, LlmMessage, LlmRequest, LlmResponse};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -27,7 +27,6 @@ use tokio::sync::mpsc;
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
 const DEFAULT_MAX_TOKENS: u32 = 65536;
-const ROLE_USER: &str = "user";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Maximum number of retry attempts before returning [`IskinError::Unavailable`].
@@ -47,14 +46,28 @@ struct RawHttpResponse {
     body_text: String,
 }
 
-/// One message in the chat-completions wire format (request and response).
-#[derive(Debug, Serialize, Deserialize)]
-struct ChatMessage {
+/// One message in the chat-completions request format (serialized to API).
+/// Always includes `reasoning_content` when present — DeepSeek requires it
+/// for thinking-mode multi-turn requests.
+#[derive(Debug, Serialize)]
+struct RequestChatMessage {
     role: String,
     content: String,
-    /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only;
-    /// never serialized into requests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Reasoning/thinking tokens. Serialized unconditionally — DeepSeek
+    /// requires this field on every assistant message in thinking mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
+}
+
+/// One message in the chat-completions response format (deserialized from API).
+#[derive(Debug, Deserialize)]
+struct ResponseChatMessage {
+    /// Role is present in API responses but we only need content + reasoning.
+    #[allow(dead_code)]
+    role: String,
+    content: String,
+    /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only.
+    #[serde(default)]
     reasoning_content: Option<String>,
 }
 
@@ -69,7 +82,7 @@ struct ThinkingToggle {
 #[derive(Debug, Serialize)]
 struct ChatCompletionRequestBody {
     model: String,
-    messages: Vec<ChatMessage>,
+    messages: Vec<RequestChatMessage>,
     max_tokens: u32,
     /// Temperature [0.0, 2.0]. Provided by the caller's [`LayerSettings`].
     temperature: f64,
@@ -88,7 +101,7 @@ struct ChatCompletionResponseBody {
 
 #[derive(Debug, Deserialize)]
 struct ChatCompletionChoice {
-    message: ChatMessage,
+    message: ResponseChatMessage,
 }
 
 /// HTTP client for the DeepSeek chat-completions API.
@@ -149,12 +162,16 @@ impl DeepSeekClient {
     /// After 3 failed attempts returns [`IskinError::Unavailable`] — a signal
     /// that IskIn should halt and wait for manual retry.
     fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        if request.prompt.trim().is_empty() {
-            return Err(IskinError::Llm("prompt is empty".to_string()));
+        if request.messages.is_empty() {
+            return Err(IskinError::Llm("messages array is empty".to_string()));
+        }
+        // Reject if all messages have whitespace-only content.
+        if request.messages.iter().all(|m| m.content.trim().is_empty()) {
+            return Err(IskinError::Llm("all messages have empty content".to_string()));
         }
 
         let request_body =
-            build_chat_completion_request_body(&self.settings, &request.prompt, self.max_tokens);
+            build_chat_completion_request_body(&self.settings, &request.messages, self.max_tokens);
 
         let mut last_error = None;
 
@@ -335,14 +352,16 @@ impl LlmCaller for DeepSeekClient {
     }
 }
 
-/// Builds the wire-format request body for a single-turn user prompt.
+/// Builds the wire-format request body from structured LLM messages.
 /// Model, temperature, and thinking settings come from the injected
 /// [`LayerSettings`].
 fn build_chat_completion_request_body(
     settings: &LayerSettings,
-    prompt: &str,
+    messages: &[LlmMessage],
     max_tokens: u32,
 ) -> ChatCompletionRequestBody {
+    use iskin_types::traits::LlmRole;
+
     let thinking = match settings.thinking {
         iskin_types::config::ThinkingLevel::Off => None,
         _ => Some(ThinkingToggle {
@@ -357,13 +376,27 @@ fn build_chat_completion_request_body(
     } else {
         None
     };
+
+    let wire_messages: Vec<RequestChatMessage> = messages
+        .iter()
+        .map(|msg| {
+            let role_str = match msg.role {
+                LlmRole::System => "system",
+                LlmRole::User => "user",
+                LlmRole::Assistant => "assistant",
+                LlmRole::Tool => "tool",
+            };
+            RequestChatMessage {
+                role: role_str.to_string(),
+                content: msg.content.clone(),
+                reasoning_content: msg.reasoning_content.clone(),
+            }
+        })
+        .collect();
+
     ChatCompletionRequestBody {
         model: settings.model.clone(),
-        messages: vec![ChatMessage {
-            role: ROLE_USER.to_string(),
-            content: prompt.to_string(),
-            reasoning_content: None,
-        }],
+        messages: wire_messages,
         max_tokens,
         temperature: settings.temperature,
         reasoning_effort,
@@ -454,8 +487,13 @@ mod tests {
     #[test]
     fn test_build_request_body_with_default_settings() {
         let settings = LayerSettings::test_default();
+        let messages = [LlmMessage {
+            role: iskin_types::traits::LlmRole::User,
+            content: "hello world".to_string(),
+            reasoning_content: None,
+        }];
         let request_body =
-            build_chat_completion_request_body(&settings, "hello world", DEFAULT_MAX_TOKENS);
+            build_chat_completion_request_body(&settings, &messages, DEFAULT_MAX_TOKENS);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -476,7 +514,12 @@ mod tests {
             thinking: iskin_types::config::ThinkingLevel::High,
             temperature: 0.7,
         };
-        let request_body = build_chat_completion_request_body(&settings, "test", 4096);
+        let messages = [LlmMessage {
+            role: iskin_types::traits::LlmRole::User,
+            content: "test".to_string(),
+            reasoning_content: None,
+        }];
+        let request_body = build_chat_completion_request_body(&settings, &messages, 4096);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -839,7 +882,12 @@ mod tests {
             model: "deepseek-v4-pro".to_string(),
             temperature: 0.0,
         };
-        let body = build_chat_completion_request_body(&settings, "test prompt", 100);
+        let messages = [LlmMessage {
+            role: iskin_types::traits::LlmRole::User,
+            content: "test prompt".to_string(),
+            reasoning_content: None,
+        }];
+        let body = build_chat_completion_request_body(&settings, &messages, 100);
         let json = serde_json::to_string(&body).unwrap();
         assert!(
             json.contains("\"reasoning_effort\":\"max\""),

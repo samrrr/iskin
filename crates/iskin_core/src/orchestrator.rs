@@ -438,8 +438,7 @@ fn run_one_conversation_step(
     limits: &Limits,
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
 ) -> ConversationStep {
-    let prompt = transcript.render_for_llm(limits.max_context_tokens);
-    let request = LlmRequest::from_prompt(prompt);
+    let llm_messages = transcript.to_llm_messages();
 
     emit_stream_event(
         stream_events.as_ref(),
@@ -449,6 +448,11 @@ fn run_one_conversation_step(
             state: SessionState::Active,
         },
     );
+
+    let request = LlmRequest {
+        messages: llm_messages,
+        ..LlmRequest::from_prompt(String::new())
+    };
 
     let response = match llm_caller.call(request) {
         Ok(r) => r,
@@ -466,14 +470,11 @@ fn run_one_conversation_step(
     // Try to parse as a tool-call JSON.
     match parse_transition(&response.text) {
         Ok(parsed) => {
-            // Record the LLM's reasoning.
-            if let Some(ref thinking) = response.thinking {
-                if !thinking.is_empty() {
-                    transcript.push(MessageVariant::Thinking {
-                        text: thinking.clone(),
-                    });
-                }
-            }
+            // Record the LLM's response with reasoning_content in Model variant.
+            transcript.push(MessageVariant::Model {
+                text: response.text.clone(),
+                reasoning_content: response.thinking.clone(),
+            });
 
             if let Action::ReportToMain { kind_or_status, text } = &parsed.transition.action {
                 transcript.push(MessageVariant::Tool {
@@ -1966,8 +1967,8 @@ fn run_one_impl_step(
         }
     }
 
-    // 2. Build LLM prompt from state.transcript.
-    let prompt = state.transcript.render_for_llm(limits.max_context_tokens);
+    // 2. Build LLM prompt from transcript — structured messages for the API.
+    let llm_messages = state.transcript.to_llm_messages();
 
     // 3. Call LLM — signal active processing.
     if let Some(ref stream_id) = stream_id_opt {
@@ -1980,7 +1981,10 @@ fn run_one_impl_step(
             },
         );
     }
-    let request = LlmRequest::from_prompt(prompt);
+    let request = LlmRequest {
+        messages: llm_messages,
+        ..LlmRequest::from_prompt(String::new())
+    };
     let response = match llm_caller.call(request) {
         Ok(response) => response,
         Err(IskinError::Storage(e)) => {
@@ -2086,15 +2090,17 @@ fn run_one_impl_step(
         }
     }
 
-    // 5. Add thinking and action to transcript as separate entries.
-    if let Some(ref thinking) = thinking_text {
-        if !thinking.trim().is_empty() {
-            state.transcript.push(MessageVariant::Thinking {
-                text: thinking.clone(),
-            });
-            // auto-persisted by state.transcript.push above
-        }
-    }
+    // 5. Add model response to transcript — reasoning_content goes into Model variant.
+    // This preserves reasoning for multi-turn thinking-mode calls (DeepSeek requirement).
+    state.transcript.push(MessageVariant::Model {
+        text: response.text.clone(),
+        reasoning_content: thinking_text
+            .clone()
+            .filter(|t| !t.trim().is_empty()),
+    });
+    // auto-persisted by state.transcript.push above
+
+    // Also record the parsed action as a separate entry for tool execution.
     state.transcript.push(MessageVariant::ToolCall {
         tool: action_type_name(action).to_string(),
         arguments: serde_json::to_value(action).unwrap_or_default(),
@@ -2103,7 +2109,6 @@ fn run_one_impl_step(
     state.transcript.push(MessageVariant::Tool {
         text: response.text.clone(),
     });
-    // auto-persisted by state.transcript.push above
 
     // Surface thinking to Web UI.
     if let Some(stream_id) = stream_id_opt.as_deref() {
@@ -2862,7 +2867,7 @@ mod tests {
             self.prompts
                 .lock()
                 .expect("prompt mutex poisoned")
-                .push(request.prompt.clone());
+                .push(request.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n"));
             self.inner.call(request)
         }
     }
@@ -4353,9 +4358,7 @@ mod tests {
                 ),
                 Message::new(
                     0,
-                    MessageVariant::Model {
-                        text: "Write hello.cpp".to_string(),
-                    },
+                    MessageVariant::model("Write hello.cpp".to_string()),
                 ),
             ],
         };
@@ -4681,7 +4684,10 @@ mod tests {
             && e["variant"]["text"].as_str().unwrap().contains("C++17")));
         assert!(messages.iter().any(|e| e["variant"]["type"] == "system"
             && e["variant"]["text"].as_str().unwrap().contains("Conversation front-end")));
-        assert!(messages.iter().any(|e| e["variant"]["type"] == "thinking"));
+        // After the refactor to structured messages, reasoning is stored in the Model
+        // variant's reasoning_content field, not as a separate "thinking" variant.
+        assert!(messages.iter().any(|e| e["variant"]["type"] == "model"
+            && e["variant"].get("reasoning_content").and_then(|v| v.as_str()).is_some()));
         assert!(messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"]
                 .as_str()
@@ -4700,9 +4706,11 @@ mod tests {
         let impl_t: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&impl_path).unwrap()).unwrap();
         let impl_messages = impl_t["messages"].as_array().unwrap();
+        // After the refactor, reasoning is stored in Model.reasoning_content.
         assert!(impl_messages
             .iter()
-            .any(|e| e["variant"]["type"] == "thinking"));
+            .any(|e| e["variant"]["type"] == "model"
+                && e["variant"].get("reasoning_content").and_then(|v| v.as_str()).is_some()));
         assert!(impl_messages.iter().any(|e| e["variant"]["type"] == "tool"
             && e["variant"]["text"].as_str().unwrap().contains("write")));
 

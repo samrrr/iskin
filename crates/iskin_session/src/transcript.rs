@@ -17,6 +17,85 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Render the transcript as structured LLM messages (OpenAI-compatible).
+    ///
+    /// Pinned context → System. Entries map by variant:
+    /// - System/Compaction/Facts/Thinking → System
+    /// - User → User
+    /// - Model → Assistant (with `reasoning_content` preserved)
+    /// - Tool/ToolCall/ToolResult → User
+    pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
+        use iskin_types::traits::{LlmMessage, LlmRole};
+        let mut messages: Vec<LlmMessage> = Vec::new();
+
+        // Pinned context → System.
+        for msg in &self.pinned {
+            messages.push(LlmMessage {
+                role: LlmRole::System,
+                content: msg.render(),
+                reasoning_content: None,
+            });
+        }
+
+        for msg in &self.entries {
+            let (role, content, reasoning) = match &msg.variant {
+                MessageVariant::System { text }
+                | MessageVariant::Compaction { text }
+                | MessageVariant::Thinking { text } => {
+                    (LlmRole::System, text.clone(), None)
+                }
+                MessageVariant::Facts { items } => {
+                    let lines: Vec<String> = items
+                        .iter()
+                        .map(|item| format!("- {}", item.content))
+                        .collect();
+                    (
+                        LlmRole::System,
+                        format!("RELEVANT FACTS:\n{}", lines.join("\n")),
+                        None,
+                    )
+                }
+                MessageVariant::User { text } => (LlmRole::User, text.clone(), None),
+                MessageVariant::Model {
+                    text,
+                    reasoning_content,
+                } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
+                MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
+                MessageVariant::ToolCall { tool, arguments } => {
+                    (
+                        LlmRole::User,
+                        format!("Action: {} with arguments: {}", tool, arguments),
+                        None,
+                    )
+                }
+                MessageVariant::ToolResult {
+                    tool,
+                    ok,
+                    output,
+                    error,
+                } => {
+                    let body = if *ok {
+                        format!("Action {}: {}", tool, output)
+                    } else {
+                        format!(
+                            "Action {} error: {}",
+                            tool,
+                            error.as_deref().unwrap_or("unknown")
+                        )
+                    };
+                    (LlmRole::User, body, None)
+                }
+            };
+            messages.push(LlmMessage {
+                role,
+                content,
+                reasoning_content: reasoning,
+            });
+        }
+
+        messages
+    }
+
     /// Render the transcript as a prompt for the LLM — compacted from the top if needed.
     pub fn render_for_llm(&self, max_tokens: usize) -> String {
         let mut lines: Vec<String> = Vec::new();
@@ -120,9 +199,7 @@ mod tests {
                 ),
                 Message::new(
                     1,
-                    MessageVariant::Model {
-                        text: "I will read Cargo.toml".to_string(),
-                    },
+                    MessageVariant::model("I will read Cargo.toml".to_string()),
                 ),
                 Message::new(
                     2,
@@ -164,9 +241,7 @@ mod tests {
             )],
             entries: vec![Message::new(
                 1,
-                MessageVariant::Model {
-                    text: "I will write a test".to_string(),
-                },
+                MessageVariant::model("I will write a test".to_string()),
             )],
         };
 
@@ -187,9 +262,7 @@ mod tests {
             pinned: vec![],
             entries: vec![Message::new(
                 0,
-                MessageVariant::Model {
-                    text: "I think I should read the file".to_string(),
-                },
+                MessageVariant::model("I think I should read the file".to_string()),
             )],
         };
 
@@ -207,9 +280,7 @@ mod tests {
         for i in 0..100 {
             entries.push(Message::new(
                 i as u64,
-                MessageVariant::Model {
-                    text: format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt"),
-                },
+                MessageVariant::model(format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt")),
             ));
         }
 
@@ -272,9 +343,7 @@ mod tests {
             entries: vec![
                 Message::new(
                     0,
-                    MessageVariant::Model {
-                        text: "model entry".to_string(),
-                    },
+                    MessageVariant::model("model entry".to_string()),
                 ),
                 Message::new(
                     1,
@@ -309,9 +378,7 @@ mod tests {
         let idx0 = transcript.push(MessageVariant::System {
             text: "first".into(),
         });
-        let idx1 = transcript.push(MessageVariant::Model {
-            text: "second".into(),
-        });
+        let idx1 = transcript.push(MessageVariant::model("second"));
         let idx2 = transcript.push(MessageVariant::Tool {
             text: "third".into(),
         });

@@ -250,6 +250,7 @@ fn make_components(
         planner: Some(Planner::new(planner_llm, test_limits())),
         intent_decomposer: Some(IntentDecomposer::new(decomposer_llm)),
         two_stage_decomposer: None,
+        conv_llm_caller: None,
         stream_event_tx: None,
         query_llm: Arc::new(FixedLlmCaller::new("")),
         session_registry: None,
@@ -566,7 +567,7 @@ async fn decomposer_receives_correct_prompt_with_user_message() {
         "decomposer must receive at least one LLM request"
     );
 
-    let prompt = &requests[0].prompt;
+    let prompt: String = requests[0].messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
     // The decomposer prompt must be non-empty.
     assert!(!prompt.is_empty(), "decomposer prompt must not be empty");
     // Must contain the INTENT_DECOMPOSITION template content.
@@ -639,7 +640,7 @@ async fn planner_receives_correct_prompt_with_goal_string() {
         "planner must receive at least one LLM request"
     );
 
-    let prompt = &requests[0].prompt;
+    let prompt: String = requests[0].messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
     // The planner prompt must be non-empty.
     assert!(!prompt.is_empty(), "planner prompt must not be empty");
     // Must contain the PLANNER_PLAN_GENERATION template content.
