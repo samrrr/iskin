@@ -94,15 +94,7 @@ Session spawns multiple implementation sessions when plan steps are independent.
 
 ## Milestone 3 — Session Model Implementation
 
-Status: 📋 PLANNED. See [`m3.md`](m3.md) for the full plan.
-
-Six items:
-1. Session data model types (Session, Message, PinnedData, Registry)
-2. Tool registry with 5-stage validation
-3. Tool rename & restructure (read/write/edit/delete/report_to_main/send_message/...)
-4. Session registry in orchestrator (Conversation + Main as persistent)
-5. Multi-file transcript with compaction
-6. Resumable implementation sessions (escalation → Passive, not terminal)
+Status: ✅ COMPLETE (2026-07-20). All M3.x items implemented, tested, pushed to main. See [`m3.md`](m3.md) for realization notes.
 
 ---
 

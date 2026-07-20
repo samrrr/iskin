@@ -207,7 +207,7 @@ Custom Rust runtime on **tokio**: async tasks for reasoning streams, channels fo
 | Entity graph | `petgraph` |
 | Local embeddings (BGE-M3 GGUF) | llama-cpp bindings |
 
-## Workspace Layout (cargo workspace, 10 crates)
+## Workspace Layout (cargo workspace, 14 crates)
 
 Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no dash/underscore conversion.
 
@@ -221,6 +221,10 @@ Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no da
 | `iskin_llm` | LLM caller: DeepSeek client, prompt templates, typed-response parsing, retry/timeout. Pure transport — doesn't know why it's called. | L4 interface |
 | `iskin_env` | Environment representative (observation only): files, system, installed programs, running processes. Read-only, produces facts about the environment. | env facts |
 | `iskin_tools` | Action executor (mutations): read/write files, run commands, network. Receives `Action`, returns result. All world-mutating code and its safety policy live here. | actions |
+| `iskin_session` | Session model: `Session`, `Message`, `MessageVariant`, `Transcript`, multi-file rotation, compaction, `AutoSaveTranscript`, `SessionRegistry` | M3 |
+| `iskin_prompts` | System prompts: loaded from `.md` files in `prompts/` directory, served to sessions via `SystemPrompts` struct | M3 |
+| `iskin_config` | Configuration: CLI args, workspace/config resolution, limits | infra |
+| `iskin_logger` | Structured logging: file + stderr, `iskin_logger::log!()` macro | infra |
 | `iskin_core` | Assembler: main loop, state machine, goal decomposition, parallel stream spawning, monitors, expected-vs-actual state verification. Wires everything through `iskin_types` traits. | L5 + L6 + frame |
 | `iskin` (bin) | Thin entry: config, CLI, starts `iskin_core` | — |
 
