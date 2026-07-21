@@ -10,10 +10,13 @@
 </style>
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" width="800" height="520">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 260" width="800" height="260">
   <defs>
     <marker id="arrow" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#8892b0"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#64ffda"/>
     </marker>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#1a1a2e"/>
@@ -21,65 +24,23 @@
     </linearGradient>
   </defs>
 
-  <rect width="800" height="520" fill="url(#bg-grad)"/>
+  <rect width="800" height="260" fill="url(#bg-grad)"/>
 
   <text x="400" y="30" text-anchor="middle" fill="#ccd6f6" font-size="18" font-weight="bold">Stage 0 — Initial Plan Formation</text>
-  <text x="400" y="48" text-anchor="middle" fill="#8892b0" font-size="11">user-LLM dialogue → free-form plan.md</text>
 
-  <!-- Loop container -->
-  <rect x="60" y="65" width="680" height="310" rx="6" fill="#0d1b2a" stroke="#4a5568" stroke-width="1"/>
+  <!-- One block: dialogue -->
+  <rect x="175" y="55" width="450" height="100" rx="8" fill="#0d1b2a" stroke="#64ffda" stroke-width="2"/>
+  <text x="400" y="85" text-anchor="middle" fill="#64ffda" font-size="16" font-weight="bold">👤 User ↔ 🤖 LLM</text>
+  <text x="400" y="107" text-anchor="middle" fill="#ccd6f6" font-size="13">Диалог с пользователем</text>
+  <text x="400" y="127" text-anchor="middle" fill="#a8b2d1" font-size="10">LLM спрашивает, уточняет, записывает и корректирует план</text>
+  <text x="400" y="143" text-anchor="middle" fill="#a8b2d1" font-size="10">Пользователь говорит «Следующая стадия» → переход</text>
 
-  <!-- User bubble 1 -->
-  <rect x="480" y="80" width="240" height="45" rx="8" fill="#112240" stroke="#64ffda" stroke-width="1"/>
-  <text x="490" y="100" text-anchor="middle" fill="#64ffda" font-size="10" font-weight="bold">👤 User</text>
-  <text x="490" y="116" text-anchor="middle" fill="#a8b2d1" font-size="10">"I want to fix the build error"</text>
-
-  <!-- Arrow -->
-  <line x1="480" y1="102" x2="90" y2="145" stroke="#8892b0" stroke-width="1.2" marker-end="url(#arrow)"/>
-
-  <!-- LLM bubble 1 -->
-  <rect x="80" y="140" width="260" height="45" rx="8" fill="#1a2744" stroke="#57a6ff" stroke-width="1"/>
-  <text x="90" y="160" text-anchor="middle" fill="#57a6ff" font-size="10" font-weight="bold">🤖 LLM</text>
-  <text x="90" y="176" text-anchor="middle" fill="#a8b2d1" font-size="10">"Which error? Show me the message."</text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="162" x2="480" y2="195" stroke="#8892b0" stroke-width="1.2" marker-end="url(#arrow)"/>
-
-  <!-- User bubble 2 -->
-  <rect x="460" y="190" width="260" height="45" rx="8" fill="#112240" stroke="#64ffda" stroke-width="1"/>
-  <text x="470" y="210" text-anchor="middle" fill="#64ffda" font-size="10" font-weight="bold">👤 User</text>
-  <text x="470" y="226" text-anchor="middle" fill="#a8b2d1" font-size="10">"types.rs line 42: Foo → Baz"</text>
-
-  <!-- Arrow -->
-  <line x1="460" y1="212" x2="90" y2="255" stroke="#8892b0" stroke-width="1.2" marker-end="url(#arrow)"/>
-
-  <!-- LLM bubble 2 -->
-  <rect x="60" y="250" width="300" height="55" rx="8" fill="#1a2744" stroke="#57a6ff" stroke-width="1"/>
-  <text x="70" y="270" text-anchor="middle" fill="#57a6ff" font-size="10" font-weight="bold">🤖 LLM</text>
-  <text x="70" y="286" text-anchor="middle" fill="#a8b2d1" font-size="10">"Updated: fix types.rs + audit imports.</text>
-  <text x="70" y="300" text-anchor="middle" fill="#a8b2d1" font-size="10">Anything else?"</text>
-
-  <!-- Loop arrow -->
-  <line x1="370" y1="278" x2="430" y2="278" stroke="#8892b0" stroke-width="1.2" stroke-dasharray="3,2"/>
-  <text x="400" y="273" text-anchor="middle" fill="#5a6a8a" font-size="8">loop</text>
-
-  <!-- User bubble 3 — trigger word -->
-  <rect x="480" y="320" width="240" height="45" rx="8" fill="#0a3d2e" stroke="#64ffda" stroke-width="2"/>
-  <text x="490" y="340" text-anchor="middle" fill="#64ffda" font-size="10" font-weight="bold">👤 User</text>
-  <text x="490" y="356" text-anchor="middle" fill="#64ffda" font-size="10" font-weight="bold">"Следующая стадия"</text>
-
-  <!-- Arrow to output -->
-  <line x1="600" y1="342" x2="720" y2="342" stroke="#64ffda" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="400" y1="155" x2="400" y2="185" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
 
   <!-- Output -->
-  <rect x="260" y="395" width="280" height="50" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
-  <text x="400" y="418" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">→ Stage 1 with plan.md</text>
-
-  <!-- Rules box -->
-  <rect x="15" y="460" width="770" height="48" rx="4" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
-  <text x="25" y="480" fill="#ccd6f6" font-size="9" font-weight="bold">Rules:</text>
-  <text x="75" y="480" fill="#8892b0" font-size="9">LLM asks clarifying questions. Records &amp; adjusts plan per user. Conversation continues until</text>
-  <text x="25" y="496" fill="#8892b0" font-size="9">user types "Следующая стадия" (exact match, entire message). Output: free-form plan.md. No structure validation.</text>
+  <rect x="250" y="190" width="300" height="45" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
+  <text x="400" y="212" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">plan.md → Stage 1</text>
+  <text x="400" y="228" text-anchor="middle" fill="#8892b0" font-size="9">свободная форма, без валидации</text>
 </svg>
 </body>
 </html>
