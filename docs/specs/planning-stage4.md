@@ -6,7 +6,7 @@ Part of: [Planning Architecture](planning-architecture.md).
 ## Purpose
 
 Execute the verified plan item by item. Each item gets its own implementation
-session. A main manager thread orchestrates all items, responds to user
+session. A main orchestrating thread manages all items, responds to user
 messages, and tracks plan progress.
 
 ## Input
@@ -25,7 +25,7 @@ Verified plan (Stage 3)
        │
        ▼
   ┌──────────────────────────┐
-  │  Manager Thread          │
+  │  Orchestrating Thread    │
   │                          │
   │  ┌────────────────────┐  │
   │  │  Main loop:        │  │
@@ -54,7 +54,7 @@ Verified plan (Stage 3)
   │  └────────────────────┘  │
   │                          │
   │  User messages ──────────┤ can interrupt,
-  │  Manager responds ───────┤ then resumes
+  │  Orchestrator responds ───┤ then resumes
   └──────────────────────────┘
              │
              ▼
@@ -81,38 +81,38 @@ receives:
 The impl session works autonomously: reads code, makes changes, runs tests,
 iterates. When done, returns success or failure.
 
-### Manager Thread
+### Orchestrating Thread
 
-The manager thread:
+The orchestrating thread:
 - Picks the next incomplete item from the plan index
 - Spawns an impl session for it
 - Waits for the session to complete
 - Marks the item as done in `plan.md` (updates the index table)
 - Checks for user messages **before** spawning the next item
-- Can sleep — the manager is idle when all items are done or when waiting
+- Can sleep — the orchestrating thread is idle when all items are done or when waiting
   for a running item to complete
 
 **Crucially:** if the user sends a message while an item is running, the
-manager responds AFTER the current item's session completes. The manager
+orchestrator responds AFTER the current item's session completes. The orchestrator
 does not interrupt running impl sessions — it waits, responds to the user,
 then continues to the next item.
 
 ### User Interaction
 
-While the manager is running:
+While the orchestrating thread is running:
 - User can send messages at any time — **natural language**, not commands
-- Manager checks for messages between items (not during — impl sessions run to completion)
-- Manager responds to user first, then resumes management
+- Orchestrator checks for messages between items (not during — impl sessions run to completion)
+- Orchestrator responds to user first, then resumes management
 
-Examples of what the user might say (not a fixed command set — the manager LLM interprets intent):
+Examples of what the user might say (not a fixed command set — the orchestrator LLM interprets intent):
 - "Stop after this one" → halt after current item
 - "I don't think we need xq2, remove it" → delete item from plan
 - "bf7 failed, try again" → retry the item
 - "What's left to do?" → status update
-- User sends a question about the plan → manager answers, continues
+- User sends a question about the plan → orchestrator answers, continues
 
-After responding, the manager continues normally. The user communicates
-with the manager agent, not with a command parser.
+After responding, the orchestrator continues normally. The user communicates
+with the orchestrator agent, not with a command parser.
 
 ### Plan State
 
@@ -141,7 +141,7 @@ Status values:
 | `❌ failed` | Execution failed |
 | `ℹ️ need info` | Impl session has a question — needs user input before continuing |
 
-When an impl session sets status to `need info`, the manager:
+When an impl session sets status to `need info`, the orchestrator:
 1. Presents the item's question to the user
 2. Waits for the user's answer
 3. Passes the answer back to the impl session (or re-spawns it with the answer as context)
@@ -152,30 +152,30 @@ When an impl session sets status to `need info`, the manager:
 The plan is complete when:
 - All items are `✅ done`
 - The testing, review, and fix steps are also done
-- The manager marks the plan as complete and exits
+- The orchestrator marks the plan as complete and exits
 
 ### Error Handling
 
 If an impl session fails:
 - The item is marked as `❌ failed` in the index
-- The manager pauses and presents the failure to the user
+- The orchestrator pauses and presents the failure to the user
 - User decides how to proceed (retry, delete, abort) — in natural language
 
 ### Pausing / Resuming
 
-The manager can be suspended and resumed:
-- If the gateway restarts, the manager resumes from the plan index
+The orchestrating thread can be suspended and resumed:
+- If the gateway restarts, the orchestrator resumes from the plan index
 - Items marked `✅ done` are not re-executed
 - Items the user deleted are simply not in the plan anymore
 - The `🔄 in progress` item is treated as `❌ failed` on resume (the session can't be recovered)
-- Items with `ℹ️ need info` keep their question — the manager re-presents them to the user
+- Items with `ℹ️ need info` keep their question — the orchestrator re-presents them to the user
 
 ## Comparison with Current Orchestrator
 
 | Aspect | Current (single session) | Stage 4 |
 |--------|-------------------------|---------|
 | Sessions | 1 impl session | N impl sessions (one per item) |
-| Manager | Orchestrator::run_main_session | Separate manager thread |
+| Orchestration | Orchestrator::run_main_session | Separate orchestrating thread |
 | Plan tracking | None | plan.md index with status column |
 | User during execution | No interaction | Full interaction between items |
 | Retry | Manual | Natural-language user interaction |

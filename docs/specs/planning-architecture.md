@@ -30,7 +30,7 @@ Stage 2: expand → +test/review/fix → concretize → 5r review → user revie
 Stage 3: N-stream code verify → user-LLM dialogue → final presentation
        │
        ▼
-Stage 4: manager thread → impl sessions per item → modified plan + code changes
+Stage 4: orchestrating thread → impl sessions per item → modified plan + code changes
 ```
 
 ## Per-Stage Documents
