@@ -104,7 +104,7 @@ While the manager is running:
 - Manager checks for messages between items (not during — impl sessions run to completion)
 - Manager responds to user first, then resumes management
 - User can say "stop" to halt plan execution after the current item
-- User can say "skip xq2" to skip a specific item
+- User can say "delete xq2" to remove an item from the plan entirely
 - User can say "retry bf7" to re-run a completed/failed item
 - User can ask for status: "what's done, what's left?"
 
@@ -136,7 +136,6 @@ Status values:
 | `✅ done` | Completed successfully |
 | `❌ failed` | Execution failed |
 | `ℹ️ need info` | Impl session has a question — needs user input before continuing |
-| `⏭ skipped` | User chose to skip |
 
 When an impl session sets status to `need info`, the manager:
 1. Presents the item's question to the user
@@ -147,7 +146,7 @@ When an impl session sets status to `need info`, the manager:
 ### Completion
 
 The plan is complete when:
-- All items are `✅ done` or `⏭ skipped`
+- All items are `✅ done`
 - The testing, review, and fix steps are also done
 - The manager marks the plan as complete and exits
 
@@ -156,13 +155,14 @@ The plan is complete when:
 If an impl session fails:
 - The item is marked as `❌ failed` in the index
 - The manager pauses and presents the failure to the user
-- User decides: retry, skip, or abort
+- User decides: retry, delete, or abort
 
 ### Pausing / Resuming
 
 The manager can be suspended and resumed:
 - If the gateway restarts, the manager resumes from the plan index
-- Items marked `✅ done` or `⏭ skipped` are not re-executed
+- Items marked `✅ done` are not re-executed
+- Items the user deleted are simply not in the plan anymore
 - The `🔄 in progress` item is treated as `❌ failed` on resume (the session can't be recovered)
 - Items with `ℹ️ need info` keep their question — the manager re-presents them to the user
 
