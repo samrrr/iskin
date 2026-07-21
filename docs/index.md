@@ -28,6 +28,7 @@ Technical contracts and formats.
 | [`planning-stage1.md`](specs/planning-stage1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
 | [`planning-stage2.md`](specs/planning-stage2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
 | [`planning-stage3.md`](specs/planning-stage3.md) | Stage 3 — final verification against actual code |
+| [`planning-stage4.md`](specs/planning-stage4.md) | Stage 4 — plan execution (manager + impl sessions per item) |
 | [`user-interface.md`](specs/user-interface.md) | Communication interface — file-based (M1) and HTTP/WS (M2+) |
 | [`llm-and-cache.md`](specs/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
 | [`storage.md`](specs/storage.md) | Three separate stores, never mixed |

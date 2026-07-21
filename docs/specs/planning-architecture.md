@@ -30,7 +30,7 @@ Stage 2: expand → +test/review/fix → concretize → 5r review → user revie
 Stage 3: N-stream code verify → user-LLM dialogue → final presentation
        │
        ▼
-Execution (impl sessions)
+Stage 4: manager thread → impl sessions per item → modified plan + code changes
 ```
 
 ## Per-Stage Documents
@@ -41,6 +41,7 @@ Execution (impl sessions)
 | 1 — Strategy generation | [`planning-stage1.md`](planning-stage1.md) | [`stage1-flow.html`](../diagrams/stage1-flow.html) |
 | 2 — Code-level refinement | [`planning-stage2.md`](planning-stage2.md) | [`stage2-flow.html`](../diagrams/stage2-flow.html) |
 | 3 — Final verification | [`planning-stage3.md`](planning-stage3.md) | [`stage3-flow.html`](../diagrams/stage3-flow.html) |
+| 4 — Plan execution | [`planning-stage4.md`](planning-stage4.md) | — |
 
 ## LLM Output Validation Rule
 
@@ -63,6 +64,7 @@ This applies to ALL stages — every LLM call that produces structured output.
 | 1 | N streams (per plan) | 3 | Parallel reviews |
 | 2 | 1 stream | 5 | Sequential fix |
 | 3 | N streams (per item) | User-guided | Parallel verification |
+| 4 | Manual (user) | As needed | Sequential (per item) |
 
 ## Output Validation per Stage
 
@@ -72,6 +74,7 @@ This applies to ALL stages — every LLM call that produces structured output.
 | 1 | Strategy .md with #Title, ##Plan, ##Pros, ##Cons | Yes — must match structure | 20 |
 | 2 | plan.md index + item-XXX.md files | Yes — index table + file count match | 20 |
 | 3 | Verification JSON per item | Yes — valid verdict enum | 20 |
+| 4 | Modified plan + code changes | No — output is repo state | — |
 
 ## Item IDs: 3 Random Characters
 
@@ -124,10 +127,11 @@ Or reuse `SessionKind::Implementation` with different system prompts.
 
 | Aspect | Current (M2.4b) | New |
 |--------|-----------------|-----|
-| Stages | 0 (user→planner→exec) | 4 (0–3) |
+| Stages | 0 (user→planner→exec) | 5 (0–4) |
 | LLM calls | 1 | 3 + 1 + N + (N × up to 6) + 1 |
 | Exploration | None | 3-9 strategies |
 | Review | None | Adversarial per plan |
 | User role | None | Decides at every stage |
 | Validation | None | Structure enforced, 20 retries |
 | Plan format | Flat step list | .md files per stage |
+| Execution | 1 impl session | N impl sessions, manager thread |
