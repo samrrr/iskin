@@ -145,8 +145,8 @@ Status values:
 | `ℹ️ need info` | Impl session has a question — needs user input before continuing |
 
 When an impl session sets status to `need info`, the orchestrator:
-1. Presents the item's question to the user
-2. Waits for the user's answer
+1. Presents the item's question to the user — does NOT stop
+2. Continues managing; user answers when ready
 3. Passes the answer back to the impl session (or re-spawns it with the answer as context)
 4. Updates status back to `in progress`
 
@@ -161,8 +161,9 @@ The plan is complete when:
 
 If an impl session fails:
 - The item is marked as `❌ failed` in the index
-- The orchestrator pauses and presents the failure to the user
-- User decides how to proceed (retry, delete, abort) — in natural language
+- The orchestrator asks the user what to do — but does NOT stop
+- The orchestrator continues managing: user can respond when ready
+- The conversation continues naturally — user decides (retry, delete, abort) in their own time
 
 ### Pausing / Resuming
 
