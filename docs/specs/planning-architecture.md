@@ -40,12 +40,12 @@ Stage 6: cleanup → N review sessions → merge → per-finding fix → clean r
 
 | Stage | Document | Diagrams |
 |-------|----------|----------|
-| 0 — Initial dialogue | [`planning-stage0.md`](planning-stage0.md) | — |
+| 0 — Initial dialogue | [`planning-stage0.md`](planning-stage0.md) | [`stage0-flow.html`](../diagrams/stage0-flow.html) |
 | 1 — Strategy generation | [`planning-stage1.md`](planning-stage1.md) | [`stage1-flow.html`](../diagrams/stage1-flow.html) |
 | 2 — Code-level refinement | [`planning-stage2.md`](planning-stage2.md) | [`stage2-flow.html`](../diagrams/stage2-flow.html) |
 | 3 — Final verification | [`planning-stage3.md`](planning-stage3.md) | [`stage3-flow.html`](../diagrams/stage3-flow.html) |
-| 4 — Plan execution | [`planning-stage4.md`](planning-stage4.md) | — |
-| 6 — Cleanup | [`planning-stage6.md`](planning-stage6.md) | — |
+| 4 — Plan execution | [`planning-stage4.md`](planning-stage4.md) | [`stage4-flow.html`](../diagrams/stage4-flow.html) |
+| 6 — Cleanup | [`planning-stage6.md`](planning-stage6.md) | [`stage6-flow.html`](../diagrams/stage6-flow.html) |
 
 ## LLM Output Validation Rule
 

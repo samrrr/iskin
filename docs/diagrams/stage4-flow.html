@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IskIn Planning — Stage 4 Flow</title>
+<style>
+  body { margin:0; background:#1a1a2e; display:flex; justify-content:center; align-items:center; min-height:100vh; font-family:system-ui,sans-serif; }
+  svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 660" width="920" height="660">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#8892b0"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#64ffda"/>
+    </marker>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a1a2e"/>
+      <stop offset="100%" stop-color="#16213e"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="660" fill="url(#bg-grad)"/>
+
+  <text x="460" y="28" text-anchor="middle" fill="#ccd6f6" font-size="18" font-weight="bold">Stage 4 — Plan Execution</text>
+  <text x="460" y="46" text-anchor="middle" fill="#8892b0" font-size="11">orchestrating thread → impl sessions per item → code changes</text>
+
+  <!-- Input -->
+  <rect x="310" y="60" width="300" height="36" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
+  <text x="460" y="83" text-anchor="middle" fill="#64ffda" font-size="11" font-weight="bold">Verified plan from Stage 3</text>
+
+  <line x1="460" y1="96" x2="460" y2="118" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Orchestrating Thread -->
+  <rect x="60" y="122" width="800" height="365" rx="6" fill="#0d1b2a" stroke="#4a5568" stroke-width="1"/>
+  <text x="460" y="148" text-anchor="middle" fill="#ccd6f6" font-size="13" font-weight="bold">Orchestrating Thread (always running)</text>
+
+  <!-- Main loop -->
+  <rect x="90" y="160" width="740" height="60" rx="4" fill="#112240" stroke="#57a6ff" stroke-width="1"/>
+  <text x="460" y="182" text-anchor="middle" fill="#57a6ff" font-size="11" font-weight="bold">Main loop: pick next ⏳ queued item → spawn impl session → wait → mark ✅ done</text>
+  <text x="460" y="200" text-anchor="middle" fill="#8892b0" font-size="10">Sequential — each item completes before the next starts. Checks user inbox between items.</text>
+
+  <!-- Item a3k -->
+  <rect x="100" y="235" width="220" height="65" rx="4" fill="#1a2744" stroke="#64ffda" stroke-width="1"/>
+  <text x="210" y="255" text-anchor="middle" fill="#64ffda" font-size="10" font-weight="bold">Impl session: a3k</text>
+  <text x="210" y="272" text-anchor="middle" fill="#a8b2d1" font-size="9">Update token validation</text>
+  <text x="210" y="288" text-anchor="middle" fill="#8892b0" font-size="9">Status: ✅ done</text>
+
+  <!-- Arrow -->
+  <line x1="320" y1="267" x2="355" y2="267" stroke="#8892b0" stroke-width="1"/>
+
+  <!-- Item bf7 -->
+  <rect x="355" y="235" width="220" height="65" rx="4" fill="#1a2744" stroke="#ffd700" stroke-width="1"/>
+  <text x="465" y="255" text-anchor="middle" fill="#ffd700" font-size="10" font-weight="bold">Impl session: bf7</text>
+  <text x="465" y="272" text-anchor="middle" fill="#a8b2d1" font-size="9">Add refresh token logic</text>
+  <text x="465" y="288" text-anchor="middle" fill="#8892b0" font-size="9">Status: 🔄 in progress</text>
+
+  <!-- Arrow -->
+  <line x1="575" y1="267" x2="610" y2="267" stroke="#8892b0" stroke-width="1"/>
+
+  <!-- Item xq2 -->
+  <rect x="610" y="235" width="200" height="65" rx="4" fill="#1a2744" stroke="#5a6a8a" stroke-width="1"/>
+  <text x="710" y="255" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">Impl session: xq2</text>
+  <text x="710" y="272" text-anchor="middle" fill="#a8b2d1" font-size="9">Update middleware</text>
+  <text x="710" y="288" text-anchor="middle" fill="#5a6a8a" font-size="9">Status: ⏳ queued</text>
+
+  <!-- Plan index overlay -->
+  <rect x="100" y="320" width="710" height="50" rx="4" fill="#0a192f" stroke="#1a2744" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="120" y="342" fill="#8892b0" font-size="9">plan.md index:</text>
+  <text x="220" y="342" fill="#64ffda" font-size="9">a3k ✅</text>
+  <text x="320" y="342" fill="#ffd700" font-size="9">bf7 🔄</text>
+  <text x="420" y="342" fill="#8892b0" font-size="9">xq2 ⏳</text>
+  <text x="520" y="342" fill="#8892b0" font-size="9">tst ⏳</text>
+  <text x="600" y="342" fill="#8892b0" font-size="9">rev ⏳</text>
+  <text x="680" y="342" fill="#8892b0" font-size="9">fix ⏳</text>
+  <text x="120" y="360" fill="#5a6a8a" font-size="9">Updated as items complete. Only ⏳ queued items can be changed.</text>
+
+  <!-- User interaction -->
+  <rect x="100" y="390" width="710" height="45" rx="4" fill="#112240" stroke="#ffd700" stroke-width="1" stroke-dasharray="4,2"/>
+  <text x="460" y="410" text-anchor="middle" fill="#ffd700" font-size="10" font-weight="bold">👤 User — natural language, not commands</text>
+  <text x="460" y="426" text-anchor="middle" fill="#8892b0" font-size="9">"Stop after this", "remove xq2", "bf7 failed, try again", "what's left?" — orchestrator interprets intent, never stops</text>
+
+  <!-- Arrow to output -->
+  <line x1="460" y1="487" x2="460" y2="515" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Output -->
+  <rect x="230" y="520" width="460" height="45" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
+  <text x="460" y="540" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">Modified plan + code changes in repository</text>
+  <text x="460" y="556" text-anchor="middle" fill="#8892b0" font-size="9">All items ✅ done → plan complete → orchestrator exits</text>
+
+  <!-- Status legend -->
+  <rect x="15" y="580" width="890" height="68" rx="4" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
+  <text x="30" y="600" fill="#ccd6f6" font-size="9" font-weight="bold">Statuses:</text>
+  <rect x="95" y="594" width="90" height="14" rx="3" fill="#1a2744"/>
+  <text x="140" y="605" text-anchor="middle" fill="#8892b0" font-size="9">⏳ queued</text>
+  <rect x="200" y="594" width="100" height="14" rx="3" fill="#1a2744"/>
+  <text x="250" y="605" text-anchor="middle" fill="#ffd700" font-size="9">🔄 in progress</text>
+  <rect x="315" y="594" width="70" height="14" rx="3" fill="#1a2744"/>
+  <text x="350" y="605" text-anchor="middle" fill="#64ffda" font-size="9">✅ done</text>
+  <rect x="400" y="594" width="70" height="14" rx="3" fill="#1a2744"/>
+  <text x="435" y="605" text-anchor="middle" fill="#ff6b6b" font-size="9">❌ failed</text>
+  <rect x="485" y="594" width="90" height="14" rx="3" fill="#1a2744"/>
+  <text x="530" y="605" text-anchor="middle" fill="#57a6ff" font-size="9">ℹ️ need info</text>
+
+  <text x="30" y="625" fill="#ccd6f6" font-size="9" font-weight="bold">Rules:</text>
+  <text x="75" y="625" fill="#8892b0" font-size="9">Only ⏳ queued items can be changed. Past is past. 🔄 in progress is untouchable.</text>
+  <text x="30" y="640" fill="#8892b0" font-size="9">Orchestrator never stops. Asks user (fail / need_info) and continues managing. User answers when ready.</text>
+</svg>
+</body>
+</html>
