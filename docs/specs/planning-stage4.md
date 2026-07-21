@@ -112,7 +112,7 @@ After responding, the manager continues normally.
 
 ### Plan State
 
-The `plan.md` index table is updated as items complete:
+The `plan.md` index table is updated as items progress:
 
 ```markdown
 ## Items
@@ -121,17 +121,34 @@ The `plan.md` index table is updated as items complete:
 |----|-------------|------|--------|
 | a3k | Update token validation in auth.rs | a3k.md | ✅ done |
 | bf7 | Add refresh token logic | bf7.md | 🔄 in progress |
-| xq2 | Update middleware for new tokens | xq2.md | ⏳ pending |
-| tst | Testing — verify changes | tst.md | ⏳ pending |
-| rev | Review — check all changes | rev.md | ⏳ pending |
-| fix | Fix — address review issues | fix.md | ⏳ pending |
+| xq2 | Update middleware for new tokens | xq2.md | ℹ️ need info |
+| tst | Testing — verify changes | tst.md | ⏳ queued |
+| rev | Review — check all changes | rev.md | ⏳ queued |
+| fix | Fix — address review issues | fix.md | ⏳ queued |
 ```
+
+Status values:
+
+| Status | Meaning |
+|--------|---------|
+| `⏳ queued` | Not yet started |
+| `🔄 in progress` | Currently executing |
+| `✅ done` | Completed successfully |
+| `❌ failed` | Execution failed |
+| `ℹ️ need info` | Impl session has a question — needs user input before continuing |
+| `⏭ skipped` | User chose to skip |
+
+When an impl session sets status to `need info`, the manager:
+1. Presents the item's question to the user
+2. Waits for the user's answer
+3. Passes the answer back to the impl session (or re-spawns it with the answer as context)
+4. Updates status back to `in progress`
 
 ### Completion
 
 The plan is complete when:
-- All items are `✅ done`
-- The testing, review, and fix steps are also `✅ done`
+- All items are `✅ done` or `⏭ skipped`
+- The testing, review, and fix steps are also done
 - The manager marks the plan as complete and exits
 
 ### Error Handling
@@ -145,8 +162,9 @@ If an impl session fails:
 
 The manager can be suspended and resumed:
 - If the gateway restarts, the manager resumes from the plan index
-- Items marked `✅ done` are not re-executed
+- Items marked `✅ done` or `⏭ skipped` are not re-executed
 - The `🔄 in progress` item is treated as `❌ failed` on resume (the session can't be recovered)
+- Items with `ℹ️ need info` keep their question — the manager re-presents them to the user
 
 ## Comparison with Current Orchestrator
 
