@@ -90,13 +90,14 @@ or merged, 3-char codes are stable — no renumbering needed.
 
 ## Plan Count per Stage
 
-| Stage | Min | Max |
-|-------|-----|-----|
-| After generation (3 streams × 1-3) | 3 | 9 |
-| After dedup | 0 | 7 |
-| After review + destroy | 0 | 7 |
-| After ranking | 0 | 7 |
-| Presented to user | 0 | 7 |
+| Stage | Plans/Items |
+|-------|------------|
+| 0 | 1 free-form plan.md |
+| 1 | 3-9 strategies generated → up to 7 after dedup |
+| 2 | 1 plan expanded into N items (3-char IDs) + 3 mandatory steps |
+| 3 | Same N items verified against code |
+| 4 | Same N items executed sequentially |
+| 5 | M findings (from merge of N review reports) |
 
 ## Implementation Notes
 
