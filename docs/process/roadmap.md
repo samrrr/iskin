@@ -98,8 +98,95 @@ Status: ✅ COMPLETE (2026-07-20). All M3.x items implemented, tested, pushed to
 
 ---
 
-## Future (not planned)
+## Milestone 4 — Planning Architecture Implementation
 
-- **Tribunal**: monitor LLMs analyzing failures, producing corrective facts
-- **Fact cleanup**: deduplication, generalization, contradiction resolution, temporal decay
-- **Web UI session management**: suspended session display, multi-session view
+Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs/planning-architecture.md).
+
+### M4.1 — Remove old planner, wire Stage 0–5 pipeline
+
+- Delete `iskin_core::planner` (M2.4b single-pass planner)
+- Delete `plan-model.md` remnants from types (`PlanNode`, `PlanLeaf`, `PlanGroup`, `PlanEdge`)
+- Wire Stage 0 → 1 → 2 → 3 → 4 → 5 entry points in orchestrator
+- Each stage produces its output format, passes to the next
+
+### M4.2 — Stage 0: Initial dialogue
+
+- User-LLM free-form conversation forming `plan.md`
+- LLM asks clarifying questions, records/adjusts plan
+- Transition trigger: "Следующая стадия" (exact phrase, entire message)
+- Output: free-form `plan.md`, no structure validation
+
+### M4.3 — Stage 1: Strategy generation
+
+- 3 parallel streams (Minimal Fix / Balanced / Deep Fix)
+- Merge #1: dedup only
+- N parallel review threads, 3-round adversarial fix loop
+- Verdicts: `ok` / `fixable` / `destroy`
+- Merge #2: rank survivors
+- User picks: accept / modify / reject all
+- Output format: `# Title`, `## Plan` (numbered), `## Pros`, `## Cons`
+- Structure validation: 20 retries → fatal error
+
+### M4.4 — Stage 2: Code-level refinement
+
+- 1 LLM stream: expand selected plan into atomic sub-items
+- Items use 3-char random IDs (`a3k`, `bf7`, `xq2`)
+- System appends 3 mandatory steps: Testing, Review, Fix
+- Concretize stream fills testing+review specifics
+- Review loop: 5 rounds
+- User reviews: accept / revise / reject+restart / write own
+- Output: `plan.md` index + per-item `.md` files
+- Structure validation: index table + file count match
+
+### M4.5 — Stage 3: Final verification
+
+- N parallel streams (one per item) verify against actual code on disk
+- Each reads real files, checks feasibility, may suggest split
+- User-LLM dialogue: merge / split / rewrite / reorder items
+- Special abort word: `ai_zz_plan_back_to_conversation`
+- Final presentation: accept / modify / full abort
+- Structure validation: valid verdict enum
+
+### M4.6 — Stage 4: Plan execution
+
+- Orchestrating thread manages sequential item execution
+- One impl session per item (directive: "implement ONLY this")
+- 5 item statuses: ⏳ queued, 🔄 in progress, ✅ done, ❌ failed, ℹ️ need info
+- Only ⏳ queued items mutable — past is past
+- User communicates via natural language, orchestrator never stops
+- `plan.md` index updated as items progress
+- Resume after gateway restart via plan index
+
+### M4.7 — Stage 5: Cleanup
+
+- 5-10 parallel reviewer sessions scan code for LLM artifacts
+- Finding types: unused_variable, unfinished_code, dead_code, plan_comment, debug_leftover, inconsistency, missing_error_handling
+- Merge stream: dedup only
+- M parallel fix sessions: trivial/minor → auto, complex → ask user
+- Fire-and-forget pipeline, no orchestrator
+
+---
+
+## Milestone 5 — Tribunal & Memory Cleanup
+
+Status: 📋 PLANNED (2026-07-21).
+
+### M5.1 — Tribunal (Monitor LLMs)
+
+- Monitor LLM analyzes failures, produces corrective facts
+- Corrective facts proactively block doomed actions
+- Integration with Stage 4 execution: check corrective facts before spawning impl
+
+### M5.2 — Fact cleanup
+
+- Duplicate detection: same fact from different sources → merge
+- Generalization: "no gcc" + "no clang" + "no rustc" → "no compilers"
+- Contradiction resolution: lower confidence, flag for review
+- Temporal decay GC: facts below threshold + expired TTL → archive
+- Fact compaction: merge related facts into summaries
+
+### M5.3 — Web UI session management
+
+- Suspended session display
+- Multi-session view
+- Session disk cleanup / GC policies
