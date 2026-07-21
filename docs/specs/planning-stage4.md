@@ -104,10 +104,13 @@ While the orchestrating thread is running:
 - Orchestrator checks for messages between items (not during — impl sessions run to completion)
 - Orchestrator responds to user first, then resumes management
 
+**What the user can change:** only items with status `⏳ queued`. Past is past — `✅ done` and `❌ failed` items are immutable. The `🔄 in progress` item is also untouchable while running. The user can delete, reorder, merge, split, or rewrite queued items.
+
 Examples of what the user might say (not a fixed command set — the orchestrator LLM interprets intent):
 - "Stop after this one" → halt after current item
-- "I don't think we need xq2, remove it" → delete item from plan
-- "bf7 failed, try again" → retry the item
+- "I don't think we need xq2, remove it" → delete item from plan (only if `⏳ queued`)
+- "bf7 failed, try again" → retry the item (status goes back to `⏳ queued`)
+- "Merge a3k and bf7 into one" → combine items (only if both are `⏳ queued`)
 - "What's left to do?" → status update
 - User sends a question about the plan → orchestrator answers, continues
 
