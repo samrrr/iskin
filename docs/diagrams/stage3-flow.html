@@ -10,7 +10,7 @@
 </style>
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 850" width="1000" height="850">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 760" width="1000" height="760">
   <defs>
     <marker id="arrow" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#8892b0"/>
@@ -18,13 +18,16 @@
     <marker id="arrow-green" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#64ffda"/>
     </marker>
+    <marker id="arrow-red" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#ff6b6b"/>
+    </marker>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#1a1a2e"/>
       <stop offset="100%" stop-color="#16213e"/>
     </linearGradient>
   </defs>
 
-  <rect width="1000" height="850" fill="url(#bg-grad)"/>
+  <rect width="1000" height="760" fill="url(#bg-grad)"/>
 
   <!-- Title -->
   <text x="500" y="30" text-anchor="middle" fill="#ccd6f6" font-size="18" font-weight="bold">Stage 3 — Final Plan Verification</text>
@@ -69,78 +72,79 @@
 
   <text x="500" y="275" text-anchor="middle" fill="#8892b0" font-size="9">Each stream sees: item description + actual file contents from disk + context of preceding items</text>
 
-  <!-- Branch: all ok vs problems -->
-  <line x1="500" y1="280" x2="500" y2="310" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <!-- Branch: arrow down to split -->
+  <line x1="500" y1="280" x2="500" y2="305" stroke="#8892b0" stroke-width="1.5"/>
 
-  <rect x="180" y="314" width="200" height="30" rx="4" fill="#112240" stroke="#64ffda" stroke-width="1"/>
-  <text x="280" y="334" text-anchor="middle" fill="#64ffda" font-size="11" font-weight="bold">All ok → verified ✓</text>
+  <!-- Left branch: all ok -->
+  <line x1="500" y1="305" x2="280" y2="305" stroke="#64ffda" stroke-width="1.2"/>
+  <line x1="280" y1="305" x2="280" y2="318" stroke="#64ffda" stroke-width="1.2" marker-end="url(#arrow)"/>
 
-  <rect x="620" y="314" width="200" height="30" rx="4" fill="#112240" stroke="#ff6b6b" stroke-width="1"/>
-  <text x="720" y="334" text-anchor="middle" fill="#ff6b6b" font-size="11" font-weight="bold">Problems found ✗</text>
+  <rect x="180" y="322" width="200" height="30" rx="4" fill="#112240" stroke="#64ffda" stroke-width="1"/>
+  <text x="280" y="342" text-anchor="middle" fill="#64ffda" font-size="11" font-weight="bold">All ok → verified ✓</text>
 
-  <!-- Arrow to dialogue -->
-  <line x1="720" y1="344" x2="720" y2="370" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <!-- Right branch: problems found -->
+  <line x1="500" y1="305" x2="720" y2="305" stroke="#ff6b6b" stroke-width="1.2"/>
+  <line x1="720" y1="305" x2="720" y2="318" stroke="#ff6b6b" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <rect x="620" y="322" width="200" height="30" rx="4" fill="#112240" stroke="#ff6b6b" stroke-width="1"/>
+  <text x="720" y="342" text-anchor="middle" fill="#ff6b6b" font-size="11" font-weight="bold">Problems found ✗</text>
+
+  <!-- Left: all ok → final presentation (direct) -->
+  <line x1="280" y1="352" x2="280" y2="370" stroke="#64ffda" stroke-width="1.2"/>
+  <line x1="280" y1="370" x2="500" y2="370" stroke="#64ffda" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <line x1="500" y1="370" x2="500" y2="520" stroke="#64ffda" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+
+  <!-- Right: problems → dialogue -->
+  <line x1="720" y1="352" x2="720" y2="375" stroke="#ff6b6b" stroke-width="1.5" marker-end="url(#arrow-red)"/>
 
   <!-- Step 2: User-LLM Dialogue -->
-  <rect x="380" y="375" width="580" height="165" rx="6" fill="#1a2744" stroke="#ffd700" stroke-width="1.2" stroke-dasharray="4,2"/>
-  <text x="670" y="398" text-anchor="middle" fill="#ffd700" font-size="12" font-weight="bold">Step 2: User-LLM Dialogue</text>
+  <rect x="380" y="380" width="580" height="155" rx="6" fill="#1a2744" stroke="#ffd700" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="670" y="403" text-anchor="middle" fill="#ffd700" font-size="12" font-weight="bold">Step 2: User-LLM Dialogue</text>
 
-  <rect x="400" y="410" width="230" height="55" rx="4" fill="#112240" stroke="#a8b2d1" stroke-width="0.8"/>
-  <text x="515" y="430" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">User</text>
-  <text x="515" y="445" text-anchor="middle" fill="#8892b0" font-size="9">merge / split / rewrite</text>
-  <text x="515" y="458" text-anchor="middle" fill="#8892b0" font-size="9">reorder / add / remove items</text>
+  <rect x="400" y="415" width="230" height="50" rx="4" fill="#112240" stroke="#a8b2d1" stroke-width="0.8"/>
+  <text x="515" y="435" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">User</text>
+  <text x="515" y="450" text-anchor="middle" fill="#8892b0" font-size="9">merge / split / rewrite / reorder</text>
 
-  <rect x="650" y="410" width="290" height="55" rx="4" fill="#112240" stroke="#57a6ff" stroke-width="0.8"/>
-  <text x="795" y="430" text-anchor="middle" fill="#57a6ff" font-size="10" font-weight="bold">LLM</text>
-  <text x="795" y="445" text-anchor="middle" fill="#8892b0" font-size="9">suggests merges where items overlap</text>
-  <text x="795" y="458" text-anchor="middle" fill="#8892b0" font-size="9">suggests splits for complex items</text>
+  <rect x="650" y="415" width="290" height="50" rx="4" fill="#112240" stroke="#57a6ff" stroke-width="0.8"/>
+  <text x="795" y="435" text-anchor="middle" fill="#57a6ff" font-size="10" font-weight="bold">LLM</text>
+  <text x="795" y="450" text-anchor="middle" fill="#8892b0" font-size="9">suggests merges / splits, rejects nonsense</text>
 
-  <text x="670" y="485" text-anchor="middle" fill="#8892b0" font-size="9">3-char IDs are stable — inserting/removing items doesn't renumber anything</text>
+  <text x="670" y="482" text-anchor="middle" fill="#8892b0" font-size="9">3-char IDs are stable — inserting/removing items doesn't renumber anything</text>
 
   <!-- Special word -->
-  <rect x="440" y="497" width="460" height="30" rx="4" fill="#0a192f" stroke="#ff6b6b" stroke-width="1" stroke-dasharray="3,2"/>
-  <text x="670" y="517" text-anchor="middle" fill="#ff6b6b" font-size="10">⌨ Special abort word: ai_zz_plan_back_to_conversation (entire message only)</text>
+  <rect x="440" y="492" width="460" height="30" rx="4" fill="#0a192f" stroke="#ff6b6b" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="670" y="512" text-anchor="middle" fill="#ff6b6b" font-size="10">⌨ Abort: ai_zz_plan_back_to_conversation (entire message only) → Conversation</text>
 
-  <!-- Arrows from dialogue -->
-  <line x1="500" y1="344" x2="630" y2="344" stroke="#8892b0" stroke-width="1.2"/>
-  <line x1="500" y1="344" x2="500" y2="560" stroke="#8892b0" stroke-width="1.2"/>
-  <line x1="720" y1="540" x2="500" y2="560" stroke="#8892b0" stroke-width="1.2"/>
-  <line x1="500" y1="560" x2="500" y2="585" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <!-- Right: dialogue → final presentation -->
+  <line x1="500" y1="535" x2="500" y2="555" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
 
   <!-- Step 3: Final Presentation -->
-  <rect x="150" y="590" width="700" height="115" rx="8" fill="#0a192f" stroke="#64ffda" stroke-width="2"/>
-  <text x="500" y="618" text-anchor="middle" fill="#64ffda" font-size="14" font-weight="bold">👤 Final Presentation — User Decides</text>
+  <rect x="150" y="560" width="700" height="95" rx="8" fill="#0a192f" stroke="#64ffda" stroke-width="2"/>
+  <text x="500" y="585" text-anchor="middle" fill="#64ffda" font-size="14" font-weight="bold">👤 Final Presentation — User Decides</text>
 
-  <rect x="175" y="632" width="200" height="55" rx="4" fill="#112240" stroke="#64ffda" stroke-width="1"/>
-  <text x="275" y="655" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">✓ Accept as-is</text>
-  <text x="275" y="675" text-anchor="middle" fill="#8892b0" font-size="9">→ Execution (impl sessions)</text>
+  <rect x="175" y="600" width="200" height="40" rx="4" fill="#112240" stroke="#64ffda" stroke-width="1"/>
+  <text x="275" y="622" text-anchor="middle" fill="#64ffda" font-size="11" font-weight="bold">✓ Accept as-is</text>
+  <text x="275" y="636" text-anchor="middle" fill="#8892b0" font-size="8">→ Execution (Stage 4)</text>
 
-  <rect x="400" y="632" width="200" height="55" rx="4" fill="#112240" stroke="#ffd700" stroke-width="1"/>
-  <text x="500" y="655" text-anchor="middle" fill="#ffd700" font-size="12" font-weight="bold">✏ Modify</text>
-  <text x="500" y="675" text-anchor="middle" fill="#8892b0" font-size="9">edit → re-present</text>
+  <rect x="400" y="600" width="200" height="40" rx="4" fill="#112240" stroke="#ffd700" stroke-width="1"/>
+  <text x="500" y="622" text-anchor="middle" fill="#ffd700" font-size="11" font-weight="bold">✏ Modify</text>
+  <text x="500" y="636" text-anchor="middle" fill="#8892b0" font-size="8">edit → re-present</text>
 
-  <rect x="625" y="632" width="200" height="55" rx="4" fill="#112240" stroke="#ff6b6b" stroke-width="1"/>
-  <text x="725" y="655" text-anchor="middle" fill="#ff6b6b" font-size="12" font-weight="bold">✗ Full abort</text>
-  <text x="725" y="675" text-anchor="middle" fill="#8892b0" font-size="9">→ Conversation</text>
+  <rect x="625" y="600" width="200" height="40" rx="4" fill="#112240" stroke="#ff6b6b" stroke-width="1"/>
+  <text x="725" y="622" text-anchor="middle" fill="#ff6b6b" font-size="11" font-weight="bold">✗ Full abort</text>
+  <text x="725" y="636" text-anchor="middle" fill="#8892b0" font-size="8">→ Conversation</text>
 
   <!-- Legend -->
-  <rect x="15" y="720" width="970" height="115" rx="6" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
+  <rect x="15" y="670" width="970" height="80" rx="6" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
 
-  <text x="30" y="743" fill="#ccd6f6" font-size="11" font-weight="bold">Item IDs:</text>
-  <text x="100" y="743" fill="#a8b2d1" font-size="10">3 random characters (a3k, bf7, xq2) — NOT numeric indices.</text>
-  <text x="580" y="743" fill="#8892b0" font-size="10">Stable across insert/delete/merge — no renumbering needed.</text>
+  <text x="30" y="693" fill="#ccd6f6" font-size="10" font-weight="bold">Item IDs:</text>
+  <text x="100" y="693" fill="#a8b2d1" font-size="10">3 random characters (a3k, bf7, xq2) — NOT numeric indices. Stable across insert/delete/merge.</text>
 
-  <text x="30" y="763" fill="#ccd6f6" font-size="11" font-weight="bold">Purpose:</text>
-  <text x="95" y="763" fill="#a8b2d1" font-size="10">Before writing code, before compilation — verify the plan against actual code. Is it implementable or nonsense?</text>
+  <text x="30" y="711" fill="#ccd6f6" font-size="10" font-weight="bold">Purpose:</text>
+  <text x="95" y="711" fill="#a8b2d1" font-size="10">Before writing code — verify plan against actual code. Is it implementable or nonsense?</text>
 
-  <text x="30" y="783" fill="#ccd6f6" font-size="11" font-weight="bold">Parallelism:</text>
-  <text x="120" y="783" fill="#8892b0" font-size="10">Stage 1: 3 strategy streams. Stage 2: 1 expand stream. Stage 3: N verification streams (one per item).</text>
-
-  <text x="30" y="803" fill="#ccd6f6" font-size="11" font-weight="bold">Stages recap:</text>
-  <text x="125" y="803" fill="#8892b0" font-size="10">Stage 1 = choose approach. Stage 2 = detail approach. Stage 3 = verify against code. Then → execution.</text>
-
-  <text x="30" y="823" fill="#ccd6f6" font-size="11" font-weight="bold">3-char ID example:</text>
-  <text x="145" y="823" fill="#8892b0" font-size="10">plan/a3k.md → "update token validation" | plan/bf7.md → "add refresh logic" | plan/xq2.md → "update middleware"</text>
+  <text x="30" y="729" fill="#ccd6f6" font-size="10" font-weight="bold">3 stages:</text>
+  <text x="105" y="729" fill="#8892b0" font-size="10">Stage 1 = choose approach. Stage 2 = detail approach. Stage 3 = verify against code → execution.</text>
 </svg>
 </body>
 </html>
