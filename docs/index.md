@@ -9,7 +9,6 @@ Foundational ideas and models. Read these before specs.
 | [`stream-model.md`](concepts/stream-model.md) | Conversation / Main / Impl streams, flow examples |
 | [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | Active/Passive states, what a single stream is |
 | [`session-structure.md`](concepts/session-structure.md) | Session data model, in-memory and on-disk representation |
-| [`plan-model.md`](concepts/plan-model.md) | Plan graph model (DAG), not flat step list |
 | [`fact-feed.md`](concepts/fact-feed.md) | Incremental fact injection into reasoning streams |
 | [`directory-layout.md`](concepts/directory-layout.md) | Config / data / project directory conventions |
 

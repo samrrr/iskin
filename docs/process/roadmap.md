@@ -52,7 +52,7 @@ End-to-end: API → conversation → main → impl → response. Same hello-worl
 
 ✅ DONE: `f8f95f1` (M2.4a plan graph model), `42d4dde` (M2.4b Planner), fixes `19e6fb1`, `766bd8d`
 
-Implemented as the plan graph (see `plan-model.md`), not the flat step list below.
+Implemented as the plan graph, not the flat step list below. Now superseded by [multi-stage planning architecture](../specs/planning-architecture.md).
 
 Session stops being dumb. Receives intent → calls LLM → builds a `Plan` (list of steps).
 Spawns Impl per step (sequential initially). Collects results. Decides: done / failed.
