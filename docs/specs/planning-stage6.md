@@ -97,12 +97,12 @@ Each reviewer produces a report — a list of findings:
 
 ### Step 2: Merge Reports
 
-One LLM stream. Receives all N review reports and combines them:
+One LLM stream. Receives all N review reports and does exactly ONE thing:
+remove duplicates. Multiple reviewers may flag the same issue — the merge
+identifies near-duplicates and keeps the best-described version.
 
-- Deduplicates identical findings (multiple reviewers found the same thing)
-- Groups related findings under one item when appropriate
-- Removes false positives (reviewer flagged something that's actually fine)
-- Ranks by severity
+**NO filtering, no ranking, no false-positive removal at this stage.**
+Just dedup.
 
 Output: a single master report — a deduplicated, cleaned-up list of findings.
 
