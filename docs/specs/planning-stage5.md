@@ -1,4 +1,4 @@
-# Stage 6 — Cleanup
+# Stage 5 — Cleanup
 
 Status: 📋 DESIGN (2026-07-21).
 Part of: [Planning Architecture](planning-architecture.md).
@@ -120,7 +120,7 @@ Each session receives:
 presents the ambiguous case to the user. User decides: fix automatically /
 fix with specific instructions / ignore.
 
-The user responds when ready — there is no orchestrator in Stage 6, this
+The user responds when ready — there is no orchestrator in Stage 5, this
 is a fire-and-forget pipeline.
 
 ### Complex Cases Requiring User Input
@@ -136,7 +136,7 @@ Clean repository — LLM artifacts removed, code coherent and complete.
 
 ## Comparison with Stage 2/3 Review
 
-| Aspect | Stage 2/3 Review | Stage 6 Cleanup |
+| Aspect | Stage 2/3 Review | Stage 5 Cleanup |
 |--------|-----------------|-----------------|
 | When | Before execution | After execution |
 | What | Plan coherence, feasibility | Code cleanliness, completeness |

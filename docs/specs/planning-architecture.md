@@ -33,7 +33,7 @@ Stage 3: N-stream code verify → user-LLM dialogue → final presentation
 Stage 4: orchestrating thread → impl sessions per item → modified plan + code changes
        │
        ▼
-Stage 6: cleanup → N review sessions → merge → per-finding fix → clean repo
+Stage 5: cleanup → N review sessions → merge → per-finding fix → clean repo
 ```
 
 ## Per-Stage Documents
@@ -45,7 +45,7 @@ Stage 6: cleanup → N review sessions → merge → per-finding fix → clean r
 | 2 — Code-level refinement | [`planning-stage2.md`](planning-stage2.md) | [`stage2-flow.html`](../diagrams/stage2-flow.html) |
 | 3 — Final verification | [`planning-stage3.md`](planning-stage3.md) | [`stage3-flow.html`](../diagrams/stage3-flow.html) |
 | 4 — Plan execution | [`planning-stage4.md`](planning-stage4.md) | [`stage4-flow.html`](../diagrams/stage4-flow.html) |
-| 6 — Cleanup | [`planning-stage6.md`](planning-stage6.md) | [`stage6-flow.html`](../diagrams/stage6-flow.html) |
+| 5 — Cleanup | [`planning-stage5.md`](planning-stage5.md) | [`stage5-flow.html`](../diagrams/stage5-flow.html) |
 
 ## LLM Output Validation Rule
 
@@ -69,7 +69,7 @@ This applies to ALL stages — every LLM call that produces structured output.
 | 2 | 1 stream | 5 | Sequential fix |
 | 3 | N streams (per item) | User-guided | Parallel verification |
 | 4 | Manual (user) | As needed | Sequential (per item) |
-| 6 | 5-10 streams + merge | 1 pass | Parallel review, parallel fix |
+| 5 | 5-10 streams + merge | 1 pass | Parallel review, parallel fix |
 
 ## Output Validation per Stage
 
@@ -80,7 +80,7 @@ This applies to ALL stages — every LLM call that produces structured output.
 | 2 | plan.md index + item-XXX.md files | Yes — index table + file count match | 20 |
 | 3 | Verification JSON per item | Yes — valid verdict enum | 20 |
 | 4 | Modified plan + code changes | No — output is repo state | — |
-| 6 | Review reports + clean repo | Yes — report structure | 20 |
+| 5 | Review reports + clean repo | Yes — report structure | 20 |
 
 ## Item IDs: 3 Random Characters
 
@@ -133,7 +133,7 @@ Or reuse `SessionKind::Implementation` with different system prompts.
 
 | Aspect | Current (M2.4b) | New |
 |--------|-----------------|-----|
-| Stages | 0 (user→planner→exec) | 6 (0–4, 6) |
+| Stages | 0 (user→planner→exec) | 5 (0–5) |
 | LLM calls | 1 | 3 + 1 + N + (N × up to 6) + 1 |
 | Exploration | None | 3-9 strategies |
 | Review | None | Adversarial per plan |
