@@ -115,18 +115,34 @@ Main
 │   ├── merge_ranking_stream     (rank survivors)
 │   └── present to user → user decides
 ├── Stage 2 (after user accepts/modifies a plan)
-│   └── ...
-└── Stage 3 (after Stage 2 completes)
-    └── ...
+│   ├── expand_stream            (1 LLM → atomic items)
+│   ├── concretize_stream        (1 LLM → fill testing+review)
+│   ├── review_loop              (5 rounds, sequential fix)
+│   └── user reviews → accept / revise / reject
+├── Stage 3 (after Stage 2 completes)
+│   ├── verify_stream_N          (N parallel, one per item)
+│   ├── user_llm_dialogue        (fix / merge / split items)
+│   └── final presentation → user decides
+├── Stage 4 (after user accepts)
+│   ├── orchestrating_thread     (manages plan execution)
+│   ├── impl_session_N           (sequential, one per item)
+│   └── user interaction via natural language
+└── Stage 5 (after execution completes)
+    ├── review_session_N         (5-10 parallel, scan code)
+    ├── merge_stream             (dedup only)
+    └── fix_session_N            (M parallel, one per finding)
 ```
 
 ### Session kinds
 
 New `SessionKind` variants may be needed:
+- `PlanningDialogue` — Stage 0 free-form conversation
 - `PlanningStrategy` — generates a strategy (per directive)
 - `PlanningMerge` — deduplicates or ranks
 - `PlanningReview` — checks coherence
 - `PlanningFix` — fixes a plan based on review feedback
+- `Verification` — Stage 3 code-verification stream
+- `Implementation` — Stage 4 impl sessions, Stage 5 fix sessions
 
 Or reuse `SessionKind::Implementation` with different system prompts.
 
@@ -140,4 +156,4 @@ Or reuse `SessionKind::Implementation` with different system prompts.
 | User role | None | Decides at every stage |
 | Validation | None | Structure enforced, 20 retries |
 | Plan format | Flat step list | .md files per stage |
-| Execution | 1 impl session | N impl sessions, manager thread |
+| Execution | 1 impl session | N impl sessions, orchestrating thread |
