@@ -43,22 +43,17 @@ Plan directory (Stage 2)
   │  Checks feasibility      │
   └──────────┬──────────────┘
              │
-      ┌──────┴──────┐
-      ▼              ▼
-   all ok        problems found
-      │              │
-      │              ▼
-      │    ┌──────────────────┐
-      │    │  User-LLM Dialog │
-      │    │  fix / merge /   │
-      │    │  split items     │
-      │    │                  │
-      │    │  abort word:     │
-      │    │  ai_zz_plan_     │
-      │    │  back_to_conv    │
-      │    └────────┬─────────┘
-      │             │
-      └──────┬──────┘
+             ▼
+  ┌──────────────────────────┐
+  │  User-LLM Dialogue       │
+  │  fix / merge / split     │
+  │  reorder / add / remove  │
+  │                          │
+  │  abort word:             │
+  │  ai_zz_plan_             │
+  │  back_to_conversation    │
+  └──────────┬───────────────┘
+             │
              ▼
   ┌─────────────────────────┐
   │  Final Presentation     │
@@ -88,12 +83,11 @@ Each stream must answer:
 | What changes to the item are needed? | list of specific corrections |
 
 **After all streams complete:**
-- All `ok` → plan is verified, go to final presentation
-- Any `needs_changes` or `impossible` → enter user-LLM dialogue
+plan moves to user-LLM dialogue for review and any needed changes.
 
-### Step 2: User-LLM Dialogue (if problems found)
+### Step 2: User-LLM Dialogue
 
-If any item is flagged, user enters a dialogue with an LLM. The LLM has
+The user enters a dialogue with an LLM. The LLM has
 full context: the plan, all items, and the verification results.
 
 **User can:**
@@ -129,7 +123,7 @@ reformulate their intent from scratch.
 
 ### Step 3: Final Presentation
 
-After verification passes (all `ok`) or user-LLM dialogue resolves all issues,
+After user-LLM dialogue resolves all issues,
 the final verified plan is presented to the user.
 
 | User action | What happens |
