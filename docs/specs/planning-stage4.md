@@ -100,15 +100,19 @@ then continues to the next item.
 ### User Interaction
 
 While the manager is running:
-- User can send messages at any time
+- User can send messages at any time — **natural language**, not commands
 - Manager checks for messages between items (not during — impl sessions run to completion)
 - Manager responds to user first, then resumes management
-- User can say "stop" to halt plan execution after the current item
-- User can say "delete xq2" to remove an item from the plan entirely
-- User can say "retry bf7" to re-run a completed/failed item
-- User can ask for status: "what's done, what's left?"
 
-After responding, the manager continues normally.
+Examples of what the user might say (not a fixed command set — the manager LLM interprets intent):
+- "Stop after this one" → halt after current item
+- "I don't think we need xq2, remove it" → delete item from plan
+- "bf7 failed, try again" → retry the item
+- "What's left to do?" → status update
+- User sends a question about the plan → manager answers, continues
+
+After responding, the manager continues normally. The user communicates
+with the manager agent, not with a command parser.
 
 ### Plan State
 
@@ -155,7 +159,7 @@ The plan is complete when:
 If an impl session fails:
 - The item is marked as `❌ failed` in the index
 - The manager pauses and presents the failure to the user
-- User decides: retry, delete, or abort
+- User decides how to proceed (retry, delete, abort) — in natural language
 
 ### Pausing / Resuming
 
@@ -174,5 +178,5 @@ The manager can be suspended and resumed:
 | Manager | Orchestrator::run_main_session | Separate manager thread |
 | Plan tracking | None | plan.md index with status column |
 | User during execution | No interaction | Full interaction between items |
-| Retry | Manual | User-controlled retry/skip/abort |
+| Retry | Manual | Natural-language user interaction |
 | Resume after restart | No | Yes — plan index tracks progress |
