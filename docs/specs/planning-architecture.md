@@ -134,7 +134,6 @@ Or reuse `SessionKind::Implementation` with different system prompts.
 | Aspect | Current (M2.4b) | New |
 |--------|-----------------|-----|
 | Stages | 0 (user→planner→exec) | 5 (0–5) |
-| LLM calls | 1 | 3 + 1 + N + (N × up to 6) + 1 |
 | Exploration | None | 3-9 strategies |
 | Review | None | Adversarial per plan |
 | User role | None | Decides at every stage |
