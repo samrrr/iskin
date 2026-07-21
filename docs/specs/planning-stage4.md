@@ -6,9 +6,9 @@ Diagram: [stage4-flow.html](../diagrams/stage4-flow.html).
 
 ## Purpose
 
-Execute the verified plan item by item. Each item gets its own implementation
-session. A main orchestrating thread manages all items, responds to user
-messages, and tracks plan progress.
+Execute the verified plan item by item. The orchestrating thread and each
+impl session are both **sessions** — data + `run_one_step()`. No persistent
+actors, no parked threads. Between steps, sessions are just data in the registry.
 
 ## Input
 
@@ -72,9 +72,11 @@ may depend on item a3k being done.
 
 ### Impl Sessions
 
-Each item spawns an **implementation session** — the same mechanism already
-used by the orchestrator for `SessionKind::Implementation`. The session
-receives:
+Each item spawns an **implementation session** — same mechanism as all other
+sessions. A session is just data (`Session` struct) + `run_one_step()`. No
+persistent async task. No parked thread.
+
+The impl session receives:
 - The item file (e.g., `a3k.md`) — what to change, where, expected result
 - The current state of the repository (code on disk)
 - A directive: "implement ONLY this item, nothing else"
@@ -82,16 +84,20 @@ receives:
 The impl session works autonomously: reads code, makes changes, runs tests,
 iterates. When done, returns success or failure.
 
-### Orchestrating Thread
+### Orchestrating Thread (also a session)
 
-The orchestrating thread:
+The orchestrating thread is itself a **session** — data in the registry,
+executed via `run_one_step()`. Its tools: `spawn_impl`, `check_user_inbox`,
+`send_message`, `sleep`. Each step it:
 - Picks the next incomplete item from the plan index
-- Spawns an impl session for it
-- Waits for the session to complete
+- Spawns an impl session for it (tool call)
+- Waits for the session to complete (sleeps — `run_one_step()` returns)
 - Marks the item as done in `plan.md` (updates the index table)
-- Checks for user messages **before** spawning the next item
-- Can sleep — the orchestrating thread is idle when all items are done or when waiting
-  for a running item to complete
+- Checks for user messages before spawning the next item
+
+Between steps, the orchestrator session is Passive — just data. It wakes
+when an impl session completes (message from impl → orchestrator) or when
+the user sends a message.
 
 **Crucially:** if the user sends a message while an item is running, the
 orchestrator responds AFTER the current item's session completes. The orchestrator
@@ -168,11 +174,13 @@ If an impl session fails:
 
 ### Pausing / Resuming
 
-The orchestrating thread can be suspended and resumed:
-- If the gateway restarts, the orchestrator resumes from the plan index
+Since the orchestrator is a session (data + `run_one_step()`), pausing is trivial:
+- The orchestrator session is saved to disk (already persisted after every step)
+- If the gateway restarts, the session is loaded from disk
+- `run_one_step()` is called — same function, same data, next step
 - Items marked `✅ done` are not re-executed
 - Items the user deleted are simply not in the plan anymore
-- The `🔄 in progress` item is treated as `❌ failed` on resume (the session can't be recovered)
+- The `🔄 in progress` item is treated as `❌ failed` on resume (the impl session can't be recovered)
 - Items with `ℹ️ need info` keep their question — the orchestrator re-presents them to the user
 
 ## Comparison with Current Orchestrator
@@ -180,7 +188,7 @@ The orchestrating thread can be suspended and resumed:
 | Aspect | Current (single session) | Stage 4 |
 |--------|-------------------------|---------|
 | Sessions | 1 impl session | N impl sessions (one per item) |
-| Orchestration | Orchestrator::run_main_session | Separate orchestrating thread |
+| Orchestration | Orchestrator::run_main_session | Orchestrator session + impl sessions (all `run_one_step()`) |
 | Plan tracking | None | plan.md index with status column |
 | User during execution | No interaction | Full interaction between items |
 | Retry | Manual | Natural-language user interaction |
