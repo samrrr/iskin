@@ -116,10 +116,12 @@ Each session receives:
 
 **Trivial and minor findings** are fixed automatically — no user involvement.
 
-**Medium and complex findings** are flagged for user input:
-- The orchestrator presents the ambiguous case to the user
-- User decides: fix automatically / fix with specific instructions / ignore
-- The orchestrator does NOT stop — user responds when ready
+**Medium and complex findings** are flagged for user input. The system
+presents the ambiguous case to the user. User decides: fix automatically /
+fix with specific instructions / ignore.
+
+The user responds when ready — there is no orchestrator in Stage 6, this
+is a fire-and-forget pipeline.
 
 ### Complex Cases Requiring User Input
 
