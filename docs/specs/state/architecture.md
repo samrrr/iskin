@@ -7,9 +7,9 @@ Replaces: single-pass Planner (`iskin_core::planner`, M2.4b).
 
 The agent has a **state** — the current planning stage it occupies.
 
-- At any moment, the agent is in **exactly 0 or 1** state.
-- A **transition** between states lasts under **100 ms** — it is a
-  pure data handoff, not a long-running operation.
+- At any moment, the agent is in **one** state — either one of the
+  planning stages (0–5) or a brief **transitional** state between them.
+  Transitions are pure data handoffs, under 100 ms.
 - The agent starts at **stage 0**.
 
 ```
