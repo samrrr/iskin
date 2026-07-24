@@ -22,6 +22,8 @@ iskin/
 │   │   │   ├── plan/
 │   │   │   └── llm_cache/deepseek/
 │   │   └── state.json         ← current agent state (one file)
+│   ├── config/
+│   │   └── api.json           ← API key (overridable by config.json.user)
 │   └── tmp/                   ← temporary files (deletable at any time)
 └── workspace/                 ← session sandbox (where the agent works on user files)
 ```
@@ -31,17 +33,17 @@ iskin/
 Read-only at runtime. Contains the executable, dynamic libraries, prompt
 templates, and any other bundled resources.
 
-The **only** mutable file is `folders-config.json`:
+The **only** mutable file is `folders-config.json`. It declares the
+relative paths to the other two root directories:
 
 ```json
 {
-  "storage_path": "../storage",
-  "workspace_path": "../workspace"
+  "storage_path": "../storage",   ← path from bin/ to storage/
+  "workspace_path": "../workspace" ← path from bin/ to workspace/
 }
 ```
 
-Both paths are resolved relative to `bin/`. This is the single
-configuration file — no other config files exist.
+Both paths are resolved relative to `bin/`.
 
 ## `storage/` — Agent-Owned Dynamic State
 
@@ -145,6 +147,32 @@ A single JSON file representing the agent's current state:
 ```
 
 Schema will evolve with the agent's capabilities.
+
+### `storage/config/api.json` — API Key
+
+The agent's LLM provider credentials:
+
+```json
+{
+  "provider": "deepseek",
+  "api_key": "sk-..."
+}
+```
+
+Users can override this without editing the file directly by creating
+`config.json.user` in the same directory:
+
+```
+storage/config/
+├── api.json           ← defaults (shipped with the app)
+└── config.json.user   ← optional user override (gitignored)
+```
+
+At startup, the agent merges `config.json.user` over `api.json`:
+- Keys present in `config.json.user` replace the corresponding
+  keys in `api.json`.
+- Keys not in `config.json.user` fall back to `api.json`.
+- `config.json.user` is never written by the agent.
 
 ### `storage/tmp/` — Temporary Files
 
