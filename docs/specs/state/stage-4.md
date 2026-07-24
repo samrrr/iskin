@@ -8,7 +8,7 @@ Prompts: [`prompts/stage-4-orchestrator.md`](../../../prompts/stage-4-orchestrat
 
 ## Purpose
 
-Execute the verified plan item by item. The orchestrating thread and each
+Execute the verified plan item by item. The orchestrator session and each
 impl session are both **sessions** (see [session-structure.md](../../concepts/session-structure.md#10-session--data--step-function)).
 
 ## Input
@@ -86,7 +86,7 @@ iterates. When done, returns success or failure.
 
 ### Orchestrating Thread (also a session)
 
-The orchestrating thread is itself a **session** — data in the registry
+The orchestrator session is itself a **session** — data in the registry
 (see [session-structure.md](../../concepts/session-structure.md)). Its tools:
 `spawn_impl`, `send_message`, `sleep`. Each step it:
 - Picks the next incomplete item from the plan index
@@ -106,7 +106,7 @@ then continues to the next item.
 
 ### User Interaction
 
-While the orchestrating thread is running:
+While the orchestrator session is running:
 - User can send messages at any time — **natural language**, not commands
 - Orchestrator checks for messages between items (not during — impl sessions run to completion)
 - Orchestrator responds to user first, then resumes management

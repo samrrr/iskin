@@ -63,7 +63,7 @@ Stage 2: expand → +test/review/fix → concretize → 5r review → user revie
 Stage 3: N-stream code verify → user-LLM dialogue → final presentation
        │
        ▼
-Stage 4: orchestrating thread → impl sessions per item → modified plan + code changes
+Stage 4: orchestrator session → impl sessions per item → modified plan + code changes
        │
        ▼
 Stage 5: cleanup → N review sessions → merge → per-finding fix → clean repo
@@ -143,7 +143,7 @@ Main
 │   ├── strategy_stream_balanced ─┤ parallel
 │   ├── strategy_stream_deep     ─┘
 │   ├── merge_stream             (dedup only, after all 3)
-│   ├── review_thread_N          (N parallel)
+│   ├── review_session_N          (N parallel)
 │   │   └── fix_rounds           (sequential per plan, max 3)
 │   ├── merge_ranking_stream     (rank survivors)
 │   └── present to user → user decides
@@ -157,7 +157,7 @@ Main
 │   ├── user_llm_dialogue        (fix / merge / split items)
 │   └── final presentation → user decides
 ├── Stage 4 (after user accepts)
-│   ├── orchestrating_thread     (manages plan execution)
+│   ├── orchestrator_session     (manages plan execution)
 │   ├── impl_session_N           (sequential, one per item)
 │   └── user interaction via natural language
 └── Stage 5 (after execution completes)
@@ -185,4 +185,4 @@ For the session data model, see
 | User role | None | Decides at every stage |
 | Validation | None | Structure enforced, 20 retries |
 | Plan format | Flat step list | .md files per stage |
-| Execution | 1 impl session | N impl sessions, orchestrating thread |
+| Execution | 1 impl session | N impl sessions, orchestrator session |

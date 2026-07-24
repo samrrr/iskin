@@ -104,7 +104,7 @@ of each unique approach.
 
 ### Step 3: Parallel Review + Fix Loop
 
-N parallel review threads — one per deduplicated plan.
+N parallel review sessions — one per deduplicated plan.
 
 Each reviewer receives **only the plan**. One job: catch LLM nonsense.
 
