@@ -125,10 +125,7 @@ Status: 📋 PLANNED (2026-07-21). Design: [`architecture.md`](../specs/state/ar
 - Delete `iskin_core::planner` (M2.4b single-pass planner)
 - Delete `PlanNode`, `PlanLeaf`, `PlanGroup`, `PlanEdge` from `iskin_types`
 - Remove `planner`, `intent_decomposer`, `two_stage_decomposer` from `OrchestratorComponents`
-
-**LLM settings (future):**
-- `AllLayerSettings` (5 layers: ingress, selector, core, recorder, monitor) — not yet replaced;
-  leave as-is until per-stage LLM settings are specified
+- Delete `AllLayerSettings` and `RawConfig` from `iskin_types::config` (dead code)
 
 **Prompt build:**
 - Update `build.rs` to copy `prompts/` → `bin/prompts/` during build

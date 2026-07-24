@@ -1,12 +1,10 @@
-//! Configuration vocabulary (D5: hybrid strategy).
+//! Configuration vocabulary (D5).
 //!
-//! Structures deserialized from the JSON config file. Split into two
-//! access categories:
-//! - [`WorkspacePaths`] — process-wide infrastructure, exposed globally
-//!   through `iskin_config::paths()` after forced init in `main()`.
-//! - [`LayerSettings`] / [`AllLayerSettings`] / [`Limits`] — behavioral
-//!   settings, passed through constructors (`Arc<T>` dependency injection)
-//!   so different reasoning streams can use different models.
+//! Structures deserialized from config files:
+//! - [`LayerSettings`] — per-stream LLM settings, passed through constructors.
+//! - [`Limits`] — system-wide limits, injected as `Arc<Limits>`.
+//! - [`WorkspacePaths`] — process-wide infrastructure paths (legacy, to be
+//!   replaced by `FoldersConfig` in M4.1).
 
 use std::path::PathBuf;
 
@@ -128,18 +126,7 @@ impl LayerSettings {
     }
 }
 
-/// Per-layer LLM settings for every role in the system, as loaded from
-/// the `layers` section of the config file.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct AllLayerSettings {
-    pub ingress: LayerSettings,
-    pub selector: LayerSettings,
-    pub core: LayerSettings,
-    pub recorder: LayerSettings,
-    pub monitor: LayerSettings,
-}
-
-/// System-wide limits, as loaded from the `limits` section of the config
+/// System-wide limits, as loaded from the config
 /// file. Injected as `Arc<Limits>` (D5).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Limits {
@@ -200,61 +187,12 @@ impl Limits {
     }
 }
 
-/// The whole config file as deserialized from JSON, before validation.
-/// Loading and validation live in the binary crate (`iskin_types` is
-/// zero-IO vocabulary).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct RawConfig {
-    pub workspace: WorkspacePaths,
-    pub layers: AllLayerSettings,
-    pub limits: Limits,
-}
+/// System-wide limits, as loaded from the config
+/// file. Injected as `Arc<Limits>` (D5).
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const FULL_CONFIG_JSON: &str = r#"{
-        "workspace": {
-            "config_dir": "/home/user/.iskin",
-            "data_dir": "/home/user/.iskin/data",
-            "project_dir": "/home/user/.iskin/project",
-            "prompts_dir": "/home/user/.iskin/prompts"
-        },
-        "layers": {
-            "ingress":  { "model": "deepseek-chat", "thinking": "auto", "temperature": 0.3 },
-            "selector": { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.1 },
-            "core":     { "model": "deepseek-reasoner", "thinking": "high", "temperature": 0.4 },
-            "recorder": { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.2 },
-            "monitor":  { "model": "deepseek-chat", "thinking": "off",  "temperature": 0.0 }
-        },
-        "limits": {
-            "max_context_facts": 50,
-            "max_response_tokens": 4096
-        }
-    }"#;
-
-    #[test]
-    fn test_raw_config_deserializes_from_json() {
-        let config: RawConfig =
-            serde_json::from_str(FULL_CONFIG_JSON).expect("full config JSON must deserialize");
-
-        assert_eq!(
-            config.workspace.config_dir,
-            PathBuf::from("/home/user/.iskin")
-        );
-        assert_eq!(config.layers.ingress.thinking, ThinkingLevel::Auto);
-        assert_eq!(config.layers.core.model, "deepseek-reasoner");
-        assert_eq!(config.layers.core.thinking, ThinkingLevel::High);
-        assert_eq!(config.layers.monitor.temperature, 0.0);
-        assert_eq!(config.limits.max_context_facts, 50);
-        assert_eq!(config.limits.max_response_tokens, 4096);
-        // Flag absent from JSON — must default to false (shell disabled).
-        assert!(!config.limits.allow_shell_commands);
-        // Plan limits absent from JSON — must take the documented defaults.
-        assert_eq!(config.limits.max_group_children, 10);
-        assert_eq!(config.limits.max_plan_depth, 5);
-    }
 
     #[test]
     fn test_plan_limits_parse_when_present() {
@@ -284,26 +222,6 @@ mod tests {
         let parsed: ThinkingLevel =
             serde_json::from_str(r#""high""#).expect("lowercase value must parse");
         assert_eq!(parsed, ThinkingLevel::High);
-    }
-
-    #[test]
-    fn test_raw_config_rejects_missing_layer() {
-        // "monitor" layer removed — deserialization must fail, not default.
-        let incomplete_json = r#"{
-            "workspace": {
-                "config_dir": "/w", "data_dir": "/w/data",
-                "project_dir": "/w/project", "prompts_dir": "/w/p"
-            },
-            "layers": {
-                "ingress":  { "model": "m", "thinking": "off", "temperature": 0.0 },
-                "selector": { "model": "m", "thinking": "off", "temperature": 0.0 },
-                "core":     { "model": "m", "thinking": "off", "temperature": 0.0 },
-                "recorder": { "model": "m", "thinking": "off", "temperature": 0.0 }
-            },
-            "limits": { "max_context_facts": 1, "max_response_tokens": 1 }
-        }"#;
-        let parse_result: Result<RawConfig, _> = serde_json::from_str(incomplete_json);
-        assert!(parse_result.is_err(), "missing layer must fail (P16)");
     }
 
     #[test]
