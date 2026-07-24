@@ -143,18 +143,11 @@ immutable history (generated under the old prompt).
 
 ### 1.6 Error Tool Calls
 
-When the model calls a tool incorrectly, the call is rejected BEFORE execution.
-A `ToolResult { ok: false, error: "..." }` is pushed to the transcript so the
-model can see what went wrong and correct itself.
+When the model calls a tool incorrectly, the call is rejected BEFORE execution
+through a 5-stage validation pipeline. A `ToolResult { ok: false, error: "..." }`
+is pushed to the transcript so the model can self-correct.
 
-Rejection reasons:
-- **Unknown tool** — the tool name doesn't match any registered tool
-- **Missing required argument** — a mandatory parameter was not provided
-- **Extra argument** — the model hallucinated a parameter that doesn't exist
-- **Type mismatch** — e.g. string where number expected
-
-The `error` field is a human-readable explanation, e.g.:
-`"Tool 'read_file' requires 'path' argument, got: {}"`
+Full validation stages and error format: see [tools.md §2](../specs/tools.md#2-tool-call-validation).
 
 ## 2. Transcript Persistence
 

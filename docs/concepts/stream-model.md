@@ -27,12 +27,7 @@ Every stream is a **session** — data + `run_one_step()`. No persistent async t
 no parked threads. Between steps, the session is Passive data in the registry.
 See [`session-structure.md`](session-structure.md) §1.0 for the full model.
 
-Session states:
-
-- **Active** — `run_one_step()` is executing. Waiting for an LLM response or a tool result.
-- **Passive** — idle. Data in registry. Wakes only when another stream sends it a message.
-
-Full lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
+Session states (Active/Passive) and lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
 
 ## Streams Think on Transcripts (decided 2026-07-18)
 
@@ -44,15 +39,11 @@ from the top (pinned context intact); the Web UI shows the full chat.
 
 ## Three Session Types
 
+Wake/sleep triggers: see [stream-lifecycle.md](stream-lifecycle.md#wake-and-sleep).
+
 ### 1. conversation session
 
 The dialogue with the user. The user says what they want. IskIn responds.
-
-**Wakes on:** a user message, or a message from the main session.
-
-**Sleeps when:**
-- Waiting for a user response.
-- Has reported everything needed — all work done.
 
 - Only 1 conversation session (for now)
 - Read/write: receives user messages, sends replies
@@ -61,9 +52,6 @@ The dialogue with the user. The user says what they want. IskIn responds.
 ### 2. main session
 
 The control stream. **Never executes actions.** Has no ability to read files, write files, or run commands.
-
-**Sleeps only when:** all plans are completed, or all active plans are waiting for user input.
-Can also invoke a **sleep tool** to wait while implementation sessions finish their work.
 
 Responsibilities:
 - Receives intent from the conversation session
@@ -84,13 +72,12 @@ Typical duration: **1–20 minutes** of active work.
 The implementation session receives a plan item — what to do — and works autonomously.
 If something is unclear or isn't working, it flags `need info` for the orchestrator.
 
-- **System pre-fills context with the needed files and data** at creation time
-- **This context is pinned at the TOP of the context window**
-- **It CANNOT be forgotten or lost during context compaction**
-- The implementation session is given: goal, file paths, relevant project context
-- It works, then reports back: "done" or "failed, here's why"
+Pinned context (goal, files, instructions) is injected at creation time and survives
+compaction: see [session-structure.md §1.4](session-structure.md#14-pinned-data).
 
-This is fundamentally different from a normal agent chat loop where compaction can push old messages out. The implementation session's initial context is immutable — the system guarantees it stays.
+This is fundamentally different from a normal agent chat loop where compaction can push
+old messages out. The implementation session's initial context is immutable — the system
+guarantees it stays.
 
 ## See also
 

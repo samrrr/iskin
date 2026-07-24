@@ -140,20 +140,16 @@ stretch that follows, is the cost model.
 
 ### What compaction does in IskIn
 
-From `stream-model.md`, already decided:
+Compaction replaces old messages with a single summary, preserves pinned
+context and a recent-token tail, and creates a new transcript file.
 
-1. **Pinned context never compacts.** The system-guaranteed context at the top
-   of an implementation session (goal, injected files, project context) is immutable and
-   survives every compaction. Compaction eats the transcript *middle*: oldest
-   unpinned messages first.
-2. **The recent tail survives.** The model needs its latest actions to reason
-   about progress; compaction keeps a recent-token budget intact.
-3. **Compaction is oblivious to consumers.** Compaction just drops old
-   messages — no reporting contract, no eviction events, nothing to
-   keep in sync.
-4. **The UI is unaffected.** Compaction changes the *model's visible window*,
-   never the stored stream history. The Web UI keeps showing the full
-   transcript, including everything the model can no longer see.
+For the full mechanism (trigger conditions, file rotation, atomic replacement,
+LLM-generated summaries): see [session-structure.md §3](../concepts/session-structure.md#3-compaction).
+
+Key property: **pinned context never compacts.** The system-guaranteed context at
+the top of an implementation session (goal, injected files, project context) is
+immutable and survives every compaction. Compaction eats the transcript *middle*:
+oldest unpinned messages first.
 
 ### Drop vs. summarize
 

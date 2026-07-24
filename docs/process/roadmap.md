@@ -114,59 +114,43 @@ Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs
 
 ### M4.2 — Stage 0: Initial dialogue
 
-- User-LLM free-form conversation forming `plan.md`
-- LLM asks clarifying questions, records/adjusts plan
-- Transition trigger: "Следующая стадия" (exact phrase, entire message)
-- Output: free-form `plan.md`, no structure validation
+Implement user-LLM free-form conversation forming `plan.md`.
+Detect transition phrase "Следующая стадия" (exact match).
+See: [planning-stage0.md](../specs/planning-stage0.md).
 
 ### M4.3 — Stage 1: Strategy generation
 
-- 3 parallel streams (Minimal Fix / Balanced / Deep Fix)
-- Merge #1: dedup only
-- N parallel review threads, 3-round adversarial fix loop
-- Verdicts: `ok` / `fixable` / `destroy`
-- Merge #2: rank survivors
-- User picks: accept / modify / reject all
-- Output format: `# Title`, `## Plan` (numbered), `## Pros`, `## Cons`
-- Structure validation: 20 retries → fatal error
+Implement 3-stream parallel strategy generation, dedup merge,
+N-stream review loop (3 rounds), ranking merge, user selection.
+See: [planning-stage1.md](../specs/planning-stage1.md).
 
 ### M4.4 — Stage 2: Code-level refinement
 
-- 1 LLM stream: expand selected plan into atomic sub-items
-- Items use 3-char random IDs (`a3k`, `bf7`, `xq2`)
-- System appends 3 mandatory steps: Testing, Review, Fix
-- Concretize stream fills testing+review specifics
-- Review loop: 5 rounds
-- User reviews: accept / revise / reject+restart / write own
-- Output: `plan.md` index + per-item `.md` files
-- Structure validation: index table + file count match
+Implement plan expansion into atomic items with 3-char IDs,
+system-appended testing/review/fix steps, concretize stream,
+5-round review loop, user revision UI.
+See: [planning-stage2.md](../specs/planning-stage2.md).
 
 ### M4.5 — Stage 3: Final verification
 
-- N parallel streams (one per item) verify against actual code on disk
-- Each reads real files, checks feasibility, may suggest split
-- User-LLM dialogue: merge / split / rewrite / reorder items
-- Special abort word: `ai_zz_plan_back_to_conversation`
-- Final presentation: accept / modify / full abort
-- Structure validation: valid verdict enum
+Implement N-parallel code verification (one per item),
+user-LLM dialogue for merge/split/rewrite, abort word
+`ai_zz_plan_back_to_conversation`, final presentation.
+See: [planning-stage3.md](../specs/planning-stage3.md).
 
 ### M4.6 — Stage 4: Plan execution
 
-- Orchestrating thread manages sequential item execution
-- One impl session per item (directive: "implement ONLY this")
-- 5 item statuses: ⏳ queued, 🔄 in progress, ✅ done, ❌ failed, ℹ️ need info
-- Only ⏳ queued items mutable — past is past
-- User communicates via natural language, orchestrator never stops
-- `plan.md` index updated as items progress
-- Resume after gateway restart via plan index
+Implement orchestrating session managing sequential item execution,
+per-item impl sessions with `need info` escalation,
+5 item statuses, natural-language user interaction,
+plan index persistence for resume.
+See: [planning-stage4.md](../specs/planning-stage4.md).
 
 ### M4.7 — Stage 5: Cleanup
 
-- 5-10 parallel reviewer sessions scan code for LLM artifacts
-- Finding types: unused_variable, unfinished_code, dead_code, plan_comment, debug_leftover, inconsistency, missing_error_handling
-- Merge stream: dedup only
-- M parallel fix sessions: trivial/minor → auto, complex → ask user
-- Fire-and-forget pipeline, no orchestrator
+Implement 5-10 parallel reviewer sessions scanning for LLM artifacts,
+dedup merge, M parallel fix sessions (auto for trivial, ask user for complex).
+See: [planning-stage5.md](../specs/planning-stage5.md).
 
 ---
 

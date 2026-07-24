@@ -136,10 +136,8 @@ A stream is the **logical** construct — a role, a transcript, a set of tools.
 An async task is the **runtime** vehicle that runs `run_one_step()` **once** —
 one LLM call, one tool execution, one transcript push.
 
-The orchestrator calls `run_one_step()` repeatedly in a loop. Between calls,
-the session is just data in `SessionRegistry`. No async task is running.
-No OS thread is parked. The session's identity and transcript outlive any
-particular async task.
+The session model: data + `run_one_step()`. Full definition in
+[`session-structure.md`](session-structure.md) §1.0.
 
 When a session escalates, the orchestrator's loop breaks. The session data stays
 in the registry. When the user responds, a new loop starts — calling the same

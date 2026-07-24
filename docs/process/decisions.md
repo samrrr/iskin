@@ -43,6 +43,8 @@ Dependency direction strictly downward: `iskin → iskin_core → {env, tools, l
 
 **Why `iskin_types` exists at all** (C++ has no such requirement): Rust has no headers/forward declarations — using a foreign type means depending on its entire crate; and the crate graph must be a DAG (cycles are compile errors). A bottom vocabulary crate is the Rust idiom for C++'s shared `common/` headers.
 
+The current crate map is maintained in [`architecture.md`](../specs/architecture.md). This entry records the original decision.
+
 ## D3 — Storage: JSON on disk (2026-07-16) — REMOVED 2026-07-21
 
 Superseded. Fact-based storage approach removed from architecture.

@@ -7,8 +7,7 @@ Diagram: [stage4-flow.html](../diagrams/stage4-flow.html).
 ## Purpose
 
 Execute the verified plan item by item. The orchestrating thread and each
-impl session are both **sessions** — data + `run_one_step()`. No persistent
-actors, no parked threads. Between steps, sessions are just data in the registry.
+impl session are both **sessions** (see [session-structure.md](../../concepts/session-structure.md#10-session--data--step-function)).
 
 ## Input
 
@@ -73,8 +72,7 @@ may depend on item a3k being done.
 ### Impl Sessions
 
 Each item spawns an **implementation session** — same mechanism as all other
-sessions. A session is just data (`Session` struct) + `run_one_step()`. No
-persistent async task. No parked thread.
+sessions (see [session-structure.md](../../concepts/session-structure.md)).
 
 The impl session receives:
 - The item file (e.g., `a3k.md`) — what to change, where, expected result
@@ -86,9 +84,9 @@ iterates. When done, returns success or failure.
 
 ### Orchestrating Thread (also a session)
 
-The orchestrating thread is itself a **session** — data in the registry,
-executed via `run_one_step()`. Its tools: `spawn_impl`,
-`send_message`, `sleep`. Each step it:
+The orchestrating thread is itself a **session** — data in the registry
+(see [session-structure.md](../../concepts/session-structure.md)). Its tools:
+`spawn_impl`, `send_message`, `sleep`. Each step it:
 - Picks the next incomplete item from the plan index
 - Spawns an impl session for it (tool call)
 - Waits for the session to complete (sleeps — `run_one_step()` returns)

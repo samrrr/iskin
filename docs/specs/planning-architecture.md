@@ -135,16 +135,10 @@ Main
 
 ### Session kinds
 
-New `SessionKind` variants may be needed:
-- `PlanningDialogue` — Stage 0 free-form conversation
-- `PlanningStrategy` — generates a strategy (per directive)
-- `PlanningMerge` — deduplicates or ranks
-- `PlanningReview` — checks coherence
-- `PlanningFix` — fixes a plan based on review feedback
-- `Verification` — Stage 3 code-verification stream
-- `Implementation` — Stage 4 impl sessions, Stage 5 fix sessions
-
-Or reuse `SessionKind::Implementation` with different system prompts.
+Planning stages use `SessionKind` variants defined in
+[`session-structure.md`](../../concepts/session-structure.md#12-in-memory-structure).
+New variants (e.g., `PlanningDialogue`) will be added to the canonical enum
+as stages are implemented.
 
 ### Comparison with current planner
 
