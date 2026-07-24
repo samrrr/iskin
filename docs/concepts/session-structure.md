@@ -401,8 +401,7 @@ This means:
 
 ## 5. Open Questions
 
-- **Compaction summary**: resolved — LLM-generated, via an explicit LLM call
-  with a summarization prompt. The current implementation uses a deterministic
-  placeholder.
+- **Compaction summary**: LLM-generated, via an explicit LLM call with a
+  summarization prompt (decided, not yet implemented).
 - **Passive session timeout**: how long before GC?
 - **Session disk cleanup**: when to delete completed session directories?
