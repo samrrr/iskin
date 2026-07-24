@@ -2,7 +2,10 @@
 
 **Language: Rust.** The project is implemented in pure Rust — no Python sidecars, no external orchestration frameworks.
 
-**Runtime shape: three stream types.** Internally IskIn runs as several streams — a **Conversation stream** (user dialog, delegates only), a **Main thinking stream** (plans and orchestrates, never touches the filesystem), and **Impl streams** (workers that execute plan leaves with pinned context). For the full stream model, responsibilities, and flow examples read [`concepts/stream-model.md`](concepts/stream-model.md).
+**Runtime shape: session-based.** Internally IskIn runs as multiple
+**sessions** — each with its own transcript, tools, and system prompt.
+Session types are defined by planning stages, not by a fixed global list.
+See [`stream-model.md`](../../concepts/stream-model.md).
 
 ## Architecture
 
@@ -36,7 +39,7 @@ Expected new state: build.rs shows the mismatch between old type name and new de
 
 ### Parallel Reasoning Streams
 
-**Implemented as the Conversation/Main/Impl stream model — see [`concepts/stream-model.md`](concepts/stream-model.md) for details.**
+**Implemented as session-based streams — see [`stream-model.md`](../../concepts/stream-model.md) for details.**
 
 **What:** Multiple LLM calls run in parallel on different sub-tasks. Each stream has its own context, sub-goal, and state.
 

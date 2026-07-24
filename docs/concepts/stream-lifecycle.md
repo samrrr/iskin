@@ -65,7 +65,7 @@ Streams communicate by sending each other messages **through tools** — not thr
 channel primitives. The transport mechanism (tokio channels, files, whatever)
 is an implementation detail hidden behind the tool interface.
 
-From a stream's perspective, "send a message to the main session" is a tool call, same as
+From a stream's perspective, "send a message to another session" is a tool call, same as
 "write a file" or "run a command." The stream doesn't know or care whether the
 message travels through an mpsc channel or a file on disk.
 
@@ -91,10 +91,9 @@ creating stage's documentation for details.
 
 ## Tool Sets Per Stream
 
-Each stream type has a specific set of available tools — defined in
-[`tools.md`](../specs/tools/tools.md) §3.2. For stream responsibilities
-and constraints (including the "main session never touches the filesystem"
-rule), see [`stream-model.md`](stream-model.md).
+Each session type has a specific set of available tools — defined in
+[`tools.md`](../specs/tools/tools.md). Tool availability is set by the
+stage code at session creation time.
 
 ## Persistent Identity
 

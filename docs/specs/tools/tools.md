@@ -110,7 +110,7 @@ The model sees this in its next `messages` and self-corrects.
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. Conversation: `kind` = `"new_task"` / `"modify_current"`. Impl: `status` = `"solved"` / `"need_info"` / `"failed"`. |
+| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. |
 | `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id.. |
 | `create_plan` | `goal: String (required)` | Create a plan from an intent.. |
 | `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session.. |
@@ -136,11 +136,8 @@ For how stages define session types and their tools, see
 [`architecture.md`](../state/architecture.md).
 | `delete` | ❌ | ❌ | ✅ |
 
-Rules:
-
-- **Conversation** — one tool: `report_to_main`. Classifies user intent, forwards to main session. Never touches filesystem.
-- **Main** — manages plans and delegation. `send_message` to user or Impl sessions. Never touches filesystem.
-- **Impl** — executes concrete work. Filesystem tools + `report_to_main` for termination. Never talks to user or other Impl sessions.
+Which tools each session gets is set by the stage code at creation time.
+See [`architecture.md`](../state/architecture.md) for per-stage session definitions.
 
 ### 3.3 Tool Execution Flow
 

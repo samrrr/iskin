@@ -111,7 +111,7 @@ It survives compaction — compaction only touches `messages`, never `pinned_dat
 
 Three kinds:
 
-1. **Plan** — for implementation sessions, the plan step to execute is injected
+1. **Plan** — for execution sessions, the plan step to execute is injected
    as the FIRST pinned data item. This guarantees the plan is never forgotten.
 2. **FileContent** — file contents loaded at session creation.
 3. **Instruction** — arbitrary text directives.
@@ -321,7 +321,7 @@ pub struct SessionRegistry {
 ```
 
 The active stage sets `current` to whichever session is handling user
-interaction. During Stage 0 (dialogue), this is the conversation session.
+interaction. During Stage 0 (dialogue), this is the dialogue session.
 During Stage 4 (execution), this may be the orchestrator session if it
 needs user input. The WebUI subscribes to `current` and renders that
 session's transcript.
