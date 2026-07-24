@@ -80,3 +80,6 @@ Roadmap, milestones, decisions, and engineering plans.
 | [`m2.md`](process/m2.md) | M2 — Full Architecture (READONLY) |
 | [`m3.md`](process/m3.md) | M3 — Session Model (READONLY) |
 | [`m4.md`](process/m4.md) | M4 — State Architect Refactoring (PLANNED) |
+| [`m5.md`](process/m5.md) | M5 — Web UI & Polish (PLANNED) |
+| [`m5.md`](process/m5.md) | M5 — Web UI & Polish (PLANNED) |
+| [`m5.md`](process/m5.md) | M5 — Web UI & Polish (PLANNED) |
