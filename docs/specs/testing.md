@@ -40,40 +40,15 @@ is fully self-contained.
 
 - Read or write files
 - Read config files from disk
+- Parse CLI arguments
 - Create temp directories
-- Require `iskin_config::force_init_paths`
 
 ## Integration Tests
 
-Integration tests **do touch the filesystem**. They exercise the full
-pipeline: config loading, session persistence, plan file IO, workspace
-operations.
-
-### Config Override
-
-Integration tests accept a **path to a config file** as an argument.
-This config file overrides paths to point at temporary directories:
-
-```
-$ iskin test integration \
-    --config /tmp/iskin-test/iskin-test-config.json
-```
-
-The test config file overrides `folders-config.json`:
-
-```json
-{
-  "storage_path": "/tmp/iskin-test/storage",
-  "workspace_path": "/tmp/iskin-test/workspace"
-}
-```
-
-The test harness:
-1. Creates temp directories for `storage/` and `workspace/`.
-2. Writes a temporary config file pointing at them.
-3. Launches IskIn with `--config <path>`.
-4. Runs the test scenario.
-5. Cleans up temp directories.
+Integration tests launch IskIn **as a real application** — same binary,
+same startup path, same `bin/folders-config.json`. The only difference:
+they pass `--config <override-path>` to redirect `storage/` and
+`workspace/` into temp directories.
 
 ### What Integration Tests Cover
 
@@ -105,6 +80,4 @@ pre-populated or shared from previous runs.
 | Test parallelism | Serialised by `PATH_LOCK` | Fully parallel |
 | Integration test config | Hardcoded WorkspacePaths | `--config` CLI argument |
 | `iskin_config` crate in tests | Required | Not needed for unit tests |
-| `force_init_paths` | Required | Removed |
-| `force_reset_paths` | Required | Removed |
-| `PathsGuard` | Required | Removed |
+| `force_init_paths` / `force_reset_paths` / `PathsGuard` | Required | Removed — no global state |
