@@ -4,23 +4,14 @@ Status: ✅ SPECIFIED (2026-07-19). Types live in `iskin_types::stream`.
 
 ## Definition
 
-A **stream** is a reasoning loop — one of three roles (conversation session,
-main session, implementation session) inside a single IskIn process. It is
+A **stream** is a reasoning loop inside a single IskIn process. It is
 not a separate agent, not a separate process. It is a **session** — data +
 `run_one_step()`. No persistent async task. No parked thread. Between steps,
 the stream is Passive data in the registry.
 
 Full session model: [`session-structure.md`](session-structure.md) §1.0.
-
-Each stream has its own:
-
-- **Transcript** — accumulated history of thoughts, tool calls, tool results, and system messages
-- **Tools** — the set of actions this stream is allowed to perform
-- **Constraints** — hard limits on what this stream can do (e.g., the main session has no filesystem access)
-
-All streams share:
-
-- **LLM caller** — same provider, separate cache connections per role
+Which session types exist is defined by each **stage** (see
+[`stream-model.md`](stream-model.md)).
 
 ## Active vs Passive
 
@@ -65,7 +56,7 @@ while stream is active:
             error
 ```
 
-There is no special sauce. conversation session, main session, implementation session — all three are this same loop.
+There is no special sauce. All session kinds run this same loop.
 The differences are in **which tools are available** and **what constraints are enforced**.
 
 ### Communication Between Streams
@@ -89,25 +80,14 @@ see [`session-structure.md`](session-structure.md) §2.
 
 ## Wake and Sleep
 
-A stream does not decide to wake up on its own. It is always kicked by an external event:
+A stream does not decide to wake up on its own. It is always kicked by an
+external message from another stream or from the user.
 
-| Stream | Wakes on |
-|--------|----------|
-| conversation session | User message, or message from the main session |
-| main session | Decomposed intent from conversation session, or report from an implementation session |
-| implementation session | Plan step from the main session, or clarification response from the main session |
+A stream decides to sleep **on its own**, after finishing what it was asked
+to do — work complete, escalated waiting for input, or all children finished.
 
-A stream decides to sleep **on its own**, after finishing what it was asked to do:
-
-| Stream | Sleeps when |
-|--------|-------------|
-| conversation session | Waiting for user response, or has reported everything |
-| main session | All plans completed or all active plans waiting for user input. Can use `sleep` tool to wait for implementation sessions. |
-| implementation session | Work done (reports to the main session), or escalated (waiting for clarification) |
-
-The `sleep` tool available to the main session is special: it is not "do nothing." It means
-"transition to passive until any of my children report back." The orchestrator
-layer must wake the main session when a child implementation session sends a message.
+Specific wake/sleep triggers are defined by each session kind — see the
+creating stage's documentation for details.
 
 ## Tool Sets Per Stream
 

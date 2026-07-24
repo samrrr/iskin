@@ -24,6 +24,18 @@ The agent has a **state** — the current planning stage it occupies.
 Transitions (→) are fast data transformations — the output of one stage
 becomes the input of the next. Abort returns to stage 0 from any stage.
 
+### Current Session
+
+Each stage may designate one session as the **current session** — the one
+that is interacting with the user. The WebUI renders this session's
+transcript. The stage updates the current session pointer whenever user
+interaction moves to a different session.
+
+For example:
+- Stage 0 — the dialogue session is current.
+- Stage 4 — the orchestrator session is current when it needs user input;
+  otherwise an impl session may show its progress.
+
 ## Motivation
 
 Current planner makes one LLM call and produces a flat linear plan. This is fragile:
@@ -156,10 +168,12 @@ Main
 
 ### Session kinds
 
-Planning stages use `SessionKind` variants defined in
-[`session-structure.md`](../../concepts/session-structure.md#12-in-memory-structure).
-New variants (e.g., `PlanningDialogue`) will be added to the canonical enum
-as stages are implemented.
+Each planning stage defines its own session kinds internally.
+`SessionKind` is an opaque tag — the registry does not know its meaning.
+Stages set `kind` when creating sessions and use it for their own logic.
+
+For the session data model, see
+[`session-structure.md`](../../concepts/session-structure.md).
 
 ### Comparison with current planner
 

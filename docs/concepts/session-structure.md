@@ -69,7 +69,7 @@ history (generated under the old prompt), new files are governed by the new prom
 ```
 Session {
     id:                  SessionId,
-    kind:                SessionKind,       // Conversation | Main | Implementation | PlanningStrategy | PlanningReview | PlanningMerge | PlanningFix | Verification | ...
+    kind:                SessionKind,       // opaque type tag — defined by the creating stage
     state:               SessionState,      // Active | Passive
 
     // LLM API payload
@@ -297,6 +297,34 @@ pub struct SessionRegistry {
 ```
 
 Pointers, not values — each session is independently lockable.
+
+The registry is **type-agnostic**. It does not know or care what kind of
+session each entry is. Session types are defined and owned by the **stage**
+that creates them:
+
+- Each planning stage (0–5) defines its own session kinds internally —
+  the registry only sees `SessionKind` as an opaque tag.
+- A stage sets a session's `kind`, `system_prompt`, and `tools` at creation time.
+- No global enum lists all possible session types — stages are free to
+  define whatever kinds they need.
+
+### 4.2 Current Session
+
+At any moment, one session is designated as the **current session** — the
+one the WebUI displays to the user:
+
+```rust
+pub struct SessionRegistry {
+    sessions: HashMap<SessionId, Arc<RwLock<Session>>>,
+    current: Option<SessionId>,  // ← the session talking to the user right now
+}
+```
+
+The active stage sets `current` to whichever session is handling user
+interaction. During Stage 0 (dialogue), this is the conversation session.
+During Stage 4 (execution), this may be the orchestrator session if it
+needs user input. The WebUI subscribes to `current` and renders that
+session's transcript.
 
 ### 4.2 Lifecycle
 
