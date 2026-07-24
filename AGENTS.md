@@ -7,7 +7,7 @@ Not "chat history + tools" — a cognitive system with factual memory, parallel 
 
 ## 🧱 Fundamental Design Principles
 
-**⛔ P1-P25 are immutable by LLMs.** Only Nikita modifies these. Neither the parent agent nor sub-agents may add, remove, or renumber principles in this series.
+**⛔ P1-P24 are immutable by LLMs.** Only Nikita modifies these. Neither the parent agent nor sub-agents may add, remove, or renumber principles in this series.
 
 ### P1 — KISS (Keep It Simple, Stupid)
 Every component starts as the simplest thing that works. Before making it smarter: show me the bug, the benchmark, or the crash. No evidence → no change. You aren't gonna need it later.
@@ -108,14 +108,6 @@ Strictly downward, no cycles: `iskin → iskin_core → {ingress, selector, reco
 
 ### W5 — Naming
 Crate names use underscores everywhere (`iskin_types`): `Cargo.toml` name, directory name, and code identifier match exactly. No dashes.
-
-## 🧠 Knowledge Representation
-
-### P24 — Tags vs. Entities (Knowledge Principle)
-Tags are flat orphan strings: anything on anything, no identity, no structure. Entities are nodes in a graph with identity, properties, and relationships. Never use tags where an entity reference belongs. If something is a concrete object in the world model (file, user, project, host, program) — it is an entity, not a tag. Relations between entities (`belongs_to`, `depends_on`, `contains`) form the structure that makes push-based context selection possible. A tag system collapses into grep; an entity graph enables traversal-based reasoning.
-
-### P25 — Facts Bind to Entities, Not to Text
-Every fact in the world model carries an `entities` field referencing the entity graph. A fact without entity bindings is invisible to the selector — it cannot be surfaced in context because the system cannot determine when it is relevant. Text search is not a substitute: "Cargo.toml" as a substring match on a statement reconnects manually what the entity graph maintains structurally.
 
 ## 📋 Project-Specific Rules
 

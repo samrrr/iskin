@@ -11,9 +11,9 @@ run inside one process. There are no agent boundaries.
 
 **Shared memory is the foundation.** All streams share one `WorldModel` — a single
 source of truth. This is NOT a bug or a shortcut — it is the architectural cornerstone.
-Separate agents with separate memory would need to synchronise facts through messages,
+Separate agents with separate memory would need to synchronise through messages,
 introducing latency and inconsistency. Shared memory means every stream sees the same
-facts immediately, with no sync protocol.
+state immediately, with no sync protocol.
 
 Streams communicate through tools — sending each other messages. The transport mechanism
 is an implementation detail and irrelevant to the architecture.
@@ -37,11 +37,10 @@ Full lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
 ## Streams Think on Transcripts (decided 2026-07-18)
 
 Every stream works on an **accumulated transcript** of its own messages:
-thinking, tool calls, tool results, and system-injected fact messages.
-Facts alone are not enough — without its action history the model loops,
+thinking, tool calls, tool results, and system messages.
+Without its action history the model loops,
 re-trying things it just did. The model receives the transcript compacted
-from the top (pinned context intact); the Web UI shows the full chat,
-including injected fact messages. Details: [`fact-feed.md`](fact-feed.md).
+from the top (pinned context intact); the Web UI shows the full chat.
 
 ## Three Session Types
 
@@ -57,7 +56,7 @@ The dialogue with the user. The user says what they want. IskIn responds.
 
 - Only 1 conversation session (for now)
 - Read/write: receives user messages, sends replies
-- Delegates to the main session — never works itself
+- Delegates to the main session — uses its own LLM to classify intent and ask clarifying questions
 
 ### 2. main session
 
@@ -93,37 +92,9 @@ If something is unclear or isn't working, it flags `need info` for the orchestra
 
 This is fundamentally different from a normal agent chat loop where compaction can push old messages out. The implementation session's initial context is immutable — the system guarantees it stays.
 
-## Tribunal (Monitor LLMs)
-
-A separate correction layer. LLMs should not hit the same errors repeatedly.
-The tribunal analyzes failures and injects corrective facts into memory.
-
-```text
-implementation session fails ("clang not found") 
-  → Monitor LLM analyzes the failure log
-  → Produces CorrectiveFact: "clang is not installed on this machine"
-  → Fact stored in WorldModel with high weight + temporal decay
-  → Next time orchestrator sees "run clang" — checks corrective facts
-  → "clang absent" → don't even try, tell user immediately
-```
-
-Key difference from normal memory: corrective facts are **proactive**.
-Normal facts describe what happened. Corrective facts **block actions**
-before they're attempted.
-
-Planned as part of [Milestone 5](../process/roadmap.md).
-
-## Fact Cleanup (Garbage Collection)
-
-Raw facts pile up. Duplicates, contradictions, low-confidence noise.
-A separate pass that cleans the world model — deduplication, generalization, decay.
-
-Planned as part of [Milestone 5](../process/roadmap.md).
-
 ## See also
 
 - [Interface](../specs/user-interface.md) — how users talk to IskIn
 - [LLM & KV-cache](../specs/llm-and-cache.md) — why transcripts are append-only and how compaction must behave
 - [Session Structure](session-structure.md) — data model, transcript, registry
 - [Stream Lifecycle](stream-lifecycle.md) — active/passive, wake/sleep, tool sets
-- [Fact Feed](fact-feed.md) — incremental fact injection into streams

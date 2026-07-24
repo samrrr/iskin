@@ -167,25 +167,11 @@ Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs
 
 ---
 
-## Milestone 5 — Tribunal & Memory Cleanup
+## Milestone 5 — Web UI & Polish
 
 Status: 📋 PLANNED (2026-07-21).
 
-### M5.1 — Tribunal (Monitor LLMs)
-
-- Monitor LLM analyzes failures, produces corrective facts
-- Corrective facts proactively block doomed actions
-- Integration with Stage 4 execution: check corrective facts before spawning impl
-
-### M5.2 — Fact cleanup
-
-- Duplicate detection: same fact from different sources → merge
-- Generalization: "no gcc" + "no clang" + "no rustc" → "no compilers"
-- Contradiction resolution: lower confidence, flag for review
-- Temporal decay GC: facts below threshold + expired TTL → archive
-- Fact compaction: merge related facts into summaries
-
-### M5.3 — Web UI session management
+### M5.1 — Web UI session management
 
 - Suspended session display
 - Multi-session view

@@ -87,7 +87,7 @@ iterates. When done, returns success or failure.
 ### Orchestrating Thread (also a session)
 
 The orchestrating thread is itself a **session** — data in the registry,
-executed via `run_one_step()`. Its tools: `spawn_impl`, `check_user_inbox`,
+executed via `run_one_step()`. Its tools: `spawn_impl`,
 `send_message`, `sleep`. Each step it:
 - Picks the next incomplete item from the plan index
 - Spawns an impl session for it (tool call)

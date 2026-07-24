@@ -9,8 +9,7 @@ Foundational ideas and models. Read these before specs.
 | [`stream-model.md`](concepts/stream-model.md) | Conversation / Main / Impl streams, flow examples |
 | [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | Active/Passive states, what a single stream is |
 | [`session-structure.md`](concepts/session-structure.md) | Session data model, in-memory and on-disk representation |
-| [`fact-feed.md`](concepts/fact-feed.md) | Incremental fact injection into reasoning streams |
-| [`directory-layout.md`](concepts/directory-layout.md) | Config / data / project directory conventions |
+| [`storage.md`](specs/storage.md) | Directory layout, plan structure, session storage |
 
 ## Specifications
 
@@ -18,7 +17,7 @@ Technical contracts and formats.
 
 | File | What |
 |---|---|
-| [`architecture.md`](specs/architecture.md) | 7-layer cognitive architecture, crate map, component table |
+| [`architecture.md`](specs/architecture.md) | Architecture, crate map, component table |
 | [`tools.md`](specs/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
 | [`deepseek-api.md`](specs/deepseek-api.md) | DeepSeek V4 Flash API: message format, thinking mode, tool calling |
 | [`api-contract.md`](specs/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
@@ -42,8 +41,7 @@ Roadmap, milestones, decisions, and engineering plans.
 | File | What |
 |---|---|
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
-| [`decisions.md`](process/decisions.md) | Append-only decision log (D1–D5) |
+| [`decisions.md`](process/decisions.md) | Append-only decision log (D1–D5, D3–D4 removed) |
 | [`roadmap.md`](process/roadmap.md) | Milestones — M2 (complete), M3+ (planned) |
 | [`m3.md`](process/m3.md) | Milestone 3: session model implementation |
-| [`session-engineering.md`](process/session-engineering.md) | Code changes needed for session model |
 | [`audit-agent-loops.md`](process/audit-agent-loops.md) | Audit of agent-loop patterns against stream model |

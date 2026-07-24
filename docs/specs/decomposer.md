@@ -12,9 +12,7 @@ to rate the latest user message on these axes:
 |---|------|-----------------|-----------|
 | 1 | Clarity | Is the intent expressed unambiguously? | none, low, medium, high |
 | 2 | Completeness | Are all necessary details present (files, paths, constraints)? | none, low, medium, high |
-| 3 | Correctness | Are there factual errors in the message? | none, low, medium, high |
-| 4 | Consistency | Does this message conflict with previous ones? | none, low, medium, high |
-| 5 | Actionability | Can a concrete plan be built from this? | none, low, medium, high |
+| 3 | Actionability | Can a concrete plan be built from this? | none, low, medium, high |
 
 Each axis gets a rating (none/low/medium/high) and an optional comment.
 
@@ -24,8 +22,6 @@ Output JSON:
   "assessment": {
     "clarity":       { "level": "low",   "comment": "missing file name" },
     "completeness":  { "level": "medium", "comment": "goal is clear but file path unspecified" },
-    "correctness":   { "level": "none",  "comment": null },
-    "consistency":   { "level": "none",  "comment": null },
     "actionability": { "level": "low",   "comment": "cannot build steps without knowing which crate" }
   },
   "overall": "unclear",

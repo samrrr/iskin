@@ -10,15 +10,12 @@ async task alongside the other streams.
 
 Each stream has its own:
 
-- **Transcript** — accumulated history of thoughts, tool calls, tool results, and injected facts
+- **Transcript** — accumulated history of thoughts, tool calls, tool results, and system messages
 - **Tools** — the set of actions this stream is allowed to perform
 - **Constraints** — hard limits on what this stream can do (e.g., the main session has no filesystem access)
 
 All streams share:
 
-- **WorldModel** — a single in-memory fact store, the source of truth for the entire system.
-  This is the foundation of the architecture. No sync protocol, no message-passing
-  for facts — every stream reads and writes the same memory immediately.
 - **LLM caller** — same provider, separate cache connections per role
 
 ## Active vs Passive
@@ -112,23 +109,9 @@ layer must wake the main session when a child implementation session sends a mes
 
 ## Tool Sets Per Stream
 
-| Tool | conversation session | main session | implementation session |
-|------|:---:|:---:|:---:|
-| SendMessage (to user / to stream) | ✅ | ✅ | ✅ |
-| ReadFile | ❌ | ❌ | ✅ |
-| WriteFile | ❌ | ❌ | ✅ |
-| RunCommand | ❌ | ❌ | ✅ |
-| CreatePlan | ❌ | ✅ | ❌ |
-| SpawnImpl | ❌ | ✅ | ❌ |
-| Sleep (wait for children) | ❌ | ✅ | ❌ |
-| Escalate (ask for clarification) | ❌ | ❌ | ✅ |
-
-The main session cannot touch the filesystem — by design. It must delegate all concrete work to implementation sessions.
-The conversation session cannot work on tasks — it only decomposes and delegates to the main session.
-
-**Note:** the tool table describes the *design contract*. In the current code, tool access
-is enforced by convention (the main session's code path never calls `tool_executor.execute()`), not by
-the type system. Moving to type-level enforcement is future work.
+Each stream type has a specific set of available tools — defined in [`tools.md`](../specs/tools.md) §3.2.
+The main session cannot touch the filesystem; the conversation session only classifies and delegates;
+implementation sessions execute concrete work.
 
 ## Persistent Identity
 
@@ -169,5 +152,4 @@ The session is permanent (until terminal completion). The async task is disposab
 ## See Also
 
 - [Stream Model](stream-model.md) — the three stream types and how they interact
-- [Fact Feed](fact-feed.md) — how facts are injected into stream transcripts
 - [LLM & KV-cache](../specs/llm-and-cache.md) — transcript compaction rules

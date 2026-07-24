@@ -47,7 +47,7 @@ A session is a persistent **stream of consciousness** — a sequence of messages
 from session start to the current moment. Each message is either:
 
 - **From the model** — thinking or a tool call (LLM API output)
-- **From the system** — tool results, injected facts, compaction markers (our code)
+- **From the system** — tool results, compaction markers (our code)
 
 The session records EVERYTHING: system prompt, pinned context, every thought,
 every tool call, every tool result — both successful and rejected. This is the
@@ -69,7 +69,7 @@ history (generated under the old prompt), new files are governed by the new prom
 ```
 Session {
     id:                  SessionId,
-    kind:                SessionKind,       // Conversation | MainSession | Implementation
+    kind:                SessionKind,       // Conversation | Main | Implementation | PlanningStrategy | PlanningReview | PlanningMerge | PlanningFix | Verification | ...
     state:               SessionState,      // Active | Passive
 
     // LLM API payload
@@ -99,9 +99,7 @@ Every message has a monotonic `index: u64`. Variants:
 |---------|--------|-------------|
 | `System` | Code | Synthetic message. First in every transcript file — contains the **system prompt** active when this file was written. Also used for goals, instructions, and internal state. |
 | `Compaction` | Code | Second message in every transcript file. transcript-000: `"session start"`. transcript-N (N>0): compaction summary. |
-| `Facts` | Code | Batch of facts (`Vec<FactItem>`) injected by memory. Batched to avoid transcript noise from individual fact-insertion messages. |
-| `Thinking` | LLM API | Model's chain-of-thought / reasoning. |
-| `ToolCall` | LLM API | Model requests a tool execution. |
+| `Model` | LLM API | Model's response — carries `content` (text or tool call), `reasoning_content` (chain-of-thought, when thinking mode is on), and optional `tool_calls`. A single variant, not split — mirrors the DeepSeek API wire format where `reasoning_content` travels with the same assistant message. |
 | `ToolResult` | Code | Result of tool execution. `ok: false` → call was REJECTED before execution (unknown tool, missing required args, extra args, type mismatch). `error` field tells the model exactly what was wrong so it can self-correct on the next turn. |
 
 Note: `SessionStart` is NOT a separate variant. It is simply a `Compaction` with text `"session start"`. Every transcript file starts with two headers: `System(system_prompt)` followed by `Compaction(marker)`. The `System` header makes each file self-describing — you know which prompt was active without consulting `index.json`.
@@ -174,9 +172,9 @@ The `error` field is a human-readable explanation, e.g.:
 
 A single JSONL file would grow indefinitely. Instead:
 
-1. Write messages to the current `transcript-N.jsonl`.
+1. Write messages to the current `transcript-N.json`.
 2. On compaction: close current file, increment `transcript_file_index`,
-   open `transcript-(N+1).jsonl`.
+   open `transcript-(N+1).json`.
 3. **Every transcript file starts with two header messages:**
    - A `System` message containing the **system prompt** active when this file was written.
    - A `Compaction` message: `"session start"` for transcript-000, or a compaction

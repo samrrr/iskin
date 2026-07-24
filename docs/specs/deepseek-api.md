@@ -297,4 +297,4 @@ single user message. Multi-turn transcripts (as built by the stream model in
 ## See Also
 
 - [`llm-and-cache.md`](llm-and-cache.md) — KV-cache physics, append-only rule
-- [`architecture.md`](architecture.md) — Layer 4 (LLM as state transition function)
+- [`architecture.md`](architecture.md) — LLM as state transition function

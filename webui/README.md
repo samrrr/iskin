@@ -34,7 +34,7 @@ The client converts the `http://` base to `ws://` for the WebSocket connection.
 
 The client connects to a single WebSocket endpoint (`/ws`) and uses a JSON
 envelope protocol — no polling, no separate REST endpoints. See
-`docs/design/interface.md` for the authoritative spec.
+`docs/specs/user-interface.md` for the authoritative spec.
 
 ### Message types
 

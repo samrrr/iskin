@@ -9,9 +9,9 @@ IskIn нуждается в хранилище настроек, загружа�
 
 | Категория | Поля | Потребители |
 |---|---|---|
-| LLM-настройки по слоям | `model_name`, `thinking_level`, `temperature` для каждой роли: `ingress`, `selector`, `core_transition`, `recorder`, `monitor` | `iskin_ingress`, `iskin_selector`, `iskin_core`, `iskin_recorder`, `iskin_llm` |
-| Пути | `workspace_root`, `memory_path`, `prompts_dir` | `iskin_memory`, `iskin_env`, `iskin_selector` |
-| Лимиты | `max_context_facts`, `max_response_tokens` | `iskin_selector`, `iskin_llm` |
+| LLM-настройки по слоям | `model_name`, `thinking_level`, `temperature` для каждой роли: `core`, `monitor` | `iskin_core`, `iskin_llm` |
+| Пути | `workspace_root`, `prompts_dir` | `iskin_env` |
+| Лимиты | `max_response_tokens` | `iskin_llm` |
 
 **Жёсткое ограничение:** настройки иммутабельны на время жизни процесса. Загружаются один раз из JSON, никогда не мутируют.
 
@@ -21,24 +21,19 @@ IskIn нуждается в хранилище настроек, загружа�
 {
   "workspace": {
     "root": "/home/node/.iskin",
-    "memory_path": "memory",
     "prompts_dir": "prompts"
   },
   "layers": {
-    "ingress":      { "model": "deepseek-v4-pro", "thinking": "auto", "temperature": 0.3 },
-    "selector":     { "model": "deepseek-v4-pro", "thinking": "off",  "temperature": 0.1 },
     "core":         { "model": "deepseek-v4-pro", "thinking": "high", "temperature": 0.4 },
-    "recorder":     { "model": "deepseek-v4-pro", "thinking": "off",  "temperature": 0.2 },
     "monitor":      { "model": "deepseek-flash",   "thinking": "off",  "temperature": 0.0 }
   },
   "limits": {
-    "max_context_facts": 50,
     "max_response_tokens": 4096
   }
 }
 ```
 
-**Ключевое наблюдение:** `monitor` использует `deepseek-flash` — дешёвую быструю модель, в то время как `core` использует `deepseek-v4-pro` с `thinking: "high"`. Разные слои системы имеют *разные LLM-настройки*. Это не просто «настройки по умолчанию» — это *per-role конфигурация*, критичная для архитектуры параллельных потоков (L5, L6).
+**Ключевое наблюдение:** `monitor` использует `deepseek-flash` — дешёвую быструю модель, в то время как `core` использует `deepseek-v4-pro` с `thinking: "high"`. Разные слои системы имеют *разные LLM-настройки*. Это не просто «настройки по умолчанию» — это *per-role конфигурация*, критичная для архитектуры параллельных потоков.
 
 ---
 
@@ -165,15 +160,15 @@ pub struct DeepSeekCaller {
     // ...
 }
 
-// Но iskin_memory может использовать глобальный PATHS — ему не нужны LLM-настройки:
+// Но iskin_config может использовать глобальный PATHS — ему не нужны LLM-настройки:
 use iskin_config::PATHS;
 
-pub struct FactStore {
+pub struct Store {
     data_dir: PathBuf,  // ← всё ещё явно, но значение берётся из PATHS
     // ...
 }
 
-impl FactStore {
+impl Store {
     pub fn new() -> Self {
         Self { data_dir: PATHS.memory_dir.clone() }
     }
@@ -264,8 +259,8 @@ fn test_temperature_one() {
 **Вариант C (гибрид):**
 
 Инфраструктурная часть (пути) — те же проблемы, что и A, но мягче:
-- Тесты `iskin_memory` могут хотеть временную директорию вместо `~/.iskin/memory`
-- Решение: env var `ISKIN_WORKSPACE_ROOT` или метод `FactStore::new_with_path(path)` — последний фактически является DI для путей
+- Тесты `iskin_config` могут хотеть временную директорию вместо `~/.iskin/memory`
+- Решение: env var `ISKIN_WORKSPACE_ROOT` или метод `Store::new_with_path(path)` — последний фактически является DI для путей
 
 Поведенческая часть — преимущества варианта B сохраняются полностью.
 
@@ -453,9 +448,9 @@ LLM видит: `analyze_goal` нуждается в `&DeepSeekCaller`. Он н�
 
 > «An LLM can hold one module in its context window. If explaining one module requires referencing three others, the boundaries are wrong.»
 
-Вариант A добавляет невидимую ссылку на `iskin_config` из любого модуля, использующего `SETTINGS`. Модуль `iskin_memory::store` технически зависит от `iskin_config`, но эта зависимость спрятана в теле функции. Для понимания модуля LLM должен знать о существовании `iskin_config` — пересечение границ, которое не отражено в `Cargo.toml` (ну, отражено, но читатель не смотрит в Cargo.toml каждой функции).
+Вариант A добавляет невидимую ссылку на `iskin_config` из любого модуля, использующего `SETTINGS`. Модуль `iskin_config::store` технически зависит от `iskin_config`, но эта зависимость спрятана в теле функции. Для понимания модуля LLM должен знать о существовании `iskin_config` — пересечение границ, которое не отражено в `Cargo.toml` (ну, отражено, но читатель не смотрит в Cargo.toml каждой функции).
 
-Вариант B делает зависимость видимой в точке вызова: `FactStore::new(settings.workspace_root.clone(), settings.limits.max_facts)`.
+Вариант B делает зависимость видимой в точке вызова: `Store::new(settings.workspace_root.clone(), settings.limits.max_facts)`.
 
 ### Сводка по архитектурным правилам
 
@@ -582,10 +577,10 @@ fn main() {
 |---|---|---|---|
 | `iskin_types` | Только определение структур | 0 | — |
 | `iskin_llm` | Да | 1 | `layer_settings: Arc<LayerSettings>` |
-| `iskin_memory` | Да (пути, лимиты) | 2 | `data_dir: PathBuf`, `max_facts: usize` |
-| `iskin_selector` | Да (лимиты) | 1 | `max_context_facts: usize` |
-| `iskin_ingress` | Да (LLM-настройки + лимиты) | 2 | `layer_settings: Arc<LayerSettings>`, `max_tokens: usize` |
-| `iskin_recorder` | Да (LLM-настройки) | 1 | `layer_settings: Arc<LayerSettings>` |
+| `iskin_config` | Да (пути, лимиты) | 2 | `data_dir: PathBuf`, `max_facts: usize` |
+| `iskin_core` | Да (лимиты) | 1 | `max_tokens: usize` |
+| `iskin_core` | Да (LLM-настройки + лимиты) | 2 | `layer_settings: Arc<LayerSettings>`, `max_tokens: usize` |
+| `iskin_core` | Да (LLM-настройки) | 1 | `layer_settings: Arc<LayerSettings>` |
 | `iskin_env` | Да (пути) | 1 | `workspace_root: PathBuf` |
 | `iskin_tools` | Нет | 0 | — |
 | `iskin_core` | Да (все настройки) | 2 | `all_layers: Arc<AllLayerSettings>`, `limits: Arc<Limits>` |
@@ -605,11 +600,11 @@ impl Core {
         let llm_recorder  = DeepSeekCaller::new(layers.recorder.clone());
         let llm_monitor   = DeepSeekCaller::new(layers.monitor.clone());
 
-        let memory    = FactStore::new(
+        let memory    = Store::new(
             iskin_config::PATHS.memory_dir.clone(),  // из гибрида
-            limits.max_context_facts,
+            limits.max_tokens,
         );
-        let selector  = ContextAssembler::new(memory.clone(), limits.max_context_facts);
+        let selector  = ContextAssembler::new(memory.clone(), limits.max_tokens);
         let ingress   = Ingress::new(llm_ingress, limits.max_response_tokens);
         let recorder  = Recorder::new(llm_recorder, memory.clone());
         let env       = Environment::new(iskin_config::PATHS.workspace_root.clone());
@@ -728,10 +723,10 @@ pub static SETTINGS: LazyLock<Settings> = LazyLock::new(|| Settings::load());
 
 ```
 iskin_types/src/config.rs
-├── struct WorkspacePaths     — workspace_root, memory_path, prompts_dir
+├── struct WorkspacePaths     — workspace_root, data_dir, prompts_dir
 ├── struct LayerSettings      — model, thinking, temperature для одного слоя
 ├── struct AllLayerSettings   — ingress, selector, core, recorder, monitor
-└── struct Limits             — max_context_facts, max_response_tokens
+└── struct Limits             — max_tokens, max_response_tokens
 
 iskin_config/src/lib.rs
 ├── static PATHS: LazyLock<WorkspacePaths>  — глобальный доступ к путям
@@ -763,12 +758,12 @@ iskin/src/main.rs
 | Категория | Варьируется между потоками? | Варьируется в тестах? | Стратегия |
 |---|---|---|---|
 | `workspace_root` | Нет | Да (tempdir) | Глобальный LazyLock + env var override для тестов |
-| `memory_path` | Нет | Да (tempdir) | Глобальный LazyLock + env var override |
+| `data_dir` | Нет | Да (tempdir) | Глобальный LazyLock + env var override |
 | `prompts_dir` | Нет | Да (tempdir) | Глобальный LazyLock + env var override |
 | `layer.*.model` | Да (разведка vs основное vs монитор) | Да (разные модели в тестах) | Arc<LayerSettings> DI |
 | `layer.*.temperature` | Да | Да | Arc<LayerSettings> DI |
 | `layer.*.thinking` | Да | Да | Arc<LayerSettings> DI |
-| `max_context_facts` | Нет | Да (граничные условия) | Arc<Limits> DI |
+| `max_tokens` | Нет | Да (граничные условия) | Arc<Limits> DI |
 | `max_response_tokens` | Нет | Да (граничные условия) | Arc<Limits> DI |
 
 Граница проходит чётко: что завязано на LLM-роль и может различаться между потоками → DI. Что является инфраструктурой процесса → глобальный LazyLock.
@@ -865,7 +860,7 @@ pub struct AllLayerSettings {
 /// Лимиты системы.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Limits {
-    pub max_context_facts: usize,
+    pub max_tokens: usize,
     pub max_response_tokens: usize,
 }
 
@@ -926,7 +921,7 @@ pub struct Core {
     tools: ToolExecutor,
     core_llm: DeepSeekCaller,
     monitor_llm: DeepSeekCaller,
-    memory: FactStore,
+    memory: Store,
 }
 
 impl Core {
@@ -939,13 +934,13 @@ impl Core {
         let ingress_llm = DeepSeekCaller::new(layers.ingress.clone());
         let recorder_llm = DeepSeekCaller::new(layers.recorder.clone());
 
-        let memory   = FactStore::new(
+        let memory   = Store::new(
             iskin_config::paths().memory_dir.clone(),
-            limits.max_context_facts,
+            limits.max_tokens,
         );
         let selector = ContextAssembler::new(
             memory.clone(),
-            limits.max_context_facts,
+            limits.max_tokens,
         );
         let ingress  = Ingress::new(
             ingress_llm,
@@ -1073,7 +1068,7 @@ pub struct DeepSeekCaller {
 
 **Consequence:**
 - Появляется крейт `iskin_config` (зависит только от `iskin_types`), содержащий глобальный `LazyLock<WorkspacePaths>`.
-- `iskin_memory`, `iskin_env` и `iskin_selector` зависят от `iskin_config` для доступа к путям.
+- `iskin_config`, `iskin_env` и `iskin_core` зависят от `iskin_config` для доступа к путям.
 - `iskin_llm` НЕ зависит от `iskin_config` — он получает `Arc<LayerSettings>` через конструктор.
 - `iskin_core::Core::new()` принимает 2 параметра: `Arc<AllLayerSettings>` и `Arc<Limits>`. Внутри конструктора ~25 строк распределяют настройки по компонентам.
 - При переходе на мутабельные настройки (если потребуется) — LLM-часть мигрирует на `Arc<RwLock<LayerSettings>>` или `tokio::watch`, инфраструктурная часть остаётся без изменений.

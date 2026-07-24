@@ -26,19 +26,17 @@ This is not engineering. It is a chat loop with tools. The LLM is used as the en
 - **No verification.** LLM says "done" → agent believes it. No state check, no expected outcome comparison.
 - **Single thread of reasoning.** One linear conversation. No parallel exploration, no hypothesis testing.
 - **Memory is pull-based.** LLM decides what to query — but it doesn't know what it doesn't know.
-- **No world model.** The agent has no structured representation of what it knows, what it believes, and with what confidence.
+- **No world model.** The agent has no structured representation of its environment.
 
 ## What
 
-IskIn replaces the chat loop with a **designed cognitive architecture** of 7 layers:
+IskIn replaces the chat loop with a **designed cognitive architecture**:
 
-1. Messages → structured **facts** (not raw history)
-2. **World model** with entities, relations, temporal decay, contradiction resolution
-3. **Push-based memory** — system injects relevant facts, LLM never searches
-4. LLM as a **state transition function** — typed input/output, not a chatbot
-5. **Parallel reasoning streams** — multiple LLM calls on independent sub-tasks
-6. **Monitor LLMs** — separate calls watch each stream, decide merge/continue/kill
-7. **Memory recording** — after every action, classify and store what's worth remembering
+1. **Transcript-based working memory** — the stream's accumulated action history is its context
+2. **LLM as a state transition function** — typed input/output, not a chatbot
+3. **Parallel reasoning streams** — multiple LLM calls on independent sub-tasks
+4. **Monitor LLMs** — separate calls watch each stream, decide merge/continue/kill
+5. **Multi-stage planning** — iterative refinement from strategy to execution
 
 Full architecture dive: [`architecture.md`](../specs/architecture.md).
 
@@ -48,7 +46,6 @@ Full architecture dive: [`architecture.md`](../specs/architecture.md).
 - **Deterministic where possible.** Type system, validation, state machines — not "LLM will figure it out."
 - **Push, don't pull.** The system provides context; the LLM doesn't search for it.
 - **Verify, don't trust.** Every action has an expected outcome. If state doesn't match — flag, don't continue.
-- **Learn once, remember forever.** A mistake made is a fact stored. A solution found is a procedure saved.
 
 ## Implementation
 
