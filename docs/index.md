@@ -76,4 +76,6 @@ Roadmap, milestones, decisions, and engineering plans.
 |---|---|
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
 | [`decisions.md`](process/decisions.md) | Append-only decision log (D1, D2, D5) |
-| [`roadmap.md`](process/roadmap.md) | Milestones — M2 (complete), M3+ (planned) |
+| [`m2.md`](process/m2.md) | M2 — Full Architecture (READONLY) |
+| [`m3.md`](process/m3.md) | M3 — Session Model (READONLY) |
+| [`m4.md`](process/m4.md) | M4 — State Architect Refactoring (PLANNED) |
