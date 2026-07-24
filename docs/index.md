@@ -30,7 +30,8 @@ Technical contracts and formats.
 | [`planning-stage5.md`](specs/planning-stage5.md) | Stage 5 — cleanup (review code for LLM artifacts, fix) |
 | [`user-interface.md`](specs/user-interface.md) | Communication interface — file-based (M1) and HTTP/WS (M2+) |
 | [`llm-and-cache.md`](specs/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
-| [`storage.md`](specs/storage.md) | Three separate stores, never mixed |
+| [`storage.md`](specs/storage.md) | Directory layout, plan structure, session storage |
+| [`testing.md`](specs/testing.md) | Testing strategy — unit (only_ram) vs integration (--config) |
 | [`decomposer.md`](specs/decomposer.md) | Two-stage intent understanding (assess → decide) |
 | [`config-strategy.md`](specs/config-strategy.md) | Configuration strategy analysis (Russian) |
 
@@ -43,5 +44,4 @@ Roadmap, milestones, decisions, and engineering plans.
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
 | [`decisions.md`](process/decisions.md) | Append-only decision log (D1–D5, D3–D4 removed) |
 | [`roadmap.md`](process/roadmap.md) | Milestones — M2 (complete), M3+ (planned) |
-| [`m3.md`](process/m3.md) | Milestone 3: session model implementation |
 | [`audit-agent-loops.md`](process/audit-agent-loops.md) | Audit of agent-loop patterns against stream model |
