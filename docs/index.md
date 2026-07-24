@@ -31,7 +31,6 @@ Model provider, caching, intent understanding.
 |---|---|
 | [`deepseek-api.md`](specs/llm/deepseek-api.md) | DeepSeek API: message format, thinking mode, tool calling |
 | [`llm-and-cache.md`](specs/llm/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
-| [`decomposer.md`](specs/llm/decomposer.md) | Two-stage intent understanding (assess → decide) |
 
 ### API
 

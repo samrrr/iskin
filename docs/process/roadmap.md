@@ -66,7 +66,6 @@ This context is marked uncompressable — survives context window compaction.
 
 ## M2.6 — Intent Decomposition in conversation session
 
-✅ DONE: `1e8c579`, `4330f75` (DecomposedIntent type), fixes `21e12bb`. Superseded by Two-Stage Decomposer `35782cb` (see `decomposer.md`).
 
 Conversation calls LLM: turns vague user request → structured intent for Session.
 Handles clarifications (multi-turn dialog).
@@ -124,7 +123,6 @@ Status: 📋 PLANNED (2026-07-21). Design: [`architecture.md`](../specs/state/ar
 **Planner removal:**
 - Delete `iskin_core::planner` (M2.4b single-pass planner)
 - Delete `PlanNode`, `PlanLeaf`, `PlanGroup`, `PlanEdge` from `iskin_types`
-- Remove `planner`, `intent_decomposer`, `two_stage_decomposer` from `OrchestratorComponents`
 - Delete `AllLayerSettings` and `RawConfig` from `iskin_types::config` (dead code)
 
 **Prompt build:**
