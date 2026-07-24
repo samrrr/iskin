@@ -8,7 +8,7 @@ Planning: replaced by [multi-stage architecture](../specs/state/architecture.md)
 IskIn is a **single system, single process**. Multiple reasoning streams
 run inside one process. There are no agent boundaries. Which session types
 exist is defined by each planning stage — see
-[`stream-model.md`](stream-model.md).
+[`architecture.md`](../specs/state/architecture.md).
 
 **Shared memory is the foundation.** All streams share one `WorldModel` —
 a single source of truth. Separate agents with separate memory would need

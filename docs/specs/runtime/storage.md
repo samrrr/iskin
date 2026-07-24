@@ -141,7 +141,7 @@ A single JSON file representing the agent's current state:
 
 ```json
 {
-  "active_session_id": "a1b2c3d4e5f6g7h8",
+  "current": "a1b2c3d4e5f6g7h8",
   "current_plan_stage": 2,
   "status": "working",
   "updated_at": "2026-07-24T03:00:00Z"

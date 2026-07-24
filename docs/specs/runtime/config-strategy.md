@@ -76,7 +76,7 @@ launching IskIn.
 |---|---|
 | `config.json` (workspace/layers/limits) | `bin/folders-config.json` + `storage/config/api.json` |
 | `WorkspacePaths` (4 fields) | `STORAGE_ROOT`, `WORKSPACE_ROOT` (2 paths) |
-| `AllLayerSettings` (5 layers) | Not yet specified |
+| `AllLayerSettings` (5 layers) | Removed |
 | `LazyLock<WorkspacePaths>` / `Mutex` | `static` constants |
 | `iskin_config::paths()` | Direct `STORAGE_ROOT` access |
 | `force_init_paths` / `force_reset_paths` | Not needed — unit tests are `only_ram` |
