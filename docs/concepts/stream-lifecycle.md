@@ -4,9 +4,13 @@ Status: ✅ SPECIFIED (2026-07-19). Types live in `iskin_types::stream`.
 
 ## Definition
 
-A **stream** is a reasoning loop — one of three roles (conversation session, main session, implementation session) inside a
-single IskIn process. It is not a separate agent, not a separate process. It runs as an
-async task alongside the other streams.
+A **stream** is a reasoning loop — one of three roles (conversation session,
+main session, implementation session) inside a single IskIn process. It is
+not a separate agent, not a separate process. It is a **session** — data +
+`run_one_step()`. No persistent async task. No parked thread. Between steps,
+the stream is Passive data in the registry.
+
+Full session model: [`session-structure.md`](session-structure.md) §1.0.
 
 Each stream has its own:
 
