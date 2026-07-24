@@ -41,6 +41,4 @@ Only `⏳ queued` items are mutable. Past is past.
 
 ## Tools available
 
-- `spawn_impl` — create an implementation session for an item.
-- `send_message` — reply to the user.
-- `sleep` — wait for an impl session to complete.
+{Tools are injected by the stage code at session creation time — see `tools.md`.}

@@ -19,9 +19,4 @@ changes, run tests, iterate.
 
 ## Tools
 
-- `read` — read a file.
-- `write` — create or overwrite a file.
-- `edit` — targeted text replacement in a file.
-- `run_command` — execute a shell command (tests, builds).
-- `delete` — delete a file.
-- `report_to_main` — send status back to orchestrator.
+{Tools are injected by the stage code at session creation time — see `tools.md`.}
