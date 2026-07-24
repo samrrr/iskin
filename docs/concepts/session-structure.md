@@ -147,7 +147,7 @@ When the model calls a tool incorrectly, the call is rejected BEFORE execution
 through a 5-stage validation pipeline. A `ToolResult { ok: false, error: "..." }`
 is pushed to the transcript so the model can self-correct.
 
-Full validation stages and error format: see [tools.md §2](../specs/tools.md#2-tool-call-validation).
+Full validation stages and error format: see [tools.md §2](../specs/tools/tools.md#2-tool-call-validation).
 
 ## 2. Transcript Persistence
 

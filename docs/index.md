@@ -7,33 +7,60 @@ Foundational ideas and models. Read these before specs.
 | File | What |
 |---|---|
 | [`stream-model.md`](concepts/stream-model.md) | Conversation / Main / Impl streams, flow examples |
-| [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | Active/Passive states, what a single stream is |
-| [`session-structure.md`](concepts/session-structure.md) | Session data model, in-memory and on-disk representation |
-| [`storage.md`](specs/storage.md) | Directory layout, plan structure, session storage |
+| [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | Active/Passive states, wake/sleep, tool sets |
+| [`session-structure.md`](concepts/session-structure.md) | Session data model, transcript, compaction, registry |
 
 ## Specifications
 
-Technical contracts and formats.
+### Runtime
+
+Core infrastructure, config, storage, testing.
 
 | File | What |
 |---|---|
-| [`architecture.md`](specs/architecture.md) | Architecture, crate map, component table |
-| [`tools.md`](specs/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
-| [`deepseek-api.md`](specs/deepseek-api.md) | DeepSeek V4 Flash API: message format, thinking mode, tool calling |
-| [`api-contract.md`](specs/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
-| [`planning-architecture.md`](specs/planning-architecture.md) | Multi-stage iterative planning — overview, pipeline, validation rules |
-| [`planning-stage0.md`](specs/planning-stage0.md) | Stage 0 — initial dialogue, free-form plan formation |
-| [`planning-stage1.md`](specs/planning-stage1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
-| [`planning-stage2.md`](specs/planning-stage2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
-| [`planning-stage3.md`](specs/planning-stage3.md) | Stage 3 — final verification against actual code |
-| [`planning-stage4.md`](specs/planning-stage4.md) | Stage 4 — plan execution (manager + impl sessions per item) |
-| [`planning-stage5.md`](specs/planning-stage5.md) | Stage 5 — cleanup (review code for LLM artifacts, fix) |
-| [`user-interface.md`](specs/user-interface.md) | Communication interface — file-based (M1) and HTTP/WS (M2+) |
-| [`llm-and-cache.md`](specs/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
-| [`storage.md`](specs/storage.md) | Directory layout, plan structure, session storage |
-| [`testing.md`](specs/testing.md) | Testing strategy — unit (only_ram) vs integration (--config) |
-| [`decomposer.md`](specs/decomposer.md) | Two-stage intent understanding (assess → decide) |
-| [`config-strategy.md`](specs/config-strategy.md) | Configuration strategy analysis (Russian) |
+| [`architecture.md`](specs/runtime/architecture.md) | Architecture, crate map, component table |
+| [`config-strategy.md`](specs/runtime/config-strategy.md) | Configuration: static constants, folders-config.json, api.json |
+| [`storage.md`](specs/runtime/storage.md) | Directory layout, plan structure, session storage |
+| [`testing.md`](specs/runtime/testing.md) | Testing strategy — unit (only_ram) vs integration (--config) |
+
+### LLM
+
+Model provider, caching, intent understanding.
+
+| File | What |
+|---|---|
+| [`deepseek-api.md`](specs/llm/deepseek-api.md) | DeepSeek API: message format, thinking mode, tool calling |
+| [`llm-and-cache.md`](specs/llm/llm-and-cache.md) | LLM physics, KV-cache, why transcripts are append-only |
+| [`decomposer.md`](specs/llm/decomposer.md) | Two-stage intent understanding (assess → decide) |
+
+### API
+
+WebSocket protocol, user interface.
+
+| File | What |
+|---|---|
+| [`api-contract.md`](specs/api/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
+| [`user-interface.md`](specs/api/user-interface.md) | Communication interface — M1 (file) and M2+ (WebSocket) |
+
+### Tools
+
+| File | What |
+|---|---|
+| [`tools.md`](specs/tools/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
+
+### State
+
+Multi-stage planning pipeline.
+
+| File | What |
+|---|---|
+| [`planning-architecture.md`](specs/state/planning-architecture.md) | Overview, pipeline, validation rules |
+| [`stage-0.md`](specs/state/stage-0.md) | Stage 0 — initial dialogue, free-form plan formation |
+| [`stage-1.md`](specs/state/stage-1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
+| [`stage-2.md`](specs/state/stage-2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
+| [`stage-3.md`](specs/state/stage-3.md) | Stage 3 — final verification against actual code |
+| [`stage-4.md`](specs/state/stage-4.md) | Stage 4 — plan execution (orchestrator + impl sessions per item) |
+| [`stage-5.md`](specs/state/stage-5.md) | Stage 5 — cleanup (review code for LLM artifacts, fix) |
 
 ## Process
 

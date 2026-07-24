@@ -52,7 +52,7 @@ End-to-end: API → conversation → main → impl → response. Same hello-worl
 
 ✅ DONE: `f8f95f1` (M2.4a plan graph model), `42d4dde` (M2.4b Planner), fixes `19e6fb1`, `766bd8d`
 
-Implemented as the plan graph, not the flat step list below. Now superseded by [multi-stage planning architecture](../specs/planning-architecture.md).
+Implemented as the plan graph, not the flat step list below. Now superseded by [multi-stage planning architecture](../specs/state/planning-architecture.md).
 
 Session stops being dumb. Receives intent → calls LLM → builds a `Plan` (list of steps).
 Spawns Impl per step (sequential initially). Collects results. Decides: done / failed.
@@ -103,7 +103,7 @@ multi-stream orchestrator, intent decomposition.
 
 ## Milestone 4 — Planning Architecture Implementation
 
-Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs/planning-architecture.md).
+Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs/state/planning-architecture.md).
 
 ### M4.1 — Remove old planner, wire Stage 0–5 pipeline
 
@@ -116,27 +116,27 @@ Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs
 
 Implement user-LLM free-form conversation forming `plan.md`.
 Detect transition phrase "Следующая стадия" (exact match).
-See: [planning-stage0.md](../specs/planning-stage0.md).
+See: [planning-stage0.md](../specs/state/stage-0.md).
 
 ### M4.3 — Stage 1: Strategy generation
 
 Implement 3-stream parallel strategy generation, dedup merge,
 N-stream review loop (3 rounds), ranking merge, user selection.
-See: [planning-stage1.md](../specs/planning-stage1.md).
+See: [planning-stage1.md](../specs/state/stage-1.md).
 
 ### M4.4 — Stage 2: Code-level refinement
 
 Implement plan expansion into atomic items with 3-char IDs,
 system-appended testing/review/fix steps, concretize stream,
 5-round review loop, user revision UI.
-See: [planning-stage2.md](../specs/planning-stage2.md).
+See: [planning-stage2.md](../specs/state/stage-2.md).
 
 ### M4.5 — Stage 3: Final verification
 
 Implement N-parallel code verification (one per item),
 user-LLM dialogue for merge/split/rewrite, abort word
 `ai_zz_plan_back_to_conversation`, final presentation.
-See: [planning-stage3.md](../specs/planning-stage3.md).
+See: [planning-stage3.md](../specs/state/stage-3.md).
 
 ### M4.6 — Stage 4: Plan execution
 
@@ -144,13 +144,13 @@ Implement orchestrating session managing sequential item execution,
 per-item impl sessions with `need info` escalation,
 5 item statuses, natural-language user interaction,
 plan index persistence for resume.
-See: [planning-stage4.md](../specs/planning-stage4.md).
+See: [planning-stage4.md](../specs/state/stage-4.md).
 
 ### M4.7 — Stage 5: Cleanup
 
 Implement 5-10 parallel reviewer sessions scanning for LLM artifacts,
 dedup merge, M parallel fix sessions (auto for trivial, ask user for complex).
-See: [planning-stage5.md](../specs/planning-stage5.md).
+See: [planning-stage5.md](../specs/state/stage-5.md).
 
 ---
 

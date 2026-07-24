@@ -115,7 +115,7 @@ layer must wake the main session when a child implementation session sends a mes
 
 ## Tool Sets Per Stream
 
-Each stream type has a specific set of available tools — defined in [`tools.md`](../specs/tools.md) §3.2.
+Each stream type has a specific set of available tools — defined in [`tools.md`](../specs/tools/tools.md) §3.2.
 The main session cannot touch the filesystem; the conversation session only classifies and delegates;
 implementation sessions execute concrete work.
 
@@ -156,4 +156,4 @@ The session is permanent (until terminal completion). The async task is disposab
 ## See Also
 
 - [Stream Model](stream-model.md) — the three stream types and how they interact
-- [LLM & KV-cache](../specs/llm-and-cache.md) — transcript compaction rules
+- [LLM & KV-cache](../specs/llm/llm-and-cache.md) — transcript compaction rules
