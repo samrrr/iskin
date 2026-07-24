@@ -2,7 +2,7 @@
 
 Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
-Diagram: [stage1-flow.html](../diagrams/stage1-flow.html).
+Diagram: [stage1-flow.html](stage1-flow.html).
 
 ## Purpose
 

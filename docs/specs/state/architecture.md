@@ -61,12 +61,12 @@ Stage 5: cleanup → N review sessions → merge → per-finding fix → clean r
 
 | Stage | Document | Diagrams |
 |-------|----------|----------|
-| 0 — Initial dialogue | [`stage-0.md`](stage-0.md) | [`stage0-flow.html`](../diagrams/stage0-flow.html) |
-| 1 — Strategy generation | [`stage-1.md`](stage-1.md) | [`stage1-flow.html`](../diagrams/stage1-flow.html) |
-| 2 — Code-level refinement | [`stage-2.md`](stage-2.md) | [`stage2-flow.html`](../diagrams/stage2-flow.html) |
-| 3 — Final verification | [`stage-3.md`](stage-3.md) | [`stage3-flow.html`](../diagrams/stage3-flow.html) |
-| 4 — Plan execution | [`stage-4.md`](stage-4.md) | [`stage4-flow.html`](../diagrams/stage4-flow.html) |
-| 5 — Cleanup | [`stage-5.md`](stage-5.md) | [`stage5-flow.html`](../diagrams/stage5-flow.html) |
+| 0 — Initial dialogue | [`stage-0.md`](stage-0.md) | [`stage0-flow.html`](stage0-flow.html) |
+| 1 — Strategy generation | [`stage-1.md`](stage-1.md) | [`stage1-flow.html`](stage1-flow.html) |
+| 2 — Code-level refinement | [`stage-2.md`](stage-2.md) | [`stage2-flow.html`](stage2-flow.html) |
+| 3 — Final verification | [`stage-3.md`](stage-3.md) | [`stage3-flow.html`](stage3-flow.html) |
+| 4 — Plan execution | [`stage-4.md`](stage-4.md) | [`stage4-flow.html`](stage4-flow.html) |
+| 5 — Cleanup | [`stage-5.md`](stage-5.md) | [`stage5-flow.html`](stage5-flow.html) |
 
 ## LLM Output Validation Rule
 
