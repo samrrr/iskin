@@ -17,7 +17,10 @@ iskin/
 │   ├── state/
 │   │   ├── sessions/          ← current active sessions
 │   │   ├── plan/              ← current plans (stages)
-│   │   ├── history/           ← archived old sessions & plans
+│   │   ├── history/           ← archived old sessions, plans & LLM cache
+│   │   │   ├── sessions/
+│   │   │   ├── plan/
+│   │   │   └── llm_cache/deepseek/
 │   │   └── state.json         ← current agent state (one file)
 │   └── tmp/                   ← temporary files (deletable at any time)
 └── workspace/                 ← session sandbox (where the agent works on user files)
@@ -116,13 +119,17 @@ history/
 ├── sessions/                 ← completed/abandoned session folders
 │   ├── a1b2c3d4e5f6g7h8/
 │   └── ...
-└── plan/                     ← superseded plan stages
-    ├── stage_2_2026-07-20/
-    └── ...
+├── plan/                     ← superseded plan stages
+│   ├── stage_2_2026-07-20/
+│   └── ...
+└── llm_cache/
+    └── deepseek/             ← LLM response cache (organised by provider)
 ```
 
 This directory exists for audit and debugging. It is never read at runtime
-(except by debugging tools).
+(except by debugging tools). The LLM cache is persistent across runs —
+tests share the same cache database so re-runs hit cached responses instead
+of re-calling the API.
 
 ### `storage/state/state.json` — Agent State
 
@@ -167,8 +174,7 @@ user's project: `read`, `write`, `edit`, `delete`, `run_command`.
 - **Single config file**: `folders-config.json` is the only place where
   paths are declared. No scattered config files.
 - **No mixing**: agent state never lives in `workspace/`. User files
-  never live in `storage/`. Cache is not a concern (the application
-  does not maintain a local LLM cache).
+  never live in `storage/`.
 
 ## Migration from Previous Layouts
 
@@ -178,6 +184,6 @@ user's project: `read`, `write`, `edit`, `delete`, `run_command`.
 | `prompts/` | `bin/prompts/` |
 | `data/sessions/` | `storage/state/sessions/` |
 | `data/memory/` | `storage/state/` (merged into `state.json`) |
-| `data/cache/` | removed (no local LLM cache) |
+| `data/cache/` | `history/llm_cache/` |
 | `data/iskin.log` | `storage/iskin.log` (or OS log facility) |
 | `project/` | `workspace/` |
