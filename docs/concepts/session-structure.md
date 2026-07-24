@@ -326,7 +326,7 @@ During Stage 4 (execution), this may be the orchestrator session if it
 needs user input. The WebUI subscribes to `current` and renders that
 session's transcript.
 
-### 4.2 Lifecycle
+### 4.3 Lifecycle
 
 All state transitions happen by calling `run_one_step()` and checking the result.
 No session ever owns a long-lived OS thread or async task.
@@ -340,6 +340,64 @@ No session ever owns a long-lived OS thread or async task.
 | Resume | User message pushed into transcript. `run_one_step()` called again — same function, same session id, next step. |
 | Compaction | New Session replaces old, `transcript_file_index` increments. Flush to disk. |
 | Complete | Step returned `Success` or `Failure` → removed from registry. Transcript dir kept for history. |
+
+### 4.4 Session Startup — System Prompt & Tool Injection
+
+When a stage creates a session, it provides:
+
+1. **System prompt template** — a markdown document with a `{TOOLS}`
+   placeholder. The template describes the session's role, rules, and
+   expected output format. It does NOT list specific tools.
+2. **Tool set** — a list of `Tool` structs the session can use. Each tool
+   carries its own description: name, what it does, its arguments (which
+   are required vs optional), and argument types.
+
+At startup, the session runtime:
+
+1. Takes each tool from the set.
+2. Generates a self-describing text block for it — the tool "introduces
+   itself" to the LLM: what it does, its arguments, which are required,
+   which are optional, argument types.
+3. Concatenates all tool descriptions into one block.
+4. Substitutes the block into the `{TOOLS}` placeholder in the system
+   prompt template.
+
+The result is the **final system prompt** — sent to the LLM as the first
+message of the session. The stage code never writes this final prompt;
+it only provides the template and the tool set.
+
+```
+Stage code provides:
+  ┌─────────────────────────┐
+  │ System prompt template  │  "You are X. {TOOLS}"
+  │ Tool set                │  [read, write, edit, ...]
+  └────────┬────────────────┘
+           │
+           ▼
+  ┌─────────────────────────────────────┐
+  │ Session runtime                     │
+  │                                     │
+  │  For each tool:                     │
+  │    tool.describe() → text block     │
+  │                                     │
+  │  Substitute into {TOOLS}:           │
+  │    "You are X.                      │
+  │     Available tools:                │
+  │     - read(path) — read a file.     │
+  │       path (required): file path.   │
+  │       offset (optional): start line.│
+  │     - write(path, content) — ..."   │
+  └─────────────────────────────────────┘
+           │
+           ▼
+  Final system prompt → LLM
+```
+
+This means:
+- A tool is self-documenting — adding a new tool to the registry
+  automatically generates its description for the LLM.
+- The system prompt template never hardcodes tool names.
+- Different sessions get different tool sets from the same template.
 
 ## 5. Open Questions
 
