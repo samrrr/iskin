@@ -101,7 +101,7 @@ multi-stream orchestrator, intent decomposition.
 
 ---
 
-## Milestone 4 — Planning Architecture Implementation
+## Milestone 4 — State Architect Refactoring (~50% code rework)
 
 Status: 📋 PLANNED (2026-07-21). Design: [`architecture.md`](../specs/state/architecture.md).
 
