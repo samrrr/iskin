@@ -1,7 +1,7 @@
 # Stream Model — How IskIn Works
 
 Status: ✅ IMPLEMENTED (M2.3–M2.9, complete 2026-07-17).
-Planning: replaced by [multi-stage architecture](../specs/state/architecture.md).
+Planning: [multi-stage architecture](../specs/state/architecture.md).
 
 ## Agent Identity
 
