@@ -102,7 +102,7 @@ A stream changed lifecycle status. `status` values:
 
 Reasoning/thinking tokens the LLM produced before an answer. `step` is the
 step number within a session; omitted for planning thoughts.
-planning thoughts. Requires a model that exposes reasoning output
+Requires a model that exposes reasoning output
 (DeepSeek `reasoning_content`); absent otherwise.
 
 ### `action`

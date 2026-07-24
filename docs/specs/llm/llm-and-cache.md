@@ -1,7 +1,7 @@
 # LLM, KV-Cache, and Why Transcripts Are Append-Only
 
 Status: written 2026-07-18 with Nikita. Foundational background for
-[`stream-model.md`](../concepts/stream-model.md).
+[`stream-model.md`](../../concepts/stream-model.md).
 Also see [`deepseek-api.md`](deepseek-api.md) for the DeepSeek-specific message format.
 This document explains the physics we build on: what an LLM call actually is,
 what the KV-cache does, why rewriting history is forbidden, and how compaction
@@ -144,7 +144,7 @@ Compaction is a discrete, rare event that replaces old messages with an
 LLM-generated summary while preserving pinned context and a recent-token tail.
 
 For the full mechanism (trigger conditions, file rotation, atomic replacement):
-see [`session-structure.md` §3](../concepts/session-structure.md#3-compaction).
+see [`session-structure.md` §3](../../concepts/session-structure.md#3-compaction).
 
 ### Drop vs. summarize
 

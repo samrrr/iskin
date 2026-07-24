@@ -134,7 +134,6 @@ matrix. Instead:
 For how stages define session types and their tools, see
 [`stream-model.md`](../../concepts/stream-model.md) and
 [`architecture.md`](../state/architecture.md).
-| `delete` | ❌ | ❌ | ✅ |
 
 Which tools each session gets is set by the stage code at creation time.
 See [`architecture.md`](../state/architecture.md) for per-stage session definitions.
