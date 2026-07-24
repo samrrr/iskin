@@ -78,4 +78,3 @@ Roadmap, milestones, decisions, and engineering plans.
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
 | [`decisions.md`](process/decisions.md) | Append-only decision log (D1, D2, D5) |
 | [`roadmap.md`](process/roadmap.md) | Milestones — M2 (complete), M3+ (planned) |
-| [`audit-agent-loops.md`](process/audit-agent-loops.md) | Audit of agent-loop patterns against stream model |
