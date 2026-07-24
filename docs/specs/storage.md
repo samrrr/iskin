@@ -11,7 +11,7 @@ iskin/
 ├── bin/                       ← static app data (executables, libs, prompts)
 │   ├── iskin.exe              ← main binary
 │   ├── *.dll / *.so           ← runtime libraries
-│   ├── prompts/               ← prompt templates for LLM layers
+│   ├── prompts/               ← prompt templates (copied from repo during build)
 │   └── folders-config.json    ← the only mutable file in bin/
 ├── storage/                   ← agent-owned dynamic state
 │   ├── state/
@@ -31,7 +31,9 @@ iskin/
 ## `bin/` — Static Application Data
 
 Read-only at runtime. Contains the executable, dynamic libraries, prompt
-templates, and any other bundled resources.
+templates, and any other bundled resources. Prompts live in the repository
+at `prompts/` and are **copied into `bin/prompts/` during the build** —
+they are static application data, not user-editable.
 
 The **only** mutable file is `folders-config.json`. It declares the
 relative paths to the other two root directories:

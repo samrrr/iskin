@@ -111,7 +111,7 @@ Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no da
 | `iskin_env` | Environment representative (observation only): files, system, installed programs, running processes. Read-only. |
 | `iskin_tools` | Action executor (mutations): read/write files, run commands, network. Receives `Action`, returns result. All world-mutating code and its safety policy live here. |
 | `iskin_session` | Session model: `Session`, `Message`, `MessageVariant`, `Transcript`, multi-file rotation, compaction, `AutoSaveTranscript`, `SessionRegistry` |
-| `iskin_prompts` | System prompts: loaded from `.md` files in `prompts/` directory, served to sessions via `SystemPrompts` struct |
+| `iskin_prompts` | System prompts: stored in repo `prompts/`, copied to `bin/prompts/` during build; loaded by sessions via `SystemPrompts` struct |
 | `iskin_config` | Configuration: CLI args, workspace/config resolution, limits |
 | `iskin_logger` | Structured logging: file + stderr, `iskin_logger::log!()` macro |
 | `iskin_core` | Assembler: main loop, state machine, goal decomposition, parallel stream spawning, monitors, expected-vs-actual state verification. Wires everything through `iskin_types` traits. |
