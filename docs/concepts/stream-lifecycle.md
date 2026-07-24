@@ -81,19 +81,11 @@ message travels through an mpsc channel or a file on disk.
 ### Transcript — Memory First, Disk for Recovery
 
 The session transcript is **always in memory** — it is the active working
-state of the session. Every message push updates the in-memory transcript
-immediately.
+state of the session. On every message push, it is also flushed to disk
+for crash recovery and process restart.
 
-On every message push, the transcript is also **flushed to disk**
-(`storage/state/sessions/{id}/`). This is not the primary storage — it is
-crash recovery and restart persistence:
-
-1. **Crash recovery** — if the process dies, the session resumes from its
-   last persisted state.
-2. **Program restart** — sessions survive process restarts and continue
-   from where they left off.
-
-This is a hard rule. No deferred writes, no batching, no "flush on sleep."
+For the full persistence model (flush policy, directory layout, compaction):
+see [`session-structure.md`](session-structure.md) §2.
 
 ## Wake and Sleep
 
@@ -119,43 +111,25 @@ layer must wake the main session when a child implementation session sends a mes
 
 ## Tool Sets Per Stream
 
-Each stream type has a specific set of available tools — defined in [`tools.md`](../specs/tools/tools.md) §3.2.
-The main session cannot touch the filesystem; the conversation session only classifies and delegates;
-implementation sessions execute concrete work.
+Each stream type has a specific set of available tools — defined in
+[`tools.md`](../specs/tools/tools.md) §3.2. For stream responsibilities
+and constraints (including the "main session never touches the filesystem"
+rule), see [`stream-model.md`](stream-model.md).
 
 ## Persistent Identity
 
-A stream is not ephemeral. Even when passive, it exists on disk:
-
-- Its transcript is a file (or set of files) on disk
-- Its stream ID (UUID) is stable for the lifetime of the stream
-
-When a new message arrives for a passive stream, the session orchestrator:
-1. Loads the session from the registry (already in memory) or disk
-2. Pushes the incoming message into the transcript
-3. Calls `run_one_step()` repeatedly until terminal
-
-There is no «wake-up» in the actor sense. The session never ran between the
-escalation and the resume. It was just data. The next `run_one_step()` call
-is indistinguishable from any previous step — it reads the transcript, calls
-the LLM, and continues.
+A stream is not ephemeral. Its session data is always in the registry or on
+disk. See [`session-structure.md` §4](session-structure.md#4-session-registry)
+for the full registry lifecycle (create, step, escalate, resume, complete).
 
 ## Stream vs Async Task
 
 A stream is the **logical** construct — a role, a transcript, a set of tools.
-An async task is the **runtime** vehicle that runs `run_one_step()` **once** —
-one LLM call, one tool execution, one transcript push.
+An async task is the **runtime** vehicle that runs one step.
 
-The session model: data + `run_one_step()`. Full definition in
-[`session-structure.md`](session-structure.md) §1.0.
-
-When a session escalates, the orchestrator's loop breaks. The session data stays
-in the registry. When the user responds, a new loop starts — calling the same
-`run_one_step()` on the same session data. If the process restarts, the session
-is reconstructed from its transcript on disk and resumes identically.
-
-The session is permanent (until terminal completion). The async task is disposable
-(one step).
+The session model: `Session` (data) + `run_one_step()` (step function).
+For the full session data model, transcript, registry, and compaction,
+see [`session-structure.md`](session-structure.md).
 
 ## See Also
 

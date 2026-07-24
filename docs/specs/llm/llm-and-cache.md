@@ -140,16 +140,11 @@ stretch that follows, is the cost model.
 
 ### What compaction does in IskIn
 
-Compaction replaces old messages with a single summary, preserves pinned
-context and a recent-token tail, and creates a new transcript file.
+Compaction is a discrete, rare event that replaces old messages with an
+LLM-generated summary while preserving pinned context and a recent-token tail.
 
-For the full mechanism (trigger conditions, file rotation, atomic replacement,
-LLM-generated summaries): see [session-structure.md §3](../concepts/session-structure.md#3-compaction).
-
-Key property: **pinned context never compacts.** The system-guaranteed context at
-the top of an implementation session (goal, injected files, project context) is
-immutable and survives every compaction. Compaction eats the transcript *middle*:
-oldest unpinned messages first.
+For the full mechanism (trigger conditions, file rotation, atomic replacement):
+see [`session-structure.md` §3](../concepts/session-structure.md#3-compaction).
 
 ### Drop vs. summarize
 

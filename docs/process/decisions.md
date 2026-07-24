@@ -55,21 +55,14 @@ Superseded. Entity graph tied to fact model, removed with it.
 
 ## D5 — Configuration: folders-config.json binds the three root directories (2026-07-16, updated 2026-07-24)
 
-**Decision:** The three root directories are declared in `bin/folders-config.json`:
+**Decision:** Directory layout is declared in `bin/folders-config.json`
+(`storage_path`, `workspace_path`). API credentials live in
+`storage/config/api.json` with optional `config.json.user` override.
+LLM settings (`LayerSettings`) are passed through constructors (DI).
 
-```json
-{
-  "storage_path": "../storage",
-  "workspace_path": "../workspace"
-}
-```
-
-Paths are resolved relative to `bin/`. This is the single configuration file
-for directory binding — no other config files control paths.
-
-Per-layer LLM settings (`model`, `thinking`, `temperature`) are passed through
-constructors as `Arc<LayerSettings>` (dependency injection). These are loaded
-from `storage/config/api.json` (merged with optional `config.json.user`).
+Full config strategy (loading sequence, thread safety): see
+[`config-strategy.md`](../specs/runtime/config-strategy.md).
+Directory layout: see [`storage.md`](../specs/runtime/storage.md).
 
 **Rationale:**
 - **Parallel streams:** architecture requires different reasoning streams to use different models. DI allows `iskin_core` to create callers with arbitrary `LayerSettings` per stream.

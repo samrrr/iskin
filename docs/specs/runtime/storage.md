@@ -150,31 +150,13 @@ A single JSON file representing the agent's current state:
 
 Schema will evolve with the agent's capabilities.
 
-### `storage/config/api.json` — API Key
+### `storage/config/` — API Key
 
-The agent's LLM provider credentials:
+The agent's LLM provider credentials live in `api.json` with an optional
+`config.json.user` for user overrides (merged at startup).
 
-```json
-{
-  "provider": "deepseek",
-  "api_key": "sk-..."
-}
-```
-
-Users can override this without editing the file directly by creating
-`config.json.user` in the same directory:
-
-```
-storage/config/
-├── api.json           ← defaults (shipped with the app)
-└── config.json.user   ← optional user override (gitignored)
-```
-
-At startup, the agent merges `config.json.user` over `api.json`:
-- Keys present in `config.json.user` replace the corresponding
-  keys in `api.json`.
-- Keys not in `config.json.user` fall back to `api.json`.
-- `config.json.user` is never written by the agent.
+For config file format and merge behavior, see
+[`config-strategy.md`](config-strategy.md).
 
 ### `storage/tmp/` — Temporary Files
 
