@@ -180,7 +180,9 @@ Since the orchestrator is a session (data + `run_one_step()`), pausing is trivia
 - `run_one_step()` is called — same function, same data, next step
 - Items marked `✅ done` are not re-executed
 - Items the user deleted are simply not in the plan anymore
-- The `🔄 in progress` item is treated as `❌ failed` on resume (the impl session can't be recovered)
+- The `🔄 in progress` item is resumed — the impl session is loaded from
+  disk and `run_one_step()` continues from where it left off. Crash recovery
+  is free for all session types.
 - Items with `ℹ️ need info` keep their question — the orchestrator re-presents them to the user
 
 ## Comparison with Current Orchestrator
