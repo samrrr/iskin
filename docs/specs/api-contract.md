@@ -171,13 +171,12 @@ Later: JSON file on disk with atomic writes (write `.tmp` → rename to `.json`)
 ## CLI flags
 
 ```
-iskin --workspace <dir>     # workspace root (required)
-      --config <path>       # config file path (required)
+iskin --config <path>       # override path to folders-config.json
       --port <u16>          # WebSocket server port (default: 8080)
-      --demo                # old M1 file-based demo mode (skip server)
 ```
 
-`clap = "4"` (derive).
+`clap = "4"` (derive). Default config location: `bin/folders-config.json`.
+`--config` overrides it for integration tests or custom deployments.
 
 ## Workspace dependencies (root Cargo.toml)
 
@@ -189,7 +188,7 @@ iskin --workspace <dir>     # workspace root (required)
 
 ```
 1. Start iskin binary (background process):
-   cargo run -- --workspace /tmp/ws-test --config /dev/null --port 9876
+   cargo run -- --config /tmp/test-folders-config.json --port 9876
    Wait for "listening on ws://127.0.0.1:9876/ws"
 
 2. Open WebSocket connection to ws://127.0.0.1:9876/ws

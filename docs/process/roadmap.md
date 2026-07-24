@@ -32,7 +32,7 @@ Server → Client:
 
 `axum` + `axum::extract::ws` (tokio-tungstenite).
 Message store: in-memory `Arc<Mutex<Vec<Message>>>` (later: JSON file on disk).
-CLI flags: `--workspace`, `--config`, `--port`.
+CLI flags: `--config` (override path to `folders-config.json`).
 
 ### Integration test
 
@@ -94,7 +94,10 @@ Session spawns multiple implementation sessions when plan steps are independent.
 
 ## Milestone 3 — Session Model Implementation
 
-Status: ✅ COMPLETE (2026-07-20). All M3.x items implemented, tested, pushed to main. See [`m3.md`](m3.md) for realization notes.
+Status: ✅ COMPLETE (2026-07-20).
+
+All M3.x items: session registry, disk persistence, escalation/resume,
+multi-stream orchestrator, intent decomposition.
 
 ---
 

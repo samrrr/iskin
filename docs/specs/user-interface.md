@@ -73,7 +73,7 @@ If it grows: separate `iskin_api` crate.
 
 - `axum` + `axum::extract::ws` (tokio-tungstenite under the hood)
 - `tokio` runtime
-- CLI: `iskin --workspace <path> --config <path> --port <port>`
+- CLI: `iskin --config <path> --port <port>` (overrides `bin/folders-config.json`)
 
 ### Integration test flow
 
