@@ -148,7 +148,17 @@ WebSocket layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── or
 
 ## Message store
 
-In-memory for M2.2: `Arc<Mutex<Vec<Message>>>`.
+Session messages are **always in memory** — the transcript is the
+session's working state. Disk is used only for persistence:
+
+- **Flush to `storage/state/sessions/{id}/`** after every message push —
+  for crash recovery (session resumes from last persisted state)
+  and program restart.
+- **WebSocket chat history** is derived from the session transcript,
+  not stored separately.
+
+See [session-structure.md §2](../concepts/session-structure.md#2-transcript-persistence)
+for the full persistence model.
 
 `Message` is an internal struct (not exposed over channels — it is the
 store-only representation):

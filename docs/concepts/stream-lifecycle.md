@@ -74,14 +74,20 @@ From a stream's perspective, "send a message to the main session" is a tool call
 "write a file" or "run a command." The stream doesn't know or care whether the
 message travels through an mpsc channel or a file on disk.
 
-### Transcript Is Always on Disk
+### Transcript — Memory First, Disk for Recovery
 
-The transcript must be flushed to disk **immediately** on every tool call and every tool result.
-Never buffer in memory. Reasons:
+The session transcript is **always in memory** — it is the active working
+state of the session. Every message push updates the in-memory transcript
+immediately.
 
-1. **Crash recovery** — if the process dies, the stream resumes from its last persisted state.
-2. **Other streams can read it** — the main session may want to inspect an implementation session's transcript while it's running.
-3. **Web UI live view** — the WebSocket fan-out reads from disk, not from an in-memory buffer.
+On every message push, the transcript is also **flushed to disk**
+(`storage/state/sessions/{id}/`). This is not the primary storage — it is
+crash recovery and restart persistence:
+
+1. **Crash recovery** — if the process dies, the session resumes from its
+   last persisted state.
+2. **Program restart** — sessions survive process restarts and continue
+   from where they left off.
 
 This is a hard rule. No deferred writes, no batching, no "flush on sleep."
 
