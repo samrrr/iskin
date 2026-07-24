@@ -42,7 +42,6 @@ Examples (not an exhaustive list):
 
 | Stage | Session kinds created |
 |---|---|
-| Orchestrator | Conversation, Main, Implementation |
 | Stage 1 | PlanningStrategy, PlanningReview, PlanningMerge, PlanningFix |
 | Stage 3 | Verification |
 | Stage 4 | Orchestrator, Implementation |
