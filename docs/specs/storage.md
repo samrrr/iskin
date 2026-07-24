@@ -1,66 +1,168 @@
-# Storage Layout — Three Separate Stores
+# Storage Layout
 
-Status: decided with Nikita, 2026-07-18.
+Status: decided with Nikita, 2026-07-24.
 
-IskIn keeps three kinds of files, and they must never be mixed:
+## Root Structure
 
-## 1. Static Config (read-only at runtime)
+IskIn lives in a single application directory. Inside it:
 
-What the agent is configured with: `config.user` (API key, permissions),
-prompts. Owned by the user/repo. The agent never writes here.
+```
+iskin/
+├── bin/                       ← static app data (executables, libs, prompts)
+│   ├── iskin.exe              ← main binary
+│   ├── *.dll / *.so           ← runtime libraries
+│   ├── prompts/               ← prompt templates for LLM layers
+│   └── folders-config.json    ← the only mutable file in bin/
+├── storage/                   ← agent-owned dynamic state
+│   ├── state/
+│   │   ├── sessions/          ← current active sessions
+│   │   ├── plan/              ← current plans (stages)
+│   │   ├── history/           ← archived old sessions & plans
+│   │   └── state.json         ← current agent state (one file)
+│   └── tmp/                   ← temporary files (deletable at any time)
+└── workspace/                 ← session sandbox (where the agent works on user files)
+```
 
-## 2. Dynamic Data (the agent's own state)
+## `bin/` — Static Application Data
 
-What the agent knows and does: fact memory (world model snapshots), plans,
-logs, the session workspace where implementation sessions create files. This IS the
-agent — deleting it means losing the agent's memory and identity.
+Read-only at runtime. Contains the executable, dynamic libraries, prompt
+templates, and any other bundled resources.
 
-Runtime area on disk: `field/` (gitignored) — `field/project` (session
-workspace the agent works in) and `field/data` (agent-owned data such as
-fact memory).
+The **only** mutable file is `folders-config.json`:
 
-## 3. Cache (disposable, third-party)
+```json
+{
+  "storage_path": "../storage",
+  "workspace_path": "../workspace"
+}
+```
 
-The LLM API call cache (`llm_cache.db`, SQLite, SHA256 key over all call
-params). **This is neither agent config nor agent state.** It is a cache of
-someone else's API responses, kept only to avoid paying for the same call
-twice. Rules:
+Both paths are resolved relative to `bin/`. This is the single
+configuration file — no other config files exist.
 
-- Lives in its own `cache/` directory, **gitignored**, outside the agent's
-  data and outside any session workspace.
-- Deleting it at any moment must lose nothing except money/time on repeated
-  API calls. No agent state may ever live in the cache.
-- **Shared across runs — including integration test runs.** Integration
-  tests get a fresh, clean memory dir / workspace per run, but they must
-  all point at the SAME cache database, so a re-run of the test suite hits
-  the cache instead of re-calling the real API.
+## `storage/` — Agent-Owned Dynamic State
 
-## The Bug This Section Exists to Prevent (audit 2026-07-18)
+Everything the agent knows and remembers. Deleting `storage/` means losing
+the agent's identity, state, plans, and session history.
 
-Current code in `crates/iskin/src/main.rs` mixes the stores into the
-workspace root:
+### `storage/state/sessions/` — Current Active Sessions
 
-- `memory/` and `prompts/` are created *inside* `workspace_root` — agent
-  data (#2) and config (#1) live inside the session workspace;
-- `prepare_cache_db()` resolves the cache as
-  `workspace_root/cache/llm_cache.db` — cache (#3) mixed in too.
+Each session is a folder named with a random 16-character string:
 
-Consequences:
+```
+sessions/
+├── a1b2c3d4e5f6g7h8/
+│   ├── index.json            ← session metadata
+│   ├── transcript-000.json   ← transcript chunk 0
+│   ├── transcript-001.json   ← transcript chunk 1
+│   └── ...
+├── i9j8k7l6m5n4o3p2/
+│   └── ...
+└── ...
+```
 
-- any test or run with a fresh workspace silently starts with an empty
-  cache → inter-run caching never happens (integration tests get a clean
-  temp memory dir / workspace per run, so the cache dies with every run);
-- wiping a session workspace wipes the agent's memory and the cache with
-  it;
-- the agent's own implementation sessions work inside `workspace_root` and can touch
-  `memory/` / `cache/` as ordinary files.
+- `index.json` — session metadata (id, goal, state, timestamps).
+- `transcript-NNN.json` — immutable transcript chunks. Each chunk holds a
+  fixed number of messages. Chunks are append-only.
 
-Fix direction:
+### `storage/state/plan/` — Current Plans
 
-- `field/project` — session workspace only (working files);
-- `field/data` — fact memory, plans, logs (#2, agent state), NOT inside
-  the session workspace;
-- `field/cache/llm_cache.db` — LLM cache (#3), resolved independently of
-  `workspace_root`/`memory_dir`: own config key with a stable default,
-  overridable so tests can point at a shared location explicitly (and they
-  share one cache DB by default across runs).
+Plans are organised by stage. Each stage is a folder:
+
+```
+plan/
+├── stage_0/
+│   └── plan.md               ← understanding document
+├── stage_1/
+│   └── plan.md               ← planning overview
+├── stage_2/
+│   ├── plan.md               ← plan overview
+│   ├── auy.md                 ← sub-plan (review)
+│   ├── ocy.md                 ← sub-plan (implementation step)
+│   └── ...
+└── stage_N/
+    └── plan.md
+```
+
+- **stage_0** — Understanding phase. One `plan.md`.
+- **stage_1** — Planning phase. One `plan.md`.
+- **stage_2+** — Implementation phases. One `plan.md` plus
+  per-step sub-plans (`auy.md`, `ocy.md`, etc.).
+
+Names `auy.md`, `ocy.md` are examples — actual names are
+human-readable slugs derived from the step description.
+
+### `storage/state/history/` — Archived Sessions & Plans
+
+When a session completes or a plan stage is superseded, its data moves here:
+
+```
+history/
+├── sessions/                 ← completed/abandoned session folders
+│   ├── a1b2c3d4e5f6g7h8/
+│   └── ...
+└── plan/                     ← superseded plan stages
+    ├── stage_2_2026-07-20/
+    └── ...
+```
+
+This directory exists for audit and debugging. It is never read at runtime
+(except by debugging tools).
+
+### `storage/state/state.json` — Agent State
+
+A single JSON file representing the agent's current state:
+
+```json
+{
+  "active_session_id": "a1b2c3d4e5f6g7h8",
+  "current_plan_stage": 2,
+  "status": "working",
+  "updated_at": "2026-07-24T03:00:00Z"
+}
+```
+
+Schema will evolve with the agent's capabilities.
+
+### `storage/tmp/` — Temporary Files
+
+Scratch space. May be emptied at any time without data loss. Used for
+intermediate computation artifacts, downloads, etc.
+
+## `workspace/` — Session Sandbox
+
+The working directory where the agent performs file operations on the
+user's project: `read`, `write`, `edit`, `delete`, `run_command`.
+
+- All file paths in tool calls resolve relative to `workspace/`.
+- Path-escape checks use `workspace/` as the sandbox boundary.
+- The process working directory is set to `workspace/` at session start.
+- Multiple sessions may share one workspace or use separate workspaces
+  (configured per session).
+
+## Rationale
+
+- **Three clear zones**: `bin/` (static, barely changes), `storage/`
+  (agent brain, persists across runs), `workspace/` (project files,
+  disposable between sessions).
+- **Session = folder**: natural isolation, easy to archive to `history/`,
+  easy to inspect with any file browser.
+- **Plan = stage folders**: each planning stage is self-contained,
+  previous stages stay readable while the next stage executes.
+- **Single config file**: `folders-config.json` is the only place where
+  paths are declared. No scattered config files.
+- **No mixing**: agent state never lives in `workspace/`. User files
+  never live in `storage/`. Cache is not a concern (the application
+  does not maintain a local LLM cache).
+
+## Migration from Previous Layouts
+
+| Old location | New location |
+|---|---|
+| `config.user` | `bin/folders-config.json` |
+| `prompts/` | `bin/prompts/` |
+| `data/sessions/` | `storage/state/sessions/` |
+| `data/memory/` | `storage/state/` (merged into `state.json`) |
+| `data/cache/` | removed (no local LLM cache) |
+| `data/iskin.log` | `storage/iskin.log` (or OS log facility) |
+| `project/` | `workspace/` |
