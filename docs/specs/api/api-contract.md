@@ -1,8 +1,7 @@
 # API Contract — WebSocket transport ↔ orchestrator ↔ Web UI
 
-Status: updated 2026-07-17 for WebSocket design (supersedes polling HTTP). M2.2 (Rust WS server),
-M2.3a (orchestrator), and M2.8 (TS WS client) all code against this contract.
-Changes require updating this doc first.
+Status: updated 2026-07-24. M2.2 (Rust WS server), M2.3a (orchestrator),
+and M2.8 (TS WS client) all code against this contract.
 
 ## WebSocket endpoint
 
@@ -20,92 +19,7 @@ separate POST/GET endpoints.
 All messages are JSON. Both directions use the same `{ "type": "...", ... }`
 envelope.
 
-### Client → Server
-
-```
-{ "type": "send", "text": "Создай хелло ворлд" }
-```
-
-`text` non-empty after trim. IskIn processes through the stream model and
-emits messages back as they are ready.
-
-```
-{ "type": "history", "limit": 20 }
-```
-
-Server responds with the last N messages as a single `history` envelope.
-
-### Server → Client
-
-```
-{ "type": "message", "id": 3, "text": "Привет", "role": "user", "ts": 1715900000 }
-```
-
-A message in the chat. `id` is a monotonic integer (per-session, starting at 1).
-`role` is `"user"` or `"iskin"`. `ts` is Unix seconds.
-
-```
-{ "type": "history", "messages": [ { "id": 1, "text": "...", "role": "user", "ts": ... }, ... ] }
-```
-
-Response to a `history` request. Ordered oldest-first. Empty array if no messages yet.
-
-```
-{ "type": "error", "text": "something went wrong" }
-```
-
-Error notification (invalid input, internal failure, etc.).
-
-```
-{ "type": "status", "text": "thinking..." }
-```
-
-Optional streaming status. IskIn is processing; more messages will follow.
-
-### Server → Client: stream events (M-thinking)
-
-Live lifecycle/progress events for the three-stream architecture. Fanned out
-to every connected client alongside chat messages. Fire-and-forget: they are
-not stored, so clients that connect later miss earlier events. Old clients
-that only speak the chat protocol simply ignore these frame types.
-
-```
-{ "type": "stream_created", "stream_id": "impl_s1", "label": "Write main.rs", "stream_type": "impl" }
-```
-
-A new stream exists. `stream_type` is an opaque string tag set by the
-creating stage (e.g., `"conversation"`, `"main"`, `"impl"`, `"strategy"`,
-`"review"`, `"verification"`). Stages define their own types — there is
-no fixed enum.
-
-```
-{ "type": "stream_status", "stream_id": "impl_s1", "status": "completed", "summary": "3 tests pass" }
-```
-
-A stream changed lifecycle status. `status` is `"created"`, `"running"`,
-`"completed"` (+ `summary`), `"failed"` (+ `reason`), or `"escalated"`
-(+ `question`). The status payload is flattened into the envelope.
-
-```
-{ "type": "thinking", "stream_id": "impl_s1", "content": "I should create a test", "step": 2 }
-```
-
-Reasoning/thinking tokens the LLM produced before an answer. `step` is the
-step number within an implementation session; omitted for Session-stream planning thoughts.
-Requires a model that exposes reasoning output (DeepSeek `reasoning_content`);
-absent otherwise.
-
-```
-{ "type": "action", "stream_id": "impl_s1", "step": 1, "action_type": "WriteFile", "detail": "WriteFile src/test.rs" }
-```
-
-An executed action within a stream. `action_type` is the action variant name
-(`ReadFile`, `WriteFile`, `ListDirectory`, `RunCommand`, `TaskSolved`,
-`InsufficientData`, `TaskFailed`) or `PlanCreated` for the main session.
-
-Rust source of truth: `StreamEvent` / `StreamEventStatus` in
-`iskin_types::stream`. Emission points live in `iskin_core::orchestrator`;
-the WS fan-out is a dedicated `broadcast` channel in `crates/iskin/src/api.rs`.
+Full message type catalog: see [`messages.md`](messages.md).
 
 ### Conversation loop
 
@@ -134,7 +48,7 @@ with these types.
 
 ```text
 WebSocket layer ──tokio::sync::mpsc::Sender<InboundUserMessage>──▶ orchestrator
-WebSocket layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── orchestrator
+WebSocket layer ◀─tokio::sync::broadcast::Receiver<OutboundAgentMessage>── orchestrator
 ```
 
 - The binary creates both channel pairs and hands the orchestrator its ends.
@@ -143,8 +57,6 @@ WebSocket layer ◀─tokio::sync::mpsc::Receiver<OutboundAgentMessage>── or
 - Outbound messages arrive on the broadcast receiver. The WebSocket layer
   serializes them into `{ "type": "message", ... }` JSON and writes to the
   WebSocket sink.
-- M2.2 ships with a placeholder responder task (echo) behind the same
-  channels; M2.3a replaces it with the real `iskin_core` orchestrator.
 - `iskin_core` never depends on axum/WebSocket (W3). It only sees the channels.
 
 ## Message store
@@ -158,26 +70,8 @@ session's working state. Disk is used only for persistence:
 - **WebSocket chat history** is derived from the session transcript,
   not stored separately.
 
-See [session-structure.md §2](../concepts/session-structure.md#2-transcript-persistence)
+See [session-structure.md §2](../../concepts/session-structure.md#2-transcript-persistence)
 for the full persistence model.
-
-`Message` is an internal struct (not exposed over channels — it is the
-store-only representation):
-
-```rust
-struct Message {
-    id: u64,           // monotonic, per-session
-    text: String,
-    role: Role,        // User | Iskin
-    ts: i64,           // Unix seconds
-}
-```
-
-Each incoming `send` is persisted to the store (role = `User`) before being
-forwarded to the orchestrator. Each outbound agent response is persisted
-(role = `Iskin`) before being broadcast to the WebSocket clients.
-
-Later: JSON file on disk with atomic writes (write `.tmp` → rename to `.json`).
 
 ## CLI flags
 
@@ -209,7 +103,7 @@ iskin --config <path>       # override path to folders-config.json
 
 4. Send { "type": "send", "text": "хелло" }
    Expect: { "type": "message", "role": "user", "text": "хелло" }
-   Expect: { "type": "message", "role": "iskin", "text": ... }  // echo or real response
+   Expect: { "type": "message", "role": "iskin", "text": ... }
 
 5. Send { "type": "history", "limit": 20 }
    Expect: { "type": "history", "messages": [user msg, agent msg] }

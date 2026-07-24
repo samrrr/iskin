@@ -39,7 +39,8 @@ WebSocket protocol, user interface.
 
 | File | What |
 |---|---|
-| [`api-contract.md`](specs/api/api-contract.md) | WebSocket API contract (server ↔ Web UI) |
+| [`api-contract.md`](specs/api/api-contract.md) | WebSocket API contract — endpoint, protocol, channels, test flow |
+| [`messages.md`](specs/api/messages.md) | Message catalog — every `{type}` sent between server and UI |
 | [`user-interface.md`](specs/api/user-interface.md) | Communication interface — M1 (file) and M2+ (WebSocket) |
 
 ### Tools
