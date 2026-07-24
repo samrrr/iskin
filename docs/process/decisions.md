@@ -26,6 +26,14 @@ records the original decision.
 - A type/trait used by >1 crate lives in `iskin_types`.
 - Underscores everywhere (`iskin_types`, not `iskin-types`).
 
+## D3 — Storage: JSON on disk (2026-07-16) — REMOVED 2026-07-21
+
+Superseded. Fact-based storage approach removed from architecture.
+
+## D4 — Entity-graph relations (2026-07-16) — REMOVED 2026-07-21
+
+Superseded. Entity graph tied to fact model, removed with it.
+
 ## D5 — Configuration: folders-config.json (2026-07-16, updated 2026-07-24)
 
 **Decision:** Directory layout declared in `bin/folders-config.json`
