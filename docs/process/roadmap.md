@@ -52,7 +52,7 @@ End-to-end: API → conversation → main → impl → response. Same hello-worl
 
 ✅ DONE: `f8f95f1` (M2.4a plan graph model), `42d4dde` (M2.4b Planner), fixes `19e6fb1`, `766bd8d`
 
-Implemented as the plan graph, not the flat step list below. Now superseded by [multi-stage planning architecture](../specs/state/planning-architecture.md).
+Implemented as the plan graph, not the flat step list below. Now superseded by [multi-stage planning architecture](../specs/state/architecture.md).
 
 Session stops being dumb. Receives intent → calls LLM → builds a `Plan` (list of steps).
 Spawns Impl per step (sequential initially). Collects results. Decides: done / failed.
@@ -103,7 +103,7 @@ multi-stream orchestrator, intent decomposition.
 
 ## Milestone 4 — Planning Architecture Implementation
 
-Status: 📋 PLANNED (2026-07-21). Design: [`planning-architecture.md`](../specs/state/planning-architecture.md).
+Status: 📋 PLANNED (2026-07-21). Design: [`architecture.md`](../specs/state/architecture.md).
 
 ### M4.1 — Remove old planner, wire Stage 0–5 pipeline
 

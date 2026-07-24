@@ -1,7 +1,7 @@
 # Stage 5 — Cleanup
 
 Status: 📋 DESIGN (2026-07-21).
-Part of: [Planning Architecture](planning-architecture.md).
+Part of: [Planning Architecture](architecture.md).
 Diagram: [stage5-flow.html](../diagrams/stage5-flow.html).
 
 ## Purpose

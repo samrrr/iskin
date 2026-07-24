@@ -1,7 +1,7 @@
 # Stage 0 — Initial Plan Formation
 
 Status: 📋 DESIGN (2026-07-20).
-Part of: [Planning Architecture](planning-architecture.md).
+Part of: [Planning Architecture](architecture.md).
 Diagram: [stage0-flow.html](../diagrams/stage0-flow.html).
 
 ## Purpose

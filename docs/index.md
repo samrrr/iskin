@@ -54,7 +54,7 @@ Multi-stage planning pipeline.
 
 | File | What |
 |---|---|
-| [`planning-architecture.md`](specs/state/planning-architecture.md) | Overview, pipeline, validation rules |
+| [`architecture.md`](specs/state/architecture.md) | Overview, pipeline, validation rules |
 | [`stage-0.md`](specs/state/stage-0.md) | Stage 0 — initial dialogue, free-form plan formation |
 | [`stage-1.md`](specs/state/stage-1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
 | [`stage-2.md`](specs/state/stage-2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |

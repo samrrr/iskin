@@ -1,7 +1,7 @@
 # Stage 1 — Strategy Generation
 
 Status: 📋 DESIGN (2026-07-20).
-Part of: [Planning Architecture](planning-architecture.md).
+Part of: [Planning Architecture](architecture.md).
 Diagram: [stage1-flow.html](../diagrams/stage1-flow.html).
 
 ## Purpose

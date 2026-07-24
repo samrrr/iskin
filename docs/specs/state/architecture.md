@@ -3,6 +3,26 @@
 Status: 📋 DESIGN (2026-07-20).
 Replaces: single-pass Planner (`iskin_core::planner`, M2.4b).
 
+## Agent State Model
+
+The agent has a **state** — the current planning stage it occupies.
+
+- At any moment, the agent is in **exactly 0 or 1** state.
+- A **transition** between states lasts under **100 ms** — it is a
+  pure data handoff, not a long-running operation.
+- The agent starts at **stage 0**.
+
+```
+  ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐
+  │Stage 0│ → │Stage 1│ → │Stage 2│ → │Stage 3│ → │Stage 4│ → │Stage 5│
+  └───────┘   └───────┘   └───────┘   └───────┘   └───────┘   └───────┘
+       ↑                                                           │
+       └─────────────────── abort ─────────────────────────────────┘
+```
+
+Transitions (→) are fast data transformations — the output of one stage
+becomes the input of the next. Abort returns to stage 0 from any stage.
+
 ## Motivation
 
 Current planner makes one LLM call and produces a flat linear plan. This is fragile:

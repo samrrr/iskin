@@ -1,7 +1,7 @@
 # Stage 3 — Final Plan Verification
 
 Status: 📋 DESIGN (2026-07-20).
-Part of: [Planning Architecture](planning-architecture.md).
+Part of: [Planning Architecture](architecture.md).
 Diagram: [stage3-flow.html](../diagrams/stage3-flow.html).
 
 ## Purpose

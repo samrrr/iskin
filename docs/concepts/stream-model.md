@@ -2,7 +2,7 @@
 
 Status: ✅ IMPLEMENTED (M2.3–M2.9, complete 2026-07-17).
 Stream execution: `run_one_step()` model (M3+, `session-structure.md`).
-Planning: replaced by [multi-stage architecture](../specs/state/planning-architecture.md).
+Planning: replaced by [multi-stage architecture](../specs/state/architecture.md).
 
 ## Agent Identity
 
@@ -55,7 +55,7 @@ The control stream. **Never executes actions.** Has no ability to read files, wr
 
 Responsibilities:
 - Receives intent from the conversation session
-- Runs the planning pipeline (Stages 0–5, see [`planning-architecture.md`](../specs/state/planning-architecture.md))
+- Runs the planning pipeline (Stages 0–5, see [`architecture.md`](../specs/state/architecture.md))
 - Stage 4: orchestrates implementation sessions to execute plan items
 - Receives reports from implementation sessions
 - Decides: plan succeeded → report to user; plan failed → analyze why → report to user
