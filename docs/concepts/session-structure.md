@@ -77,7 +77,7 @@ Session {
     pinned_data:         Vec<PinnedData>,   // immutable context: plans, files, instructions
     messages:            Vec<Message>,      // the transcript
 
-    // Persistence (path derived from config.data_dir + session_id)
+    // Persistence (path: storage/state/sessions/{session_id}/)
     next_message_index:  u64,              // index of the NEXT message
     transcript_file_index: u64,            // current transcript file (0, 1, 2...)
 }
@@ -161,7 +161,7 @@ The `error` field is a human-readable explanation, e.g.:
 ### 2.1 Directory Layout
 
 ```
-{config.data_dir}/sessions/{session_id}/
+storage/state/sessions/{session_id}/
 ├── index.json              # current metadata (prompt, latest file, pinned)
 ├── transcript-000.json     # { "messages": [System(prompt), Compaction("session start"), …] }
 ├── transcript-001.json     # { "messages": [System(prompt), Compaction(summary), …] }

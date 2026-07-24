@@ -51,37 +51,36 @@ Superseded. Fact-based storage approach removed from architecture.
 
 Superseded. Entity graph tied to fact model, removed with it.
 
-## D5 — Configuration strategy: hybrid (global paths + DI for LLM settings) (2026-07-16, decided)
+## D5 — Configuration: folders-config.json binds the three root directories (2026-07-16, updated 2026-07-24)
 
-**Decision:** Configuration is split into two categories with different access strategies:
+**Decision:** The three root directories are declared in `bin/folders-config.json`:
 
-1. **Infrastructure paths** (`workspace_root`, `data_dir`, `prompts_dir`) — global `LazyLock<WorkspacePaths>` in `iskin_config` crate. Force-initialized in `main()` before creating any components. Accessed via `iskin_config::paths()`.
+```json
+{
+  "storage_path": "../storage",
+  "workspace_path": "../workspace"
+}
+```
 
-2. **Per-layer LLM settings** (`model`, `thinking`, `temperature` for core/monitor) — `Arc<LayerSettings>`, passed through constructors (dependency injection). `AllLayerSettings` and `Limits` are loaded in `main()` and passed to `iskin_core::Core::new()`.
+Paths are resolved relative to `bin/`. This is the single configuration file
+for directory binding — no other config files control paths.
 
-Config structures are defined in `iskin_types::config` (W1: used by >1 crate): `WorkspacePaths`, `LayerSettings`, `AllLayerSettings`, `Limits`, `RawConfig`, `ConfigError`.
+Per-layer LLM settings (`model`, `thinking`, `temperature`) are passed through
+constructors as `Arc<LayerSettings>` (dependency injection). These are loaded
+from `storage/config/api.json` (merged with optional `config.json.user`).
 
 **Rationale:**
-- **Parallel streams:** architecture requires different reasoning streams to use different models (expensive for main reasoning, cheap for exploration, minimal for monitors). Global singleton gives one value per layer — not enough. DI allows `iskin_core` to create `DeepSeekCaller` with arbitrary `LayerSettings` per stream.
-- **Paths are true infrastructure:** `workspace_root` does not vary between streams or layers. Passing it through 5+ constructors is boilerplate without engineering benefit. Global `LazyLock` with forced init in `main()` gives convenience without losing error control.
-- **Testing:** per-layer LLM settings must be substitutable in tests (different temperature/model for prompt formatting checks). Global singleton would require env var + `#[serial]`, breaking test parallelism. DI solves this naturally.
-- **CFM (P7):** explicit `Arc<LayerSettings>` in constructor signatures makes the dependency visible. `LazyLock<WorkspacePaths>` for paths is an acceptable compromise.
-- **Fail-fast (P17):** config loading + validation happen in `main()` before creating components. On error — `process::exit(1)` with human-readable message and hint (`iskin init`).
+- **Parallel streams:** architecture requires different reasoning streams to use different models. DI allows `iskin_core` to create callers with arbitrary `LayerSettings` per stream.
+- **Paths are genuine infrastructure:** `storage_path` and `workspace_path` do not vary between streams. A single JSON file in `bin/` is sufficient.
+- **Testing:** per-layer LLM settings must be substitutable in tests. DI solves this naturally.
+- **Fail-fast (P17):** config loading + validation happen before creating components. On error — `process::exit(1)` with human-readable message.
 
 **Consequence:**
-- New crate `iskin_config` (depends only on `iskin_types`), containing global `LazyLock<WorkspacePaths>`.
-- `iskin_env` depends on `iskin_config` for path access.
-- `iskin_llm` does NOT depend on `iskin_config` — it receives `Arc<LayerSettings>` via constructor.
-- `iskin_core::Core::new()` takes 2 params: `Arc<AllLayerSettings>` and `Arc<Limits>`. Internally ~25 lines distribute settings to components.
-- If mutable settings are needed later: LLM part migrates to `Arc<RwLock<LayerSettings>>` or `tokio::watch`; infrastructure part stays unchanged.
+- `bin/folders-config.json` is the only mutable file in `bin/`.
+- `iskin_llm` does NOT depend on path config — it receives `Arc<LayerSettings>` via constructor.
+- `iskin_core::Core::new()` takes `Arc<AllLayerSettings>` and `Arc<Limits>`.
 
 **Mechanics:**
-- Uses `std::sync::LazyLock` (Rust 1.80+, no external crates). No Mutex needed — settings are immutable after init.
-- Loading: `serde_json` from JSON file. Validation (P16): temperature bounds [0.0, 2.0], non-empty model names, directory existence checks.
+- `serde_json` from JSON file. Validation: directory existence checks for `storage_path` and `workspace_path` at startup.
 
-**Alternatives considered:**
-- Full global singleton (Option A): rejected — blocks per-stream LLM variation, breaks test isolation, hides dependencies.
-- Pure DI even for paths (Option B): rejected — paths are genuinely global, boilerplate without benefit.
-- Env variables instead of config file: rejected — 20+ fields unreadable as env vars. JSON file is single source of truth.
-
-**See also:** `docs/specs/config-strategy.md` — full analysis (1105 lines, 12 criteria, code sketches).
+**See also:** `docs/specs/storage.md` — full directory layout.
