@@ -62,6 +62,12 @@ Multi-stage planning pipeline.
 | [`stage-4.md`](specs/state/stage-4.md) | Stage 4 — plan execution (orchestrator + impl sessions per item) |
 | [`stage-5.md`](specs/state/stage-5.md) | Stage 5 — cleanup (review code for LLM artifacts, fix) |
 
+### Web UI
+
+| File | What |
+|---|---|
+| [`ui.md`](specs/webui/ui.md) | WebUI design: two tabs (stage view + sessions list) |
+
 ## Process
 
 Roadmap, milestones, decisions, and engineering plans.
