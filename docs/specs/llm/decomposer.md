@@ -1,6 +1,8 @@
 # Decomposer — Two-Stage Intent Understanding
 
 Stage 1: ASSESS the user message against concrete criteria.
+
+Prompt: [`prompts/decomposer.md`](../../prompts/decomposer.md).
 Stage 2: DECIDE — clarify the intent, or forward to Session for planning.
 
 ## Stage 1 — Assessment (LLM call)

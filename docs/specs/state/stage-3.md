@@ -4,6 +4,8 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage3-flow.html](stage3-flow.html).
 
+Prompts: [`prompts/stage-3-verify.md`](../../../prompts/stage-3-verify.md).
+
 ## Purpose
 
 Before writing code, before running tests, before compilation — verify each

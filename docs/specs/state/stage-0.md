@@ -4,6 +4,8 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage0-flow.html](stage0-flow.html).
 
+Prompts: [`prompts/stage-0-dialogue.md`](../../../prompts/stage-0-dialogue.md).
+
 ## Purpose
 
 Before any automatic strategy exploration, the user forms a baseline plan

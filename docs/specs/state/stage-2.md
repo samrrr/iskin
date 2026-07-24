@@ -4,6 +4,8 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage2-flow.html](stage2-flow.html).
 
+Prompts: [`prompts/stage-2-architect.md`](../../../prompts/stage-2-architect.md), [`prompts/stage-2-concretize.md`](../../../prompts/stage-2-concretize.md), [`prompts/review.md`](../../../prompts/review.md), [`prompts/fix.md`](../../../prompts/fix.md).
+
 ## Purpose
 
 Take a selected strategy from Stage 1 and expand it into atomic sub-items
