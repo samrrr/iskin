@@ -105,12 +105,33 @@ multi-stream orchestrator, intent decomposition.
 
 Status: 📋 PLANNED (2026-07-21). Design: [`architecture.md`](../specs/state/architecture.md).
 
-### M4.1 — Remove old planner, wire Stage 0–5 pipeline
+### M4.1 — Foundation: align code with new docs
 
+**Config & paths:**
+- Replace `WorkspacePaths` (4 fields: config_dir, data_dir, project_dir, prompts_dir)
+  with `FoldersConfig` (2 fields: storage_path, workspace_path) loaded from `bin/folders-config.json`
+- Replace `config.user` (api_key, data_dir, project_dir) with `storage/config/api.json` (provider, api_key) + optional `config.json.user` merge
+- Remove CLI `--workspace` flag; `--config` now overrides path to `folders-config.json`
+- Remove `--demo` CLI flag
+- Remove `iskin_config::paths()` global `Mutex<Option<WorkspacePaths>>` — replace with `static` constants set in `main()`
+- Remove `force_init_paths`, `force_reset_paths`, `PathGuard`, `PATH_LOCK`
+
+**Session model:**
+- Add `only_ram: bool` to `SessionConfig` — when true, flush and compaction are no-ops
+- Update session persistence path from `{data_dir}/sessions/` to `storage_path/state/sessions/`
+- Remove `session_registry` parameter from `run_one_impl_step` / `spawn_impl_loop`
+
+**Planner removal:**
 - Delete `iskin_core::planner` (M2.4b single-pass planner)
-- Delete `plan-model.md` remnants from types (`PlanNode`, `PlanLeaf`, `PlanGroup`, `PlanEdge`)
-- Wire Stage 0 → 1 → 2 → 3 → 4 → 5 entry points in orchestrator
-- Each stage produces its output format, passes to the next
+- Delete `PlanNode`, `PlanLeaf`, `PlanGroup`, `PlanEdge` from `iskin_types`
+- Remove `planner`, `intent_decomposer`, `two_stage_decomposer` from `OrchestratorComponents`
+
+**LLM settings (future):**
+- `AllLayerSettings` (5 layers: ingress, selector, core, recorder, monitor) — not yet replaced;
+  leave as-is until per-stage LLM settings are specified
+
+**Prompt build:**
+- Update `build.rs` to copy `prompts/` → `bin/prompts/` during build
 
 ### M4.2 — Stage 0: Initial dialogue
 
