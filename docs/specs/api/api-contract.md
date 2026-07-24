@@ -73,9 +73,10 @@ that only speak the chat protocol simply ignore these frame types.
 { "type": "stream_created", "stream_id": "impl_s1", "label": "Write main.rs", "stream_type": "impl" }
 ```
 
-A new stream exists. `stream_type` is `"conversation"`, `"main"`, or
-`"impl"`. Long-lived streams (`conversation`, `main`) are created at server
-start; implementation sessions (`impl_<leaf-id>`) appear per plan leaf.
+A new stream exists. `stream_type` is an opaque string tag set by the
+creating stage (e.g., `"conversation"`, `"main"`, `"impl"`, `"strategy"`,
+`"review"`, `"verification"`). Stages define their own types — there is
+no fixed enum.
 
 ```
 { "type": "stream_status", "stream_id": "impl_s1", "status": "completed", "summary": "3 tests pass" }

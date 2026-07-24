@@ -111,29 +111,29 @@ The model sees this in its next `messages` and self-corrects.
 | Tool | Arguments | Description |
 |------|-----------|-------------|
 | `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. Conversation: `kind` = `"new_task"` / `"modify_current"`. Impl: `status` = `"solved"` / `"need_info"` / `"failed"`. |
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id. MAIN SESSION ONLY. |
-| `create_plan` | `goal: String (required)` | Create a plan from an intent. MAIN SESSION ONLY. |
-| `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session. MAIN SESSION ONLY. |
-| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error. MAIN SESSION ONLY. |
-| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. IMPL SESSION ONLY. |
-| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. IMPL SESSION ONLY. |
-| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist. IMPL SESSION ONLY. |
-| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. IMPL SESSION ONLY. |
-| `delete` | `path: Path (required)` | Delete a file (moves to trash). Fails if file doesn't exist. IMPL SESSION ONLY. |
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id.. |
+| `create_plan` | `goal: String (required)` | Create a plan from an intent.. |
+| `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session.. |
+| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error.. |
+| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines.. |
+| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting.. |
+| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist.. |
+| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command.. |
+| `delete` | `path: Path (required)` | Delete a file (moves to trash). Fails if file doesn't exist.. |
 
-### 3.2 Tool Availability Matrix
+### 3.2 Tool Availability
 
-| Tool | Conversation | Main | Impl |
-|------|:---:|:---:|:---:|
-| `report_to_main` | ✅ | ❌ | ✅ |
-| `send_message` | ❌ | ✅ | ❌ |
-| `create_plan` | ❌ | ✅ | ❌ |
-| `spawn_impl` | ❌ | ✅ | ❌ |
-| `sleep` | ❌ | ✅ | ❌ |
-| `read` | ❌ | ❌ | ✅ |
-| `write` | ❌ | ❌ | ✅ |
-| `edit` | ❌ | ❌ | ✅ |
-| `run_command` | ❌ | ❌ | ✅ |
+Which tools are available to a session is **not** determined by a fixed
+matrix. Instead:
+
+- The **stage** that creates a session sets its `system_prompt` and
+  registers the set of tools available to it at creation time.
+- Tool availability is part of the session's identity — defined by the
+  stage code, not by a global lookup table.
+
+For how stages define session types and their tools, see
+[`stream-model.md`](../../concepts/stream-model.md) and
+[`architecture.md`](../state/architecture.md).
 | `delete` | ❌ | ❌ | ✅ |
 
 Rules:
