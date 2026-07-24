@@ -1,39 +1,56 @@
 # Стратегия хранения настроек IskIn
 
-Дата: 2026-07-16
-Статус: принято (D5 — hybrid, 2026-07-16, см. ../process/decisions.md)
+Дата: 2026-07-16. Обновлено: 2026-07-24.
+Статус: упрощено — `config.json` переехал в `storage/config/`.
 
 ## Постановка задачи
 
-IskIn нуждается в хранилище настроек, загружаемом один раз при старте из JSON-файла. Настройки включают:
+Конфигурация живёт в `storage/config/`:
 
-| Категория | Поля | Потребители |
-|---|---|---|
-| LLM-настройки по слоям | `model_name`, `thinking_level`, `temperature` для каждой роли: `core`, `monitor` | `iskin_core`, `iskin_llm` |
-| Пути | `workspace_root`, `prompts_dir` | `iskin_env` |
-| Лимиты | `max_response_tokens` | `iskin_llm` |
+```
+storage/config/
+├── api.json           ← провайдер + API-ключ (дефолт)
+└── config.json.user   ← опциональный пользовательский оверрайд
+```
 
-**Жёсткое ограничение:** настройки иммутабельны на время жизни процесса. Загружаются один раз из JSON, никогда не мутируют.
+- **`api.json`** — поставляется с приложением, содержит `provider` и `api_key`.
+- **`config.json.user`** — создаётся пользователем, мержится поверх `api.json`
+  при старте. Ключи из `config.json.user` заменяют соответствующие ключи в `api.json`.
+  Никогда не пишется агентом.
+
+Пути к директориям объявлены в `bin/folders-config.json`:
+
+```json
+{
+  "storage_path": "../storage",
+  "workspace_path": "../workspace"
+}
+```
+
+Жёсткое ограничение: настройки иммутабельны на время жизни процесса.
 
 ### Конфигурационный файл (ожидаемая структура)
 
 ```json
+// storage/config/api.json
 {
-  "workspace": {
-    "root": "/home/node/.iskin",
-    "prompts_dir": "prompts"
-  },
-  "layers": {
-    "core":         { "model": "deepseek-v4-pro", "thinking": "high", "temperature": 0.4 },
-    "monitor":      { "model": "deepseek-flash",   "thinking": "off",  "temperature": 0.0 }
-  },
-  "limits": {
-    "max_response_tokens": 4096
-  }
+  "provider": "deepseek",
+  "api_key": "***"
 }
 ```
 
-**Ключевое наблюдение:** `monitor` использует `deepseek-flash` — дешёвую быструю модель, в то время как `core` использует `deepseek-v4-pro` с `thinking: "high"`. Разные слои системы имеют *разные LLM-настройки*. Это не просто «настройки по умолчанию» — это *per-role конфигурация*, критичная для архитектуры параллельных потоков.
+```json
+// storage/config/config.json.user (опционально)
+{
+  "api_key": "sk-my-key"
+}
+```
+
+Пути — в `bin/folders-config.json` (см. выше).
+LLM-настройки слоёв (model, thinking, temperature) — специфицируются отдельно
+в planning-architecture (пока не утверждены в новой схеме).
+
+Старая модель конфига (до упрощения):
 
 ---
 
