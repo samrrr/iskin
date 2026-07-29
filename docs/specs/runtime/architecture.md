@@ -1,6 +1,7 @@
 # IskIn Architecture — Component Map
 
-**Language: Rust.** The project is implemented in pure Rust — no Python sidecars, no external orchestration frameworks.
+**Language: Rust.** The project is implemented in pure Rust — no Python
+sidecars, no external orchestration frameworks.
 
 **Runtime shape: session-based.** Internally IskIn runs as multiple
 **sessions** — each with its own transcript, tools, and system prompt.
@@ -9,11 +10,13 @@ See [`stream-model.md`](../../concepts/stream-model.md).
 
 ## Architecture
 
-The LLM is not the architecture — it executes within it. Transcripts are the working memory.
+The LLM is not the architecture — it executes within it. Transcripts are
+the working memory.
 
 ### LLM as a State Transition Function
 
-**What:** The LLM receives: (transcript, current goal, available actions). It outputs: (chosen action, expected new state). It does not chat.
+**What:** The LLM receives: (transcript, current goal, available actions).
+It outputs: (chosen action, expected new state). It does not chat.
 
 **Input structure (typed, not prose):**
 ```
@@ -29,7 +32,7 @@ Available actions: [read_file, edit_file, exec_command, ...]
 ```
 Action: read_file
 Target: src/types.rs, line 40-45
-Expected new state: build.rs shows the mismatch between old type name and new definition
+Expected new state: build.rs shows the mismatch
 ```
 
 **Why this is simpler than chat:**
@@ -37,63 +40,31 @@ Expected new state: build.rs shows the mismatch between old type name and new de
 - Structured input means LLM doesn't waste tokens parsing history
 - Expected new state enables verification
 
-### Parallel Reasoning Streams
+### Session-Based Execution
 
-**Implemented as session-based streams — see [`stream-model.md`](../../concepts/stream-model.md) for details.**
+All work happens in **sessions** — data + `run_one_step()`. Sessions are
+created by planning stages (0–5). Each session runs one LLM call + one
+tool execution per step. See [`session-structure.md`](../../concepts/session-structure.md).
 
-**What:** Multiple LLM calls run in parallel on different sub-tasks. Each stream has its own context, sub-goal, and state.
-
-**Orchestration:**
-| Component | Role |
-|---|---|
-| **Goal Decomposer** | Breaks main goal into sub-goals, identifies dependencies |
-| **Stream Spawner** | Creates isolated reasoning streams with per-stream context |
-
-**Existing projects:**
-| Project | Key Feature |
-|---|---|
-| **NEXUS** | Chief of Staff pattern, 40-60% timeline compression via parallelism |
-| **OpenSwarm** | Local orchestrator for agent swarms, monitoring + coordination |
-
-**Design decision:** own tokio-based orchestrator (tasks + channels). Borrow NEXUS's Chief-of-Staff pattern for goal decomposition and stream dispatch.
-
-### Monitor LLMs
-
-**What:** Separate LLM calls watch each reasoning stream. They receive stream state and decide: merge, continue, or kill.
-
-**Monitor decisions:**
-- **Merge:** stream produced a useful result → integrate into main state
-- **Continue:** stream is progressing, no issues → let it run
-- **Kill:** stream is stuck, looping, hallucinating, or diverged → terminate, log why
-
-**Monitor input:**
-```
-Stream ID: stream_3
-Sub-goal: "Find all references to deprecated function do_thing()"
-Current state: 2 files scanned, 0 references found, scanning 3rd file
-Last 3 actions: read_file(x), read_file(y), read_file(z)
-Time elapsed: 12s
-```
-
-**Monitor output:**
-```
-Decision: Continue
-Reason: Consistent progress pattern. All actions are read-only, relevant to goal.
-```
-
-**Key insight:** The monitor is a lightweight LLM call — it doesn't do the work, it evaluates whether the work is going anywhere.
-
----
+The planning pipeline is defined in [`state/architecture.md`](../state/architecture.md):
+- Stage 0: user-LLM dialogue → free-form plan
+- Stage 1: parallel strategy generation, review, ranking
+- Stage 2: code-level refinement into atomic items
+- Stage 3: verification against actual code
+- Stage 4: sequential execution of plan items
+- Stage 5: cleanup — scan for LLM artifacts
 
 ## Supporting Layers
 
 ### State Machine
-Intent-based routing (idea from Agento): each state = specific intent with its own prompt, context, tools, and LLM settings. The agent doesn't "figure out" what state it's in — the state machine determines it. Implemented as Rust enums + match dispatch.
+
+Intent-based routing: each state = specific intent with its own prompt,
+context, tools, and LLM settings. Implemented as Rust enums + match dispatch.
 
 ### Runtime
-Custom Rust runtime on **tokio**: async tasks for reasoning streams, channels for stream↔monitor communication.
 
----
+Custom Rust runtime on **tokio**: async tasks for sessions,
+channels for inter-session communication.
 
 ## Rust Stack
 
@@ -105,22 +76,23 @@ Custom Rust runtime on **tokio**: async tasks for reasoning streams, channels fo
 
 ## Workspace Layout (cargo workspace)
 
-Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no dash/underscore conversion.
+Crate names use underscores everywhere.
 
 | Crate | Role |
 |---|---|
-| `iskin_types` | Shared vocabulary: `Action`, `Transition`, `StreamState`; traits: `LlmCaller`, `Environment`, `ToolExecutor`. Zero IO, zero logic. |
-| `iskin_llm` | LLM caller: DeepSeek client, prompt templates, typed-response parsing, retry/timeout. Pure transport — doesn't know why it's called. |
-| `iskin_env` | Environment representative (observation only): files, system, installed programs, running processes. Read-only. |
-| `iskin_tools` | Action executor (mutations): read/write files, run commands, network. Receives `Action`, returns result. All world-mutating code and its safety policy live here. |
-| `iskin_session` | Session model: `Session`, `Message`, `MessageVariant`, `Transcript`, multi-file rotation, compaction, `AutoSaveTranscript`, `SessionRegistry` |
-| `iskin_prompts` | System prompts: stored in repo `prompts/`, copied to `bin/prompts/` during build; loaded by sessions via `SystemPrompts` struct |
+| `iskin_types` | Shared vocabulary: `Action`, `Transition`, `SessionKind`, `StepResult`; traits: `LlmCaller`, `ToolExecutor`. Zero IO, zero logic. |
+| `iskin_llm` | LLM caller: DeepSeek client, prompt templates, response parsing, retry/timeout. Pure transport. |
+| `iskin_env` | Environment representative: files, system, installed programs. Read-only. |
+| `iskin_tools` | Action executor: read/write files, run commands. All mutations + safety policy live here. |
+| `iskin_session` | Session model: `Session`, `Message`, `Transcript`, multi-file rotation, compaction, `SessionRegistry` |
+| `iskin_prompts` | System prompts: stored in repo `prompts/`, copied to `bin/prompts/` during build |
 | `iskin_config` | Configuration: reads `bin/folders-config.json`, resolves storage and workspace paths |
-| `iskin_logger` | Structured logging: file + stderr, `iskin_logger::log!()` macro |
-| `iskin_core` | Assembler: main loop, state machine, goal decomposition, parallel stream spawning, monitors, expected-vs-actual state verification. Wires everything through `iskin_types` traits. |
+| `iskin_logger` | Structured logging |
+| `iskin_core` | Assembler: orchestrator, session spawning, planning pipeline entry points |
 | `iskin` (bin) | Thin entry: config, CLI, starts `iskin_core` |
 
-**Boundary rule:** `iskin_env` observes, `iskin_tools` acts. `iskin_llm` doesn't know about project structure (transport only). All knowledge of the whole lives in `iskin_core`.
+**Boundary rule:** `iskin_env` observes, `iskin_tools` acts. `iskin_llm`
+doesn't know about project structure (transport only).
 
 **Dependencies (strictly downward, no cycles):**
 - `iskin` → `iskin_core`
@@ -131,22 +103,8 @@ Crate names use underscores everywhere (`Cargo.toml`, directory, code) — no da
 - `iskin_llm` → `iskin_types`
 - everything → `iskin_types`
 
-**Type placement rule:** a type or trait used by more than one crate lives in `iskin_types`; a type used by one crate stays private to that crate. No re-exports (`pub use iskin_types::...` from other crates is forbidden) — every shared type has exactly one canonical import path.
+**Type placement rule:** a type or trait used by more than one crate
+lives in `iskin_types`. No re-exports — one canonical import path per type.
 
-**Split rule:** a module graduates to its own crate only when it has a stable trait boundary and more than one consumer.
-
-## Build Order
-
-Milestone 1: **single stream, no parallelism, no monitors** — transcript → typed transition → action. This validates the core hypothesis with minimal code. Parallel streams and monitors are added once the single stream works.
-
-## Component Map
-
-| Component | Implementation | Idea source |
-|---|---|---|
-| LLM Interface | `iskin_llm`, typed state transition (serde) | — |
-| Environment Observation | `iskin_env`, read-only | — |
-| Action Execution | `iskin_tools`, mutations + safety policy | — |
-| Parallel Streams | `iskin_core`, tokio tasks | NEXUS (Chief of Staff) |
-| Stream Monitor | `iskin_core`, lightweight LLM call | — |
-| State Machine | `iskin_core`, Rust enums + match dispatch | Agento (intent routing) |
-| Runtime | custom, tokio | — |
+**Split rule:** a module graduates to its own crate only when it has
+a stable trait boundary and more than one consumer.
