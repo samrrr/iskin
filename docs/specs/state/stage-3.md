@@ -120,7 +120,7 @@ ai_zz_plan_back_to_conversation
 - Contains underscores and uncommon letter combinations
 - Only recognized when it's the **entire message** (no other text)
 
-When received: plan is discarded, user returns to Conversation to
+When received: plan is discarded, user returns to Stage 0 dialogue to
 reformulate their intent from scratch.
 
 ### Step 3: Final Presentation
@@ -132,7 +132,7 @@ the final verified plan is presented to the user.
 |------------|-------------|
 | **Accept as-is** | → Execution (impl sessions begin) |
 | **Modify** | User edits the plan directly → re-verify → present again |
-| **Full abort** | Plan discarded → return to Conversation |
+| **Full abort** | Plan discarded → return to Stage 0 dialogue |
 
 The user has now seen the plan at three levels (strategy → detail → code-verified)
 and makes the final call before implementation begins.
