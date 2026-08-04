@@ -15,14 +15,17 @@ use std::sync::{Arc, Mutex};
 use clap::Parser;
 use serde::Deserialize;
 
+use iskin_core::intent::IntentDecomposer;
 use iskin_core::orchestrator::OrchestratorComponents;
+use iskin_core::planner::Planner;
 use iskin_env::Env;
 use iskin_llm::cache::CacheLayer;
 use iskin_llm::DeepSeekClient;
+use iskin_memory::WorldModel;
 use iskin_prompts::SystemPrompts;
 use iskin_tools::ToolExecutorImpl;
-use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
-use iskin_types::traits::{IskinError, LlmRequest, ToolExecutor};
+use iskin_types::config::{LayerSettings, Limits, ThinkingLevel, WorkspacePaths};
+use iskin_types::traits::{FactStore, IskinError, LlmCaller, LlmRequest, ToolExecutor};
 
 /// Log file name for the process-wide iskin_logger. Resolved against
 /// the data directory at init time, so later `set_current_dir` calls
@@ -30,6 +33,12 @@ use iskin_types::traits::{IskinError, LlmRequest, ToolExecutor};
 const LOG_FILE_NAME: &str = "iskin.log";
 /// Maximum pipeline iterations before giving up on the goal.
 const MAX_STEPS: usize = 8;
+
+/// Hardcoded demo goal.
+const GOAL_STATEMENT: &str = "Create a Rust hello world program in the current directory. \
+     Write Cargo.toml and src/main.rs (paths relative to the project directory, \
+     one write action per file). Then run `cargo build` with RunCommand \
+     to verify it compiles. Once the build has succeeded, respond with report_to_main.";
 
 // ── CLI ──────────────────────────────────────────────────────────────────
 
@@ -40,13 +49,22 @@ const MAX_STEPS: usize = 8;
     about = "Cognitive architecture agent"
 )]
 struct Cli {
-    /// Path to config.user JSON file.
+    /// Workspace (config) directory. Data and project directories
+    /// default relative to it, overridable in config.user.
+    #[arg(long, default_value = ".")]
+    workspace: String,
+
+    /// Path to config.user JSON file (demo requires an API key).
     #[arg(long)]
     config: Option<String>,
 
-    /// WebSocket server port (default 8080).
+    /// WebSocket server port (default 8080). Only used in server mode.
     #[arg(long, default_value = "8080")]
     port: u16,
+
+    /// Run the M1 hardcoded demo pipeline (hello-world project).
+    #[arg(long)]
+    demo: bool,
 }
 
 // ── Demo types (unchanged from M1) ───────────────────────────────────────
@@ -103,10 +121,10 @@ async fn main() {
         }
     };
 
-    // Resolve directories from current directory and UserConfig overrides.
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let data_dir = cwd.join(&user_config.data_dir);
-    let project_dir = cwd.join(&user_config.project_dir);
+    // Resolve directories from CLI --workspace and UserConfig overrides.
+    let config_dir = resolve_config_dir(cli.workspace.as_str());
+    let data_dir = config_dir.join(&user_config.data_dir);
+    let project_dir = config_dir.join(&user_config.project_dir);
 
     // Create data_dir up front so the log file can be written.
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
@@ -117,7 +135,9 @@ async fn main() {
         std::process::exit(1);
     }
 
-    // Logger init — log file resolves to an absolute path under data_dir.
+    // Logger init — log file resolves to an absolute path under data_dir
+    // so later `set_current_dir` calls (project-directory entry) cannot
+    // displace it.
     let log_path = data_dir.join(LOG_FILE_NAME);
     let log_path_abs = log_path.canonicalize().unwrap_or_else(|_| log_path.clone());
     iskin_logger::init(log_path_abs.to_str().unwrap_or(LOG_FILE_NAME));
@@ -133,61 +153,78 @@ async fn main() {
     );
     iskin_logger::log!(
         iskin_logger::Level::Info,
-        "data_dir={} project_dir={}",
+        "config_dir={} data_dir={} project_dir={}",
+        config_dir.display(),
         data_dir.display(),
         project_dir.display(),
     );
     println!("iskin log: {}", log_path_abs.display());
 
-    let components =
-        match build_orchestrator_components(&user_config, &data_dir, &project_dir)
-        {
-            Ok(components) => components,
+    if cli.demo {
+        if let Err(error) = run_demo(&user_config, &config_dir, &data_dir, &project_dir).await {
+            eprintln!("iskin demo failed: {error} (see iskin.log for details)");
+            iskin_logger::log!(iskin_logger::Level::Error, "demo failed: {error}");
+            std::process::exit(1);
+        }
+    } else {
+        let components =
+            match build_orchestrator_components(&user_config, &config_dir, &data_dir, &project_dir)
+            {
+                Ok(components) => components,
+                Err(error) => {
+                    eprintln!(
+                        "iskin server: failed to build orchestrator: {error} \
+                     (see iskin.log for details)"
+                    );
+                    iskin_logger::log!(
+                        iskin_logger::Level::Error,
+                        "failed to build orchestrator: {error}"
+                    );
+                    std::process::exit(1);
+                }
+            };
+
+        let bind_address = format!("127.0.0.1:{}", cli.port);
+        let state = api::spawn_orchestrated_stream(components);
+        let router = api::build_router(state);
+
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "Web UI listening on http://{bind_address}"
+        );
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "WebSocket API listening on ws://{bind_address}/ws"
+        );
+
+        let listener = match tokio::net::TcpListener::bind(&bind_address).await {
+            Ok(listener) => listener,
             Err(error) => {
-                eprintln!(
-                    "iskin server: failed to build orchestrator: {error} \
-                 (see iskin.log for details)"
-                );
                 iskin_logger::log!(
                     iskin_logger::Level::Error,
-                    "failed to build orchestrator: {error}"
+                    "cannot bind {bind_address}: {error}"
                 );
                 std::process::exit(1);
             }
         };
 
-    let bind_address = format!("127.0.0.1:{}", cli.port);
-    let state = api::spawn_orchestrated_stream(components);
-    let router = api::build_router(state);
-
-    iskin_logger::log!(
-        iskin_logger::Level::Info,
-        "Web UI listening on http://{bind_address}"
-    );
-    iskin_logger::log!(
-        iskin_logger::Level::Info,
-        "WebSocket API listening on ws://{bind_address}/ws"
-    );
-    println!("Open: http://{bind_address}");
-
-    let listener = match tokio::net::TcpListener::bind(&bind_address).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            iskin_logger::log!(
-                iskin_logger::Level::Error,
-                "cannot bind {bind_address}: {error}"
-            );
-            std::process::exit(1);
-        }
-    };
-
         if let Err(error) = axum::serve(listener, router).await {
             iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
             std::process::exit(1);
         }
+    }
 }
 
 // ── Config loading ───────────────────────────────────────────────────────
+
+/// Resolve the config (workspace) directory from the CLI argument.
+fn resolve_config_dir(workspace_arg: &str) -> std::path::PathBuf {
+    if workspace_arg == "." {
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+    } else {
+        std::path::PathBuf::from(workspace_arg)
+    }
+}
 
 /// Load user settings from a config.user JSON file.
 ///
@@ -248,8 +285,12 @@ fn make_cached_llm(
     api_key: &str,
     settings: &Arc<LayerSettings>,
     cache_db: &std::path::Path,
+    log_sender: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<CacheLayer, IskinError> {
-    let inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+    let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+    if let Some(sender) = log_sender {
+        inner = inner.with_log_sender(sender.clone());
+    }
     CacheLayer::new(
         Box::new(inner),
         cache_params_from_settings(settings),
@@ -282,16 +323,22 @@ fn prepare_cache_db(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Is
 /// sandboxed to `project_dir`.
 fn build_orchestrator_components(
     user_config: &UserConfig,
+    config_dir: &std::path::Path,
     data_dir: &std::path::Path,
     project_dir: &std::path::Path,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
 
     // Create required subdirectories.
-    let prompts_dir = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("prompts");
+    let memory_dir = data_dir.join("memory");
+    let prompts_dir = config_dir.join("prompts");
 
+    std::fs::create_dir_all(&memory_dir).map_err(|error| {
+        IskinError::Env(format!(
+            "cannot create memory dir '{}': {error}",
+            memory_dir.display()
+        ))
+    })?;
     std::fs::create_dir_all(&prompts_dir).map_err(|error| {
         IskinError::Env(format!(
             "cannot create prompts dir '{}': {error}",
@@ -305,9 +352,13 @@ fn build_orchestrator_components(
         ))
     })?;
 
-    // M4.1: set static config constants (FoldersConfig in future milestones).
-    iskin_config::set_storage_path(data_dir.to_path_buf());
-    iskin_config::set_workspace_path(project_dir.to_path_buf());
+    let paths = WorkspacePaths {
+        config_dir: config_dir.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
+        project_dir: project_dir.to_path_buf(),
+        prompts_dir: prompts_dir.clone(),
+    };
+    iskin_config::init_paths(paths);
 
     let settings = Arc::new(LayerSettings {
         model: user_config.model.clone(),
@@ -316,11 +367,21 @@ fn build_orchestrator_components(
     });
     let limits = Arc::new(Limits::test_default());
 
+    // Shared channel for API interaction logs → Web UI.
+    let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    // Shared world model — also serves as the entity graph (WorldModel
+    // implements both FactStore and EntityGraph). A session entity is
+    // registered up front so P25 is satisfied from the first fact.
+    // Path read from the global iskin_config (D5).
+    let mut world_model = WorldModel::load_or_default()?;
+    let session_entity = world_model.add_entity("session:server", "session")?;
+
     // Shared SQLite LLM cache — one database, one connection per caller.
     let cache_db = prepare_cache_db(data_dir)?;
 
     // implementation session LLM caller (the worker that drives AgentCore).
-    let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
+    let impl_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
 
     match impl_llm.stats() {
         Ok(stats) => iskin_logger::log!(
@@ -336,13 +397,29 @@ fn build_orchestrator_components(
         ),
     }
 
+    // Planner LLM caller — separate instance (different reasoning stream,
+    // could later use a different model or temperature).
+    let planner_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
+    let planner = Planner::new(Arc::new(planner_llm), Arc::clone(&limits));
+
+    // Intent decomposer LLM caller — third independent instance.
+    let decomposer_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
+    let intent_decomposer = IntentDecomposer::new(Arc::new(decomposer_llm));
+
+    // FactFeed query LLM — lightweight keyword extraction between steps.
+    let query_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
+    let query_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(query_llm);
+
     // Tool executor — all world-mutating code and its safety policy.
+    // RunCommand executes in the process working directory; enter the
+    // project directory so shell commands (e.g. `cargo build`) operate there.
     std::env::set_current_dir(project_dir).map_err(|error| {
         IskinError::Env(format!(
             "cannot enter project directory '{}': {error}",
             project_dir.display()
         ))
     })?;
+    // Env observes the project directory (three-directory layout).
     let env = Env::new_default();
     let tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>> = Arc::new(Mutex::new(Box::new(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
@@ -358,7 +435,7 @@ fn build_orchestrator_components(
             iskin_session::SessionRegistry::new()
         });
 
-    // Load system prompts from .md files in prompts_dir.
+    // Load system prompts from .md files in prompts_dir (M3.6).
     let prompts_dir_for_load = prompts_dir.clone();
     let system_prompts = SystemPrompts::load(&prompts_dir_for_load).unwrap_or_else(|err| {
         iskin_logger::log!(
@@ -383,15 +460,81 @@ fn build_orchestrator_components(
     let session_registry = Arc::new(tokio::sync::RwLock::new(session_registry));
 
     Ok(OrchestratorComponents {
+        fact_store: Arc::new(Mutex::new(
+            Box::new(world_model) as Box<dyn FactStore + Send>
+        )),
         llm_caller: Arc::new(impl_llm),
         conv_llm_caller: None,
         tool_executor,
         limits,
+        session_entity,
         max_impl_steps: MAX_STEPS,
+        planner: Some(planner),
+        intent_decomposer: Some(intent_decomposer),
+        two_stage_decomposer: None,
         stream_event_tx: None,
+        query_llm,
         session_registry: Some(session_registry),
         data_dir: data_dir.to_path_buf(),
     })
+}
+
+// ── Demo pipeline ────────────────────────────────────────────────────────
+/// Wire all crates together and loop the pipeline until the LLM reports the
+/// goal complete (termination action) or `MAX_STEPS` is exhausted.
+async fn run_demo(
+    user_config: &UserConfig,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> Result<(), IskinError> {
+    // Build components the same way the server does.
+    let components = build_orchestrator_components(user_config, config_dir, data_dir, project_dir)?;
+    let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
+
+    println!(
+        "iskin demo: config_dir={} project_dir={}",
+        config_dir.display(),
+        project_dir.display()
+    );
+    println!("goal: {}", GOAL_STATEMENT);
+
+    let (inbound_sender, inbound_receiver) = tokio::sync::mpsc::channel(1);
+    let (outbound_sender, mut outbound_receiver) = tokio::sync::mpsc::channel(1);
+
+    let demo_handle = tokio::spawn(orchestrator.run(inbound_receiver, outbound_sender));
+
+    inbound_sender
+        .send(iskin_types::stream::InboundUserMessage {
+            id: format!("msg_demo_{}", uuid::Uuid::new_v4()),
+            text: GOAL_STATEMENT.to_string(),
+            timestamp: chrono::Utc::now(),
+        })
+        .await
+        .expect("demo orchestrator must accept inbound message");
+
+    drop(inbound_sender);
+
+    // Collect all responses from the orchestrator.
+    while let Some(response) = outbound_receiver.recv().await {
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "[demo] result: {}",
+            response
+        );
+    }
+
+    // Start the orchestrator and wait for the single response.
+    demo_handle
+        .await
+        .expect("demo orchestrator panicked")
+        .expect("demo orchestrator failed");
+
+    println!(
+        "\niskin demo completed; check {} for results",
+        project_dir.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]

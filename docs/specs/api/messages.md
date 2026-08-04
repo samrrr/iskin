@@ -1,9 +1,10 @@
 # API Messages — What Server and UI Send Each Other
 
-Status: updated 2026-07-24.
+Status: updated 2026-08-04.
 Part of: [`api-contract.md`](api-contract.md).
 
 All messages are JSON with a `{ "type": "...", ... }` envelope.
+Transcript entries carry `session_id` — every frame identifies its session.
 
 ## Client → Server
 
@@ -13,36 +14,56 @@ All messages are JSON with a `{ "type": "...", ... }` envelope.
 { "type": "send", "text": "Создай хелло ворлд" }
 ```
 
-`text` non-empty after trim. IskIn processes through the stream model and
-emits messages back as they are ready.
+User message. `text` non-empty after trim. Delivered to the `current`
+session via inbox.
 
-### `history`
-
-```
-{ "type": "history", "limit": 20 }
-```
-
-Server responds with the last N messages as a single `history` envelope.
-
-## Server → Client: Chat Messages
-
-### `message`
+### `transcript`
 
 ```
-{ "type": "message", "id": 3, "text": "Привет", "role": "user", "ts": 1715900000 }
+{ "type": "transcript", "session_id": "a1b2c3d4e5f6g7h8", "limit": 50 }
 ```
 
-A message in the chat. `id` is a monotonic integer (per-session, starting at 1).
-`role` is `"user"` or `"iskin"`. `ts` is Unix seconds.
+Request transcript history. `limit` caps entry count.
 
-### `history`
+## Server → Client
+
+### `transcript`
 
 ```
-{ "type": "history", "messages": [ ... ] }
+{
+  "type": "transcript",
+  "session_id": "a1b2c3d4e5f6g7h8",
+  "entries": [ ... ]
+}
 ```
 
-Response to a `history` request. Ordered oldest-first. Empty array if no
-messages yet. Each element is a `message` object (same fields as above).
+Transcript history response. Each entry = `{ index, ts, variant }`.
+`variant` mirrors `MessageVariant` from the session model:
+
+| `variant.type` | Extra fields |
+|---|---|
+| `"user"` | `text` |
+| `"model"` | `text`, `reasoning_content` (nullable), `tool_calls` (nullable) |
+| `"thinking"` | `text` |
+| `"tool_call"` | `tool`, `arguments` |
+| `"tool_result"` | `ok`, `output`, `error` (nullable) |
+| `"system"` | `text` |
+| `"compaction"` | `text` |
+
+### `transcript_entry`
+
+```
+{
+  "type": "transcript_entry",
+  "session_id": "a1b2c3d4e5f6g7h8",
+  "index": 3,
+  "ts": "2026-08-04T20:00:05Z",
+  "variant": { "type": "model", "text": "...", "reasoning_content": null }
+}
+```
+
+Live transcript entry — broadcast to all connected clients in real time.
+Same `variant` structure as `transcript` entries.
 
 ### `error`
 
@@ -50,73 +71,46 @@ messages yet. Each element is a `message` object (same fields as above).
 { "type": "error", "text": "something went wrong" }
 ```
 
-Error notification (invalid input, internal failure, etc.).
-
 ### `status`
 
 ```
 { "type": "status", "text": "thinking..." }
 ```
 
-Optional streaming status. IskIn is processing; more messages will follow.
+Transient processing status from the current session.
 
-## Server → Client: Stream Events
-
-Live lifecycle/progress events fanned out to every connected client
-alongside chat messages. Fire-and-forget: not stored, so clients that
-connect later miss earlier events. Old clients that only speak the chat
-protocol simply ignore these frame types.
-
-### `stream_created`
+### `current_session`
 
 ```
-{ "type": "stream_created", "stream_id": "impl_s1", "label": "Write main.rs", "stream_type": "impl" }
+{ "type": "current_session", "session_id": "a1b2c3d4e5f6g7h8" }
 ```
 
-A new stream exists. `stream_type` is an opaque string tag set by the
-creating stage (e.g., `"conversation"`, `"main"`, `"impl"`, `"strategy"`,
-`"review"`, `"verification"`). Stages define their own types — there is
-no fixed enum.
+Sent on connect and when `SessionRegistry.current` changes. The UI uses
+this to know which session is active and where to render new entries.
 
-### `stream_status`
+### `stage`
 
 ```
-{ "type": "stream_status", "stream_id": "impl_s1", "status": "completed", "summary": "3 tests pass" }
+{ "type": "stage", "stage": 2 }
 ```
 
-A stream changed lifecycle status. `status` values:
+Current planning stage (0–5). Sent on connect and on stage change.
 
-| Status | Extra field |
-|--------|-------------|
-| `"created"` | — |
-| `"running"` | — |
-| `"completed"` | `summary: String` |
-| `"failed"` | `reason: String` |
-| `"escalated"` | `question: String` |
+## Live vs Transcript — Same Data, Different Filters
 
-### `thinking`
+Both sub-tabs render from the SAME transcript entries. The only difference
+is the filter:
 
-```
-{ "type": "thinking", "stream_id": "impl_s1", "content": "I should create a test", "step": 2 }
-```
+**Live:** `variant.type` ∈ `{"user", "model"}` — human-friendly chat bubbles.
 
-Reasoning/thinking tokens the LLM produced before an answer. `step` is the
-step number within a session; omitted for planning thoughts.
-Requires a model that exposes reasoning output
-(DeepSeek `reasoning_content`); absent otherwise.
+**Transcript:** ALL `variant.type` values — full audit trail with role badges
+and formatted content (thinking blocks, tool calls, tool results, system
+messages, compaction summaries).
 
-### `action`
+## Session ID on Every Frame
 
-```
-{ "type": "action", "stream_id": "impl_s1", "step": 1, "action_type": "WriteFile", "detail": "WriteFile src/test.rs" }
-```
-
-An executed action within a stream. `action_type` values:
-
-- Filesystem: `ReadFile`, `WriteFile`, `ListDirectory`, `RunCommand`
-- Session: `TaskSolved`, `InsufficientData`, `TaskFailed`
-- Planning: `PlanCreated`
-
-Rust source of truth: `StreamEvent` / `StreamEventStatus` in
-`iskin_types::stream`. Emission points: `iskin_core::orchestrator`;
-WS fan-out: `broadcast` channel in `crates/iskin/src/api.rs`.
+Every `transcript_entry` and `transcript` response carries `session_id`.
+The UI NEVER guesses which session a message belongs to. When
+`current_session` changes, the UI requests transcript for the new session
+and starts rendering entries there. Entries for other sessions update
+their panels in the background.
