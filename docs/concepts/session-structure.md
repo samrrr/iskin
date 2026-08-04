@@ -141,6 +141,9 @@ Session {
     pinned_data:         Vec<PinnedData>,   // immutable context: plans, files, instructions
     messages:            Vec<Message>,      // the transcript
 
+    // Concurrency (see §1.0a — non-negotiable)
+    inbox:               Mutex<SessionInbox>,  // pending_messages + is_running
+
     // Persistence (path: storage/state/sessions/{session_id}/)
     next_message_index:  u64,              // index of the NEXT message
     transcript_file_index: u64,            // current transcript file (0, 1, 2...)
