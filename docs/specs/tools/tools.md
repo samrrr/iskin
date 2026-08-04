@@ -65,7 +65,7 @@ Each filesystem tool has its own stage-5 checks:
 |------|-------------|----------------|
 | `read` | File must exist | `"File not found: {path}. Did you mean '{suggestion}'?"` |
 | `write` | If `overwrite: false` (default), file must NOT exist | `"File already exists: {path}. Set overwrite: true to replace it."` |
-| `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: old_text '{...}' is not unique in {path}"` |
+| `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: {N} matches for old_text in {path}. Lines: {line_numbers}. Add more surrounding context to make the match unique."` / `"Edit: old_text not found in {path}. Check the exact text."` |
 | `run_command` | Command must not be empty | `"Command must not be empty"` |
 | `sleep` | `seconds` must be ≥ 1 | `"Sleep requires seconds ≥ 1. Got: 0."` |
 
@@ -115,7 +115,7 @@ The model sees this in its next `messages` and self-corrects.
 | `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error. |
 | `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. |
 | `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. |
-| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist. |
+| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. If `old_text` is not unique — error tells the LLM which lines matched and how many, so it can add more context to disambiguate. If `old_text` is not found — error suggests checking the exact text. Fails if file doesn't exist. |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. |
 | `sessions_list` | *(none)* | List all active sessions in the registry: session_id, kind, status (is_running). Returns JSON array. |
 | `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance. |
