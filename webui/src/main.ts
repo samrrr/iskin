@@ -141,7 +141,6 @@ type ServerFrame =
   | WsStateSnapshotFrame
 
 const KNOWN_FRAME_TYPES = new Set<string>([
-  "message",
   "history",
   "error",
   "status",
@@ -363,15 +362,10 @@ function selectStream(id: string): void {
     view.content.classList.toggle("selected", isSelected && viewMode === "live");
     view.transcriptContent.classList.toggle("selected", isSelected && viewMode === "transcript");
   }
-  // If in transcript mode, fetch transcript for newly selected stream.
-  if (viewMode === "transcript") {
-    transcriptForceScroll = true;
-    refreshStreamDisplay(target);
-    startTranscriptPolling(target);
-  } else {
-    stopTranscriptPolling();
-    target.content.scrollTop = target.content.scrollHeight;
-  }
+  // Fetch transcript for the selected stream (both modes).
+  transcriptForceScroll = true;
+  refreshStreamDisplay(target);
+  startTranscriptPolling(target);
 }
 
 function refreshStreamDisplay(view: StreamView): void {
@@ -413,7 +407,7 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
   if (view === undefined) {
     return;
   }
-  const container = view.transcriptContent;
+  const container = viewMode === "transcript" ? view.transcriptContent : view.content;
   container.innerHTML = "";
 
   // Pinned entries section.
@@ -610,7 +604,6 @@ function streamForEvent(streamId: string): StreamView {
 }
 
 function appendToStream(view: StreamView, element: HTMLElement): void {
-  console.log("[appendToStream]", view.id, "element:", element.className, "selected:", view.id === selectedStreamId);
   view.content.appendChild(element);
   if (view.id === selectedStreamId) {
     view.content.scrollTop = view.content.scrollHeight;
@@ -631,8 +624,7 @@ function formatTimestamp(ts: number): string {
   return Number.isNaN(parsed.getTime()) ? String(ts) : parsed.toLocaleTimeString();
 }
 
-function renderMessage(message: WsChatMessage): void {
-  console.log("[renderMessage]", message.id, message.role, message.text?.substring(0, 50));
+export function renderMessage(message: WsChatMessage): void {
   const key = String(message.id);
   if (renderedMessageIds.has(key)) {
     return;
@@ -781,19 +773,8 @@ function sendFrame(frame: ClientFrame): boolean {
 
 function handleServerFrame(frame: ServerFrame): void {
   switch (frame.type) {
-    case "message":
-      // Any concrete message supersedes a transient "thinking..." status.
-      hideStatus();
-      renderMessage(frame);
-      break;
     case "history":
-      if (Array.isArray(frame.messages)) {
-        for (const message of frame.messages) {
-          renderMessage(message);
-        }
-      } else {
-        showStatus("Received malformed history frame (messages not an array)");
-      }
+      // History served via transcript API — ignored here.
       break;
     case "error":
       showStatus(`Server error: ${frame.text}`);
@@ -839,14 +820,12 @@ function connect(): void {
   }
   ws = socket;
 
-  console.log("[WS] connecting to", wsUrl());
 
   socket.addEventListener("open", () => {
     if (ws !== socket) {
       return;
     }
-    console.log("[WS] connected");
-    reconnectAttempts = 0;
+      reconnectAttempts = 0;
     hideStatus();
     sendFrame({ type: "history", limit: HISTORY_LIMIT });
     // Recover stream lifecycles missed while disconnected (broadcast events
@@ -870,8 +849,7 @@ function connect(): void {
       return;
     }
     if (KNOWN_FRAME_TYPES.has(parsed.type)) {
-      console.log("[WS] frame:", parsed.type, parsed);
-      handleServerFrame(parsed as ServerFrame);
+          handleServerFrame(parsed as ServerFrame);
     } else {
       // Forward-compat: silently ignore frame types added by newer servers.
       console.warn(`Ignoring unknown frame type: ${parsed.type}`);
