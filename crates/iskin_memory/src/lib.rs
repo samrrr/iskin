@@ -394,7 +394,6 @@ impl WorldModel {
 /*  Trait impls                                                               */
 /* -------------------------------------------------------------------------- */
 
-
 #[allow(dead_code)]
 impl WorldModel {
     fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError> {
