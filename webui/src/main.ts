@@ -568,7 +568,7 @@ function startTranscriptPolling(view: StreamView): void {
   }
   transcriptPollTimer = window.setInterval(() => {
       console.log("[pollTick]", view.id, "viewMode:", viewMode);
-    if (viewMode !== "transcript") {
+    if (viewMode !== "transcript" && viewMode !== "live") {
       stopTranscriptPolling();
       return;
     }
