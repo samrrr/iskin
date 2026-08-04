@@ -399,8 +399,7 @@ No session ever owns a long-lived OS thread or async task.
 
 | Operation | What happens |
 |-----------|-------------|
-| Create | Insert into registry, emit `StreamCreated`, is_running = false |
-| Start | Message arrives → is_running = true, worker spawned (see §1.0a) |
+| Spawn | Insert into registry, emit `StreamCreated`, is_running = true, worker starts immediately with the given system prompt and tools |
 | Step | `run_one_step()`: LLM call → tool exec → transcript push. Atomic flush after each push. |
 | Continue | Step returned non-terminal or pending messages exist → spawn next worker |
 | Escalate | Step returned `Escalated` → is_running = false, session saved to disk. **No thread is parked.** |
