@@ -186,3 +186,45 @@ For the session data model, see
 | Validation | None | Structure enforced, 20 retries |
 | Plan format | Flat step list | .md files per stage |
 | Execution | 1 impl session | N impl sessions, orchestrator session |
+
+## Stage Machine (code model)
+
+```rust
+trait Stage: Send + Sync {
+    fn run(&mut self) -> StageResult;
+}
+
+enum StageMachine {
+    Stage0(Stage0),
+    Stage1(Stage1),
+    Stage2(Stage2),
+    Stage3(Stage3),
+    Stage4(Stage4),
+    Stage5(Stage5),
+    Transition { from: u8, to: u8 },
+}
+```
+
+`StageMachine` is a **singleton**. `SessionRegistry` is a **singleton**.
+
+Each stage calls `SessionRegistry::global().spawn(...)` directly — no
+context object passed around.
+
+```rust
+loop {
+    let next = match &mut STAGE_MACHINE.lock() {
+        StageMachine::Stage0(s) => s.run(),
+        StageMachine::Stage1(s) => s.run(),
+        // ...
+        StageMachine::Transition { from, to } => {
+            // UI shows the `from` stage during transition (<100ms).
+            // Create the new stage struct and replace.
+            create_stage(to)
+        }
+    };
+    // apply transition
+}
+```
+
+**During Transition**: the UI shows the previous stage's state. Transition
+is under 100ms — if it hangs, it's a bug, not a user-visible state.
