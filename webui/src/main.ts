@@ -159,7 +159,6 @@ const HISTORY_LIMIT = 50;
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const CONVERSATION_STREAM_ID = "conversation";
-const MAIN_STREAM_ID = "main";
 
 // --- DOM handles ---
 
@@ -615,9 +614,7 @@ function setStreamLifecycle(view: StreamView, lifecycle: StreamLifecycle): void 
 function streamForEvent(streamId: string): StreamView {
   const streamType = streamId.startsWith("impl_")
     ? "impl"
-    : streamId === MAIN_STREAM_ID
-      ? "main"
-      : streamId === CONVERSATION_STREAM_ID
+    : streamId === CONVERSATION_STREAM_ID
         ? "conversation"
         : "stream";
   return ensureStream(streamId, streamId, streamType);
@@ -978,8 +975,6 @@ console.log("[boot] DOM ready, viewMode:", viewMode, "selectedStream:", selected
 // server start, typically before any client connects. Impl streams appear
 // dynamically as `stream_created` frames arrive.
 ensureStream(CONVERSATION_STREAM_ID, "User Conversation", "conversation");
-ensureStream(MAIN_STREAM_ID, "Planning", "main");
-selectStream(CONVERSATION_STREAM_ID);
 setViewMode("live");
 
 connect();
