@@ -345,6 +345,20 @@ impl Session {
         index
     }
 
+    /// Push a message variant and persist the session to disk immediately.
+    ///
+    /// This is the preferred way to mutate the transcript — it guarantees
+    /// that `load_from_disk` sees the latest state.
+    pub fn push_and_persist(
+        &mut self,
+        variant: MessageVariant,
+        base_path: &Path,
+    ) -> io::Result<u64> {
+        let index = self.push(variant);
+        persist_session_to_disk(self, base_path)?;
+        Ok(index)
+    }
+
     /// Enqueue a message variant into the pending messages queue.
     /// Used to deliver inbound user messages to the session's inbox.
     pub fn enqueue_message(&self, variant: MessageVariant) {

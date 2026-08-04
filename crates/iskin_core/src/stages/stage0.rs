@@ -95,15 +95,10 @@ impl Stage0 {
             };
 
             // Push each pending message into the transcript (async).
+            let storage = iskin_config::storage_path().clone();
             for variant in pending {
                 let mut s = session_ptr.write().await;
-                s.push(variant);
-            }
-
-            // Persist after enqueueing user messages.
-            {
-                let session = session_ptr.read().await;
-                let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+                let _ = s.push_and_persist(variant, &storage);
             }
 
             // ── 2. Build prompt from system prompt + transcript ──
@@ -145,13 +140,7 @@ impl Stage0 {
             // ── 5. Normal response → push to transcript, send to user ──
             {
                 let mut session = session_ptr.write().await;
-                session.push(MessageVariant::model(response.clone()));
-            }
-
-            // Persist after adding model response.
-            {
-                let session = session_ptr.read().await;
-                let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+                let _ = session.push_and_persist(MessageVariant::model(response.clone()), &storage);
             }
 
             // Send response to outbound channel.
