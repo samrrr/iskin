@@ -261,10 +261,11 @@ function setViewMode(mode: ViewMode): void {
 
   if (mode === "live") {
     stopTranscriptPolling();
+    transcriptForceScroll = true;
     const view = streams.get(selectedStreamId);
     if (view !== undefined) {
       refreshStreamDisplay(view);
-      view.content.scrollTop = view.content.scrollHeight;
+      startTranscriptPolling(view);
     }
   } else if (mode === "transcript") {
     transcriptForceScroll = true;
