@@ -1,0 +1,17 @@
+# cargo-deny configuration — see https://embarkstudios.github.io/cargo-deny/
+[graph]
+all-features = true
+
+[advisories]
+vulnerability = "deny"
+unmaintained = "warn"
+unsound = "deny"
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0"]
+copyleft = "deny"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
