@@ -7,39 +7,38 @@ Status: ✅ SPECIFIED (2026-07-19). Types live in `iskin_types::stream`.
 A **stream** is a reasoning loop inside a single IskIn process. It is
 not a separate agent, not a separate process. It is a **session** — data +
 `run_one_step()`. No persistent async task. No parked thread. Between steps,
-the stream is Passive data in the registry.
+the stream is idle data in the registry (is_running = false).
 
 Full session model: [`session-structure.md`](session-structure.md) §1.0.
 Which session types exist is defined by each **stage** (see
 [`stream-model.md`](stream-model.md)).
 
-## Active vs Passive
+## is_running
 
-Every stream is in exactly one of two states:
+A session is either executing or idle:
 
-### Active
+### Running (is_running = true)
 
-The stream is **currently working**. It is:
+The session has a worker spawned. It is:
 
 - Waiting for an LLM response (model is generating tokens)
 - Waiting for a tool result (tool call is executing)
 
-In the active state, the stream holds an LLM slot and is pushing work forward.
+### Idle (is_running = false)
 
-### Passive
+The session is not executing. No worker is spawned. Its transcript is
+preserved on disk, but nothing runs.
 
-The stream is **idle**. No work is happening. Its transcript is preserved on disk,
-but nothing runs.
-
-A passive stream wakes up only when **another stream sends it a message**.
-Once the message arrives, the stream becomes active and processes it.
+An idle session starts only when **another session sends it a message** —
+the sender sets `is_running = true` and spawns a worker (see
+[`session-structure.md` §1.0a](session-structure.md#10a-inbox--concurrency-control)).
 
 ## The Reasoning Loop
 
 Every stream runs the same fundamental loop:
 
 ```
-while stream is active:
+while is_running:
     model_output = llm.generate(transcript)
     if model_output is a tool call:
         flush transcript to disk immediately    ← NON-NEGOTIABLE
@@ -50,7 +49,7 @@ while stream is active:
         # model produced a final response — stream decides next state
         if work is done:
             send result message to target stream via tool
-            transition to passive
+            is_running = false
         else:
             # should not happen — model must always call a tool or finish
             error

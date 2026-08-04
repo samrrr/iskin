@@ -95,7 +95,7 @@ The orchestrator session is itself a **session** — data in the registry
 - Marks the item as done in `plan.md` (updates the index table)
 - Checks for user messages before spawning the next item
 
-Between steps, the orchestrator session is Passive — just data. It wakes
+Between steps, the orchestrator session is idle — just data (is_running = false). It wakes
 when an impl session completes (message from impl → orchestrator) or when
 the user sends a message.
 

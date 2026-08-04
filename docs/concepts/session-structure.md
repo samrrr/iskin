@@ -21,7 +21,7 @@ one tool execution + one transcript push, and returns:
 
 - `StepResult::Continue` — more work to do, call again
 - `StepResult::Success` / `Failure` — terminal, session done
-- `StepResult::Escalated` — needs user input, session parked as Passive data
+- `StepResult::Escalated` — needs user input, session stops (is_running = false).
 
 Between steps, there is nothing running. No thread is blocked, no channel is waited on.
 The session sits in `SessionRegistry` as an `Arc<RwLock<Session>>` — pure data.
@@ -49,7 +49,7 @@ and no message is lost. This mechanism is **not negotiable** — it is the
 only safe way to share a session between threads.
 
 ```rust
-struct SessionInbox {
+struct RunState {
     /// Messages sent by other sessions while this one is busy.
     pending_messages: Vec<Message>,
     /// Whether a run_one_step() is currently executing.
@@ -60,19 +60,19 @@ struct SessionInbox {
 **Sender (other session wants to deliver a message):**
 
 ```rust
-lock(inbox);
+lock(session.run_state);
 pending_messages.push(msg);
 if !is_running {
     is_running = true;
     spawn_worker();          // on a separate thread
 }
-unlock(inbox);
+unlock(session.run_state);
 ```
 
 **Worker (run_one_step, end of each step):**
 
 ```rust
-lock(inbox);
+lock(session.run_state);
     transcript.push(result);
 
     // Capture whether messages arrived DURING this step.
@@ -86,7 +86,7 @@ lock(inbox);
     if stop {
         is_running = false;
     }
-unlock(inbox);
+unlock(session.run_state);
 
 if !stop {
     spawn_worker();
@@ -134,7 +134,6 @@ history (generated under the old prompt), new files are governed by the new prom
 Session {
     id:                  SessionId,
     kind:                SessionKind,       // opaque type tag — defined by the creating stage
-    state:               SessionState,      // Active | Passive
 
     // LLM API payload
     system_prompt:       String,            // mutable — changes trigger forced compaction
@@ -142,7 +141,7 @@ Session {
     messages:            Vec<Message>,      // the transcript
 
     // Concurrency (see §1.0a — non-negotiable)
-    inbox:               Mutex<SessionInbox>,  // pending_messages + is_running
+    run_state:           Mutex<RunState>,   // pending_messages + is_running
 
     // Persistence (path: storage/state/sessions/{session_id}/)
     next_message_index:  u64,              // index of the NEXT message
@@ -400,13 +399,14 @@ No session ever owns a long-lived OS thread or async task.
 
 | Operation | What happens |
 |-----------|-------------|
-| Create | Insert into registry, emit `StreamCreated`, Active |
+| Create | Insert into registry, emit `StreamCreated`, is_running = false |
+| Start | Message arrives → is_running = true, worker spawned (see §1.0a) |
 | Step | `run_one_step()`: LLM call → tool exec → transcript push. Atomic flush after each push. |
-| Continue | Step returned `Continue` → loop calls `run_one_step()` again |
-| Escalate | Step returned `Escalated` → session saved (already on disk after each push). State = Passive. **No thread is parked.** Orchestrator moves on. |
-| Resume | User message pushed into transcript. `run_one_step()` called again — same function, same session id, next step. |
+| Continue | Step returned non-terminal or pending messages exist → spawn next worker |
+| Escalate | Step returned `Escalated` → is_running = false, session saved to disk. **No thread is parked.** |
+| Resume | User message pushed into transcript → is_running = true, worker spawned. |
 | Compaction | New Session replaces old, `transcript_file_index` increments. Flush to disk. |
-| Complete | Step returned `Success` or `Failure` → removed from registry. Transcript dir kept for history. |
+| Complete | Step returned terminal with no pending → is_running = false. Session kept for history. |
 
 ### 4.4 Session Startup — System Prompt & Tool Injection
 
@@ -470,5 +470,5 @@ This means:
 
 - **Compaction summary**: LLM-generated, via an explicit LLM call with a
   summarization prompt (decided, not yet implemented).
-- **Passive session timeout**: how long before GC?
+- **Idle session timeout**: how long before GC a session with is_running = false?
 - **Session disk cleanup**: when to delete completed session directories?

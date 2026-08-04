@@ -19,10 +19,10 @@ The transport mechanism is an implementation detail.
 ## Streams Are Sessions
 
 Every stream is a **session** — data + `run_one_step()`. No persistent async
-tasks, no parked threads. Between steps, the session is Passive data in the
-registry. See [`session-structure.md`](session-structure.md) §1.0.
+tasks, no parked threads. Between steps, the session is idle data in the
+registry (is_running = false). See [`session-structure.md`](session-structure.md) §1.0.
 
-Session states (Active/Passive) and lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
+Session states (is_running) and lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
 
 ## Session Types Are Owned by Stages
 
