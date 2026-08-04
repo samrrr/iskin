@@ -46,7 +46,8 @@ const MAX_RECONNECT = 30000;
 
 // ── DOM ──────────────────────────────────────────────────────────────────────
 
-const q = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const q = <T extends HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
 const sessionList = q<HTMLElement>("stream-list");
 const contentArea = q<HTMLDivElement>("content-area");
 const tabStage = q<HTMLButtonElement>("tab-stage");
@@ -96,8 +97,14 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   row.title = label || id;
 
   const view: SessionView = {
-    id, label: label || id, entries: [],
-    container, transcriptContainer, row, badge, labelEl,
+    id,
+    label: label || id,
+    entries: [],
+    container,
+    transcriptContainer,
+    row,
+    badge,
+    labelEl,
   };
   sessions.set(id, view);
   sessionList.appendChild(row);
@@ -112,13 +119,21 @@ function selectSession(id: string): void {
     const sel = sid === id;
     view.row.classList.toggle("selected", sel);
     view.container.classList.toggle("selected", sel && activeSubTab === "live");
-    view.transcriptContainer.classList.toggle("selected", sel && activeSubTab === "transcript");
+    view.transcriptContainer.classList.toggle(
+      "selected",
+      sel && activeSubTab === "transcript",
+    );
   }
 }
 
 // ── Render ───────────────────────────────────────────────────────────────────
 
-function renderLive(view: SessionView, text: string, role: string, ts?: string): void {
+function renderLive(
+  view: SessionView,
+  text: string,
+  role: string,
+  ts?: string,
+): void {
   const div = document.createElement("div");
   div.className = `message ${role === "user" ? "user" : "agent"}`;
   div.textContent = text;
@@ -128,7 +143,8 @@ function renderLive(view: SessionView, text: string, role: string, ts?: string):
     div.appendChild(time);
   }
   view.container.appendChild(div);
-  if (view.id === currentSessionId) view.container.scrollTop = view.container.scrollHeight;
+  if (view.id === currentSessionId)
+    view.container.scrollTop = view.container.scrollHeight;
 }
 
 function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
@@ -151,8 +167,10 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
   const content = document.createElement("pre");
   content.className = "transcript-content";
   let text = (v.text as string) || "";
-  if (v.type === "tool_call") text = `${v.tool || "?"}(${JSON.stringify(v.arguments ?? {})})`;
-  else if (v.type === "tool_result") text = v.ok ? `OK ${v.output || ""}` : `ERR ${v.error || ""}`;
+  if (v.type === "tool_call")
+    text = `${v.tool || "?"}(${JSON.stringify(v.arguments ?? {})})`;
+  else if (v.type === "tool_result")
+    text = v.ok ? `OK ${v.output || ""}` : `ERR ${v.error || ""}`;
   else if (v.type === "model" && v.reasoning_content) {
     text = `[think] ${v.reasoning_content}\n\n${text}`;
   }
@@ -161,7 +179,10 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
   view.transcriptContainer.appendChild(div);
 }
 
-function applyTranscriptEntries(view: SessionView, entries: TranscriptEntry[]): void {
+function applyTranscriptEntries(
+  view: SessionView,
+  entries: TranscriptEntry[],
+): void {
   view.entries = entries;
   view.container.innerHTML = "";
   view.transcriptContainer.innerHTML = "";
@@ -182,7 +203,10 @@ function updateStagePanel(): void {
     const div = document.createElement("div");
     div.className = "stage-session-row";
     div.textContent = view.label;
-    div.addEventListener("click", () => { selectSession(id); setTab("sessions"); });
+    div.addEventListener("click", () => {
+      selectSession(id);
+      setTab("sessions");
+    });
     stageSessions.appendChild(div);
   }
 }
@@ -203,8 +227,14 @@ function setSubTab(sub: "live" | "transcript"): void {
   tabLive.classList.toggle("active", sub === "live");
   tabTranscript.classList.toggle("active", sub === "transcript");
   for (const [id, view] of sessions) {
-    view.container.classList.toggle("selected", id === currentSessionId && sub === "live");
-    view.transcriptContainer.classList.toggle("selected", id === currentSessionId && sub === "transcript");
+    view.container.classList.toggle(
+      "selected",
+      id === currentSessionId && sub === "live",
+    );
+    view.transcriptContainer.classList.toggle(
+      "selected",
+      id === currentSessionId && sub === "transcript",
+    );
   }
 }
 
@@ -223,7 +253,9 @@ function connect(): void {
   ws.addEventListener("message", (event) => {
     try {
       handleFrame(JSON.parse(event.data));
-    } catch { /* ignore malformed */ }
+    } catch {
+      /* ignore malformed */
+    }
   });
 
   ws.addEventListener("close", () => {
@@ -243,7 +275,11 @@ function handleFrame(frame: ServerFrame): void {
 
   switch (frame.type) {
     case "current_session":
-      if (sid) { currentSessionId = sid; ensureSession(sid); selectSession(sid); }
+      if (sid) {
+        currentSessionId = sid;
+        ensureSession(sid);
+        selectSession(sid);
+      }
       break;
 
     case "stage":
@@ -253,7 +289,8 @@ function handleFrame(frame: ServerFrame): void {
 
     case "sessions":
       if (frame.sessions) {
-        for (const s of frame.sessions) ensureSession(s.id, s.label || s.id, s.kind);
+        for (const s of frame.sessions)
+          ensureSession(s.id, s.label || s.id, s.kind);
         updateStagePanel();
       }
       break;
@@ -268,7 +305,12 @@ function handleFrame(frame: ServerFrame): void {
         };
         view.entries.push(entry);
         if (frame.variant.type === "user" || frame.variant.type === "model") {
-          renderLive(view, (frame.variant.text as string) || "", frame.variant.type, frame.ts);
+          renderLive(
+            view,
+            (frame.variant.text as string) || "",
+            frame.variant.type,
+            frame.ts,
+          );
         }
         renderTranscript(view, entry);
         if (sid === currentSessionId && activeSubTab === "live") {
@@ -308,7 +350,10 @@ function sendMessage(): void {
 
 sendButton.addEventListener("click", sendMessage);
 messageInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendMessage(); }
+  if (e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    sendMessage();
+  }
 });
 
 // ── Tab handlers ─────────────────────────────────────────────────────────────
@@ -320,6 +365,8 @@ tabTranscript.addEventListener("click", () => setSubTab("transcript"));
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
-try { connect(); } catch (e) {
+try {
+  connect();
+} catch (e) {
   document.body.innerHTML = `<div style="padding:20px;color:red;">Failed: ${e}</div>`;
 }
