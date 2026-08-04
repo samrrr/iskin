@@ -838,7 +838,6 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
- "hex",
  "iskin_config",
  "iskin_core",
  "iskin_env",
@@ -850,10 +849,10 @@ dependencies = [
  "iskin_session",
  "iskin_tools",
  "iskin_types",
+ "iskin_webui",
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",
@@ -988,6 +987,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "iskin_webui"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "sha2",
 ]
 
 [[package]]

@@ -18,15 +18,12 @@ iskin_prompts.workspace = true
 iskin_session.workspace = true
 iskin_tools.workspace = true
 iskin_types.workspace = true
+iskin_webui = { path = "../iskin_webui" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.7.0", features = ["fs", "cors"] }
 uuid.workspace = true
-
-[build-dependencies]
-sha2 = "0.10"
-hex = "0.4"
 
 [dev-dependencies]
 futures-util.workspace = true
