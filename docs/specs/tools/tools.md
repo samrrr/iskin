@@ -124,19 +124,15 @@ The model sees this in its next `messages` and self-corrects.
 
 ### 3.2 Tool Availability
 
-Which tools are available to a session is **not** determined by a fixed
-matrix. Instead:
+**Every tool is available to every session, at any time.** No per-stage
+restrictions, no allow-lists, no policy checks.
 
-- The **stage** that creates a session sets its `system_prompt` and
-  registers the set of tools available to it at creation time.
-- Tool availability is part of the session's identity — defined by the
-  stage code, not by a global lookup table.
+Security is handled at the **Docker container** level — the agent runs
+inside a container, and all file and network access is bounded by the
+container's filesystem and network namespace. If the LLM tries to escape,
+the container stops it.
 
-For how stages define session types and their tools, see
-[`stream-model.md`](../../concepts/stream-model.md) and
-[`architecture.md`](../state/architecture.md).
-
-See [`architecture.md`](../state/architecture.md) for per-stage session definitions.
+Inside the container, the LLM is trusted to use any tool for any purpose.
 
 ### 3.3 Tool Execution Flow
 
