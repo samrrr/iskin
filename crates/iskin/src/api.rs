@@ -274,8 +274,6 @@ pub struct AppState {
     /// Data directory for reading transcripts. Captured at server start so
     /// handlers don't depend on the global Mutex (test-isolation safe).
     data_dir: Option<PathBuf>,
-    /// Fan-out of API interaction log lines to every connected WS client.
-    log_broadcast_tx: broadcast::Sender<String>,
 }
 
 impl AppState {
@@ -412,7 +410,6 @@ fn spawn_state_with_responder<ResponderFuture>(
         mpsc::Sender<OutboundAgentMessage>,
         broadcast::Sender<StreamEvent>,
     ) -> ResponderFuture,
-    log_rx: Option<mpsc::UnboundedReceiver<String>>,
     data_dir_override: Option<std::path::PathBuf>,
 ) -> AppState
 where
@@ -422,7 +419,6 @@ where
     let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundAgentMessage>(CHANNEL_BUFFER);
     let (broadcast_tx, _initial_rx) = broadcast::channel::<ChatMessage>(BROADCAST_BUFFER);
     let (stream_event_tx, _initial_stream_rx) = broadcast::channel::<StreamEvent>(BROADCAST_BUFFER);
-    let (log_broadcast_tx, _initial_log_rx) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let store = Arc::new(Mutex::new(Vec::new()));
     let stream_registry = seeded_registry();
 
@@ -439,18 +435,6 @@ where
         broadcast_tx.clone(),
     ));
 
-    // Forward API log lines from the LLM layer to the WS broadcast.
-    if let Some(mut rx) = log_rx {
-        let tx = log_broadcast_tx.clone();
-        tokio::spawn(async move {
-            while let Some(line) = rx.recv().await {
-                if tx.send(line).is_err() {
-                    break; // no subscribers left
-                }
-            }
-        });
-    }
-
     AppState {
         inbound: inbound_tx,
         store,
@@ -458,7 +442,6 @@ where
         stream_event_tx,
         stream_registry,
         data_dir: data_dir_override.or_else(|| iskin_config::try_storage_path().cloned()),
-        log_broadcast_tx,
     }
 }
 
@@ -470,7 +453,6 @@ pub fn spawn_conversation_stream() -> AppState {
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, _stream_events| run_conversation_stream(inbound_rx, outbound_tx),
         None,
-        None,
     )
 }
 
@@ -481,7 +463,6 @@ pub fn spawn_echo_placeholder() -> AppState {
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, _stream_events| run_echo_responder(inbound_rx, outbound_tx),
         None,
-        None,
     )
 }
 
@@ -490,7 +471,6 @@ pub fn spawn_echo_placeholder() -> AppState {
 pub fn spawn_with_data_dir(data_dir: std::path::PathBuf) -> AppState {
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, _stream_events| run_conversation_stream(inbound_rx, outbound_tx),
-        None,
         Some(data_dir),
     )
 }
@@ -511,7 +491,6 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
                 iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
             }
         },
-        None,
         None,
     )
 }
@@ -665,7 +644,6 @@ async fn load_transcript_from_session(session_dir: &std::path::Path) -> Result<J
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let mut broadcast_rx = state.broadcast_tx.subscribe();
     let mut stream_event_rx = state.stream_event_tx.subscribe();
-    let mut log_rx = state.log_broadcast_tx.subscribe();
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
@@ -704,33 +682,6 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                     iskin_logger::log!(
                         iskin_logger::Level::Warning,
                         "ws handler: stream event channel closed"
-                    );
-                    return;
-                }
-            },
-            log_line = log_rx.recv() => match log_line {
-                Ok(line) => {
-                    let frame = serde_json::json!({"type": "log_line", "text": line});
-                    if send_json_frame(
-                        &mut socket,
-                        &serde_json::to_string(&frame).expect("log_line serialization"),
-                    )
-                    .await
-                    .is_break()
-                    {
-                        return;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Warning,
-                        "ws handler: log lines lagged, {skipped} skipped"
-                    );
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Warning,
-                        "ws handler: log broadcast channel closed"
                     );
                     return;
                 }

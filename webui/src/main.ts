@@ -129,12 +129,6 @@ interface WsStateSnapshotFrame {
   streams: Record<string, { label: string; stream_type: string; lifecycle: string }>;
 }
 
-/** Server -> Client: one API interaction log line. */
-interface WsLogLineFrame {
-  type: "log_line";
-  text: string;
-}
-
 type ServerFrame =
   | WsMessageFrame
   | WsHistoryFrame
@@ -145,7 +139,6 @@ type ServerFrame =
   | WsThinkingFrame
   | WsActionFrame
   | WsStateSnapshotFrame
-  | WsLogLineFrame;
 
 const KNOWN_FRAME_TYPES = new Set<string>([
   "message",
@@ -157,7 +150,6 @@ const KNOWN_FRAME_TYPES = new Set<string>([
   "thinking",
   "action",
   "state_snapshot",
-  "log_line",
 ]);
 
 // --- Constants ---
@@ -184,7 +176,6 @@ const streamListContainer = requireElement<HTMLElement>("stream-list");
 const contentArea = requireElement<HTMLDivElement>("content-area");
 const tabLive = requireElement<HTMLButtonElement>("tab-live");
 const tabTranscript = requireElement<HTMLButtonElement>("tab-transcript");
-const tabLogs = requireElement<HTMLButtonElement>("tab-logs");
 const messageInput = requireElement<HTMLInputElement>("message-input");
 const sendButton = requireElement<HTMLButtonElement>("send-button");
 const apiBaseInput = requireElement<HTMLInputElement>("api-base");
@@ -192,13 +183,6 @@ const statusLine = requireElement<HTMLDivElement>("status-line");
 const statusText = requireElement<HTMLSpanElement>("status-text");
 const statusDismiss = requireElement<HTMLButtonElement>("status-dismiss");
 
-// Log panel elements
-const logPanel = requireElement<HTMLDivElement>("log-panel");
-const logContainer = requireElement<HTMLDivElement>("log-container");
-const logClearBtn = requireElement<HTMLButtonElement>("log-clear");
-const logCopyBtn = requireElement<HTMLButtonElement>("log-copy");
-const logCount = requireElement<HTMLSpanElement>("log-count");
-const logAutoscrollCheck = requireElement<HTMLInputElement>("log-autoscroll-check");
 
 // --- Status line (errors + transient "thinking..." states, dismissible) ---
 
@@ -256,8 +240,8 @@ interface StreamView {
 const streams = new Map<string, StreamView>();
 let selectedStreamId: string = CONVERSATION_STREAM_ID;
 
-// --- View mode: "live" shows WS streamed content, "transcript" shows the full log ---
-type ViewMode = "live" | "transcript" | "logs";
+// --- View mode: "live" shows WS streamed content, "transcript" shows the transcript ---
+type ViewMode = "live" | "transcript";
 let viewMode: ViewMode = "live";
 let transcriptPollTimer: number | undefined;
 
@@ -274,24 +258,8 @@ function setViewMode(mode: ViewMode): void {
   viewMode = mode;
   tabLive.classList.toggle("active", mode === "live");
   tabTranscript.classList.toggle("active", mode === "transcript");
-  tabLogs.classList.toggle("active", mode === "logs");
 
-  // Show/hide main content vs log panel.
-  logPanel.classList.toggle("visible", mode === "logs");
-
-  // Hide all stream content/transcript when in logs mode.
-  for (const view of streams.values()) {
-    view.content.classList.toggle("selected", mode === "live" && view.id === selectedStreamId);
-    view.transcriptContent.classList.toggle(
-      "selected",
-      mode === "transcript" && view.id === selectedStreamId,
-    );
-  }
-
-  if (mode === "logs") {
-    stopTranscriptPolling();
-    logContainer.scrollTop = logContainer.scrollHeight;
-  } else if (mode === "transcript") {
+  if (mode === "transcript") {
     transcriptForceScroll = true;
     const view = streams.get(selectedStreamId);
     if (view !== undefined) {
@@ -303,7 +271,6 @@ function setViewMode(mode: ViewMode): void {
 
 tabLive.addEventListener("click", () => setViewMode("live"));
 tabTranscript.addEventListener("click", () => setViewMode("transcript"));
-tabLogs.addEventListener("click", () => setViewMode("logs"));
 
 const LIFECYCLE_ICONS: Record<StreamLifecycle, string> = {
   pending: "○",
@@ -642,70 +609,6 @@ function appendToStream(view: StreamView, element: HTMLElement): void {
   }
 }
 
-// --- API Log panel ---
-
-interface LogLine {
-  text: string;
-  ts: number;
-}
-
-const MAX_LOG_LINES = 5000;
-const logLines: LogLine[] = [];
-
-function appendLogLine(text: string): void {
-  const ts = Date.now();
-  logLines.push({ text, ts });
-  if (logLines.length > MAX_LOG_LINES) {
-    logLines.splice(0, logLines.length - MAX_LOG_LINES);
-  }
-
-  // Determine CSS class from prefix.
-  let cssClass = "";
-  if (text.startsWith("\u2192 REQ")) {
-    cssClass = "req";
-  } else if (text.startsWith("\u2190 RES")) {
-    cssClass = "res";
-  } else if (text.startsWith("\u2190 ERR")) {
-    cssClass = "err";
-  }
-
-  const line = document.createElement("div");
-  line.className = `log-line ${cssClass}`;
-  const time = document.createElement("span");
-  time.className = "log-time";
-  time.textContent = new Date(ts).toLocaleTimeString();
-  line.appendChild(time);
-  line.appendChild(document.createTextNode(text));
-  logContainer.appendChild(line);
-
-  // Trim old DOM nodes.
-  while (logContainer.children.length > MAX_LOG_LINES) {
-    logContainer.firstChild?.remove();
-  }
-
-  if (logAutoscrollCheck.checked) {
-    logContainer.scrollTop = logContainer.scrollHeight;
-  }
-
-  logCount.textContent = `${logLines.length} lines`;
-}
-
-logClearBtn.addEventListener("click", () => {
-  logLines.length = 0;
-  logContainer.innerHTML = "";
-  logCount.textContent = "0 lines";
-});
-
-logCopyBtn.addEventListener("click", async () => {
-  const text = logLines.map((l) => l.text).join("\n");
-  try {
-    await navigator.clipboard.writeText(text);
-    showStatus("Logs copied to clipboard");
-  } catch {
-    showStatus("Failed to copy logs");
-  }
-});
-
 // --- Rendering ---
 
 // Guards against double-render: a message can arrive both in the initial
@@ -904,8 +807,6 @@ function handleServerFrame(frame: ServerFrame): void {
     case "state_snapshot":
       applyStateSnapshot(frame);
       break;
-    case "log_line":
-      appendLogLine(frame.text);
       break;
   }
 }

@@ -248,12 +248,8 @@ fn make_cached_llm(
     api_key: &str,
     settings: &Arc<LayerSettings>,
     cache_db: &std::path::Path,
-    log_sender: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<CacheLayer, IskinError> {
-    let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
-    if let Some(sender) = log_sender {
-        inner = inner.with_log_sender(sender.clone());
-    }
+    let inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
     CacheLayer::new(
         Box::new(inner),
         cache_params_from_settings(settings),
@@ -320,14 +316,11 @@ fn build_orchestrator_components(
     });
     let limits = Arc::new(Limits::test_default());
 
-    // Shared channel for API interaction logs → Web UI.
-    let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
     // Shared SQLite LLM cache — one database, one connection per caller.
     let cache_db = prepare_cache_db(data_dir)?;
 
     // implementation session LLM caller (the worker that drives AgentCore).
-    let impl_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
+    let impl_llm = make_cached_llm(api_key, &settings, &cache_db)?;
 
     match impl_llm.stats() {
         Ok(stats) => iskin_logger::log!(
