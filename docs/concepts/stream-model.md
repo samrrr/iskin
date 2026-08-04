@@ -10,13 +10,11 @@ run inside one process. There are no agent boundaries. Which session types
 exist is defined by each planning stage — see
 [`architecture.md`](../specs/state/architecture.md).
 
-**Shared memory is the foundation.** All streams share one `WorldModel` —
-a single source of truth. Separate agents with separate memory would need
-to synchronise through messages, introducing latency and inconsistency.
-Shared memory means every stream sees the same state immediately.
-
-Streams communicate through tools — sending each other messages. The transport
-mechanism is an implementation detail.
+**Shared state is NOT yet implemented.** An ENV model — a shared
+representation of the environment (files, project structure, context) — is
+planned for a future milestone. Currently, all state lives in session
+transcripts. Streams communicate through tools, sending each other messages.
+The transport mechanism is an implementation detail.
 
 ## Streams Are Sessions
 

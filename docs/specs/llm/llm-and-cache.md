@@ -156,13 +156,11 @@ Two strategies for the messages being removed:
 | **Summarize** — replace the removed span with one LLM-written summary message | one extra LLM call | summary is lossy and its errors become "ground truth" |
 | **Drop + Summarize** — drop the oldest unpinned messages, replace with one LLM-written summary. Keep recent tail intact. ✅ SELECTED | one extra LLM call per compaction | summary quality depends on the summarization LLM |
 
-IskIn has a structural advantage here that chat-loop agents lack: **the durable
-outcomes of old messages should live in the world model**.
-So dropped history is not gone, it is
-*demoted* from verbatim transcript to structured memory. This makes plain
-dropping much safer for us than for a history-only agent, and is exactly the
-division of labor the architecture intends: transcript = short-term working
-memory, world model = long-term memory.
+IskIn has a structural advantage here that chat-loop agents lack: dropped
+history is not gone, it is *demoted* from verbatim transcript to a future
+ENV model (not yet implemented). This makes plain dropping much safer for
+us than for a history-only agent. Transcript = short-term working memory,
+ENV model = long-term memory (planned).
 
 ## 5. Normative Rules
 
@@ -193,7 +191,7 @@ memory, world model = long-term memory.
   streams.
 - Should the `[compacted]` marker enumerate dropped tool calls ("you already
   read src/lib.rs twice") to further suppress looping?
-- Do we ever need summarization, or does compaction through the world model cover it?
+- Do we ever need summarization, or is drop+summarize sufficient?
   Revisit after real usage data.
 - Surfacing provider cache metrics (hit/miss token counts per call) in stream
   telemetry to catch accidental cache-busting regressions early.

@@ -112,5 +112,5 @@ see [`session-structure.md`](session-structure.md).
 
 ## See Also
 
-- [Stream Model](stream-model.md) — session types, shared memory, transcripts
+- [Stream Model](stream-model.md) — session types, transcripts
 - [LLM & KV-cache](../specs/llm/llm-and-cache.md) — transcript compaction rules

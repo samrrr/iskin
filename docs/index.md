@@ -6,7 +6,7 @@ Foundational ideas and models. Read these before specs.
 
 | File | What |
 |---|---|
-| [`stream-model.md`](concepts/stream-model.md) | Session types owned by stages, shared memory, transcripts |
+| [`stream-model.md`](concepts/stream-model.md) | Session types owned by stages, ENV model (planned), transcripts |
 | [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | Active/Passive states, wake/sleep, tool sets |
 | [`session-structure.md`](concepts/session-structure.md) | Session data model, transcript, compaction, registry |
 
