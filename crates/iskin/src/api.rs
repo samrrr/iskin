@@ -824,20 +824,6 @@ async fn send_or_break(socket: &mut WebSocket, envelope: &ServerEnvelope) -> Con
     }
 }
 
-/// Send a raw JSON text frame to the WebSocket. Returns Break on failure.
-async fn send_json_frame(socket: &mut WebSocket, json: &str) -> ControlFlow<()> {
-    match socket.send(WsMessage::Text(json.into())).await {
-        Ok(()) => ControlFlow::Continue(()),
-        Err(send_error) => {
-            iskin_logger::log!(
-                iskin_logger::Level::Warning,
-                "ws handler: failed to send frame to client: {send_error}"
-            );
-            ControlFlow::Break(())
-        }
-    }
-}
-
 /// Serialize a stream event and send it as one text frame. Stream events
 /// carry their own `type` tag (`stream_created`, `stream_status`,
 /// `thinking`, `action`) — clients that don't know these types ignore them.
