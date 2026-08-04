@@ -100,6 +100,12 @@ impl Stage0 {
                 s.push(variant);
             }
 
+            // Persist after enqueueing user messages.
+            {
+                let session = session_ptr.read().await;
+                let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+            }
+
             // ── 2. Build prompt from system prompt + transcript ──
             let llm_input = {
                 let session = session_ptr.read().await;
@@ -140,6 +146,12 @@ impl Stage0 {
             {
                 let mut session = session_ptr.write().await;
                 session.push(MessageVariant::model(response.clone()));
+            }
+
+            // Persist after adding model response.
+            {
+                let session = session_ptr.read().await;
+                let _ = persist_session_to_disk(&session, iskin_config::storage_path());
             }
 
             // Send response to outbound channel.
