@@ -41,6 +41,70 @@ The session sits in `SessionRegistry` as an `Arc<RwLock<Session>>` — pure data
   call `run_one_step()`. The LLM sees the last tool result and the user message, and
   continues.
 
+### 1.0a Inbox — Concurrency Control
+
+A session can receive messages from other sessions while `run_one_step()`
+is executing. The **inbox** guarantees exactly one worker runs at a time
+and no message is lost. This mechanism is **not negotiable** — it is the
+only safe way to share a session between threads.
+
+```rust
+struct SessionInbox {
+    /// Messages sent by other sessions while this one is busy.
+    pending_messages: Vec<Message>,
+    /// Whether a run_one_step() is currently executing.
+    is_running: bool,
+}
+```
+
+**Sender (other session wants to deliver a message):**
+
+```rust
+lock(inbox);
+pending_messages.push(msg);
+if !is_running {
+    is_running = true;
+    spawn_worker();          // on a separate thread
+}
+unlock(inbox);
+```
+
+**Worker (run_one_step, end of each step):**
+
+```rust
+lock(inbox);
+    transcript.push(result);
+
+    // Capture whether messages arrived DURING this step.
+    let had_pending_before = !pending_messages.is_empty();
+    transcript.extend(pending_messages.drain(..));
+
+    // Stop ONLY if the session signalled terminal AND no messages
+    // arrived while we were working. Incoming messages take priority
+    // over terminal status.
+    let stop = result.is_terminal() && !had_pending_before;
+    if stop {
+        is_running = false;
+    }
+unlock(inbox);
+
+if !stop {
+    spawn_worker();
+}
+```
+
+**Why this order cannot change:**
+
+1. `transcript.push(result)` runs first so the worker's own work is always
+   recorded before foreign messages.
+2. `had_pending_before` captures messages that arrived while the worker
+   was busy — if any exist, the session continues even if `result` is
+   terminal.
+3. `is_running = false` and the check is under one lock — no thread can
+   observe a gap between them.
+4. The worker spawns the next worker **outside** the lock so the lock is
+   never held across an LLM call or tool execution.
+
 ### 1.1 Conceptual Model
 
 A session is a persistent **stream of consciousness** — a sequence of messages flowing
