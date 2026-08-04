@@ -1,5 +1,8 @@
 # IskIn — New-Generation AI Agent
 
+> **For AI agents working on this project:** read [`AGENTS.md`](AGENTS.md) first.
+> All agents must follow the rules defined there before making any changes.
+
 A custom AI agent with a session-based architecture beyond the ReAct chat-loop paradigm.
 Not "chat history + tools" — a system of many specialised reasoning sessions with typed state
 transitions, multi-stage iterative planning, and transcript-based working memory.
