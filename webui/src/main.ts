@@ -158,7 +158,6 @@ const API_BASE_STORAGE_KEY = "iskin-api-base";
 const HISTORY_LIMIT = 50;
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
-const CONVERSATION_STREAM_ID = "conversation";
 
 // --- DOM handles ---
 
@@ -236,7 +235,7 @@ interface StreamView {
 }
 
 const streams = new Map<string, StreamView>();
-let selectedStreamId: string = CONVERSATION_STREAM_ID;
+let selectedStreamId: string = "";
 
 // --- View mode: "live" shows WS streamed content, "transcript" shows the transcript ---
 type ViewMode = "live" | "transcript";
@@ -614,9 +613,7 @@ function setStreamLifecycle(view: StreamView, lifecycle: StreamLifecycle): void 
 function streamForEvent(streamId: string): StreamView {
   const streamType = streamId.startsWith("impl_")
     ? "impl"
-    : streamId === CONVERSATION_STREAM_ID
-        ? "conversation"
-        : "stream";
+      : "stream";
   return ensureStream(streamId, streamId, streamType);
 }
 
@@ -663,7 +660,7 @@ export function renderMessage(message: WsChatMessage): void {
   bubble.appendChild(time);
 
   const conversation = ensureStream(
-    CONVERSATION_STREAM_ID,
+    "conversation",
     "User Conversation",
     "conversation",
   );
@@ -941,7 +938,7 @@ function sendMessage(): void {
   // what renders it — no optimistic append, no id bookkeeping needed.
   messageInput.value = "";
   // Sending always concerns the conversation — bring it into view.
-  selectStream(CONVERSATION_STREAM_ID);
+  // Streams are dynamic — no hardcoded fallback.
 }
 
 sendButton.addEventListener("click", sendMessage);
@@ -971,10 +968,6 @@ function describeError(error: unknown): string {
 // --- Boot ---
 console.log("[boot] DOM ready, viewMode:", viewMode, "selectedStream:", selectedStreamId, "streams:", streams.size);
 
-// Pre-seed the two long-lived streams: their `stream_created` events fire at
-// server start, typically before any client connects. Impl streams appear
-// dynamically as `stream_created` frames arrive.
-ensureStream(CONVERSATION_STREAM_ID, "User Conversation", "conversation");
 setViewMode("live");
 
 connect();
