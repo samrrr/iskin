@@ -124,15 +124,18 @@ The model sees this in its next `messages` and self-corrects.
 
 ### 3.2 Tool Availability
 
-**Every tool is available to every session, at any time.** No per-stage
-restrictions, no allow-lists, no policy checks.
+**Basic file and command tools are available to every session:**
+`read`, `write`, `edit`, `delete`, `run_command`.
 
-Security is handled at the **Docker container** level — the agent runs
-inside a container, and all file and network access is bounded by the
-container's filesystem and network namespace. If the LLM tries to escape,
-the container stops it.
+**Special tools are available only to sessions that need them:**
+- `advance_to_next_stage` — only for sessions that manage stage transitions
+  (Stage 0 dialogue, Stage 4 orchestrator).
+- `spawn_impl` / `sleep` — only for the orchestrator session.
+- `send_message` — only for sessions that have a target to send to
+  (e.g., impl sesson sends to orchestrator, not the other way).
 
-Inside the container, the LLM is trusted to use any tool for any purpose.
+The stage code sets the tool set at session creation time.
+See [`session-structure.md` §4.4](../../concepts/session-structure.md#44-session-startup--system-prompt--tool-injection).
 
 ### 3.3 Tool Execution Flow
 
