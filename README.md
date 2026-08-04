@@ -22,7 +22,13 @@ cargo test --workspace
 cp config.user.example config.user
 # edit config.user — add your DeepSeek API key
 cargo run -- --workspace . --config config.user
+
+# Static analysis (before push)
+./scripts/check.sh
 ```
+
+`check.sh` runs: `cargo fmt` → `cargo clippy` → `cargo audit` → `cargo deny` → `cargo udeps` → `cargo build` → `cargo test`.
+Lint config: `Cargo.toml` (`[workspace.lints]`) and `deny.toml`.
 
 ## Architecture
 
