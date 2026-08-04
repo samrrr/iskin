@@ -1,8 +1,7 @@
 //! WebSocket API transport — transcript-based protocol (2026-08-04).
-//! Single `/ws` endpoint. Every frame carries session_id.
-//! Transcript is the single source of truth.
+//! Single `/ws` endpoint. No broadcast — transcript is on disk.
+//! WebUI requests what it needs, when it needs it.
 
-use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -11,9 +10,9 @@ use axum::extract::State;
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value as JsonValue;
-use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 
@@ -21,36 +20,8 @@ use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_types::InboundUserMessage;
 
 const CHANNEL_BUFFER: usize = 256;
-const BROADCAST_BUFFER: usize = 1024;
 
 // ── Protocol types ──────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TranscriptVariant {
-    #[serde(rename = "type")]
-    pub variant_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<JsonValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ok: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TranscriptEntry {
-    pub index: u64,
-    pub ts: String,
-    pub variant: TranscriptVariant,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -69,122 +40,27 @@ pub enum ClientEnvelope {
     Sessions,
 }
 
-// ── Session registry (shared state) ─────────────────────────────────────────
-
-#[derive(Debug, Clone, Default)]
-pub struct SessionInfo {
-    pub label: String,
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, Default)]
-struct CurrentState {
-    current_session: Option<String>,
-    stage: u8,
-}
-
 // ── AppState ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     inbound: mpsc::Sender<InboundUserMessage>,
-    broadcast_tx: broadcast::Sender<String>,
-    session_registry: Arc<RwLock<HashMap<String, SessionInfo>>>,
-    state_registry: Arc<RwLock<CurrentState>>,
-}
-
-impl AppState {
-    pub async fn set_current_session(&self, session_id: &str) {
-        self.state_registry.write().await.current_session = Some(session_id.to_string());
-        let frame = serde_json::json!({
-            "type": "current_session",
-            "session_id": session_id,
-        });
-        let _ = self.broadcast_tx.send(frame.to_string());
-    }
-
-    pub async fn set_stage(&self, stage: u8) {
-        self.state_registry.write().await.stage = stage;
-        let frame = serde_json::json!({ "type": "stage", "stage": stage });
-        let _ = self.broadcast_tx.send(frame.to_string());
-    }
-
-    pub fn broadcast_entry(&self, session_id: &str, entry: &TranscriptEntry) {
-        let frame = serde_json::json!({
-            "type": "transcript_entry",
-            "session_id": session_id,
-            "index": entry.index,
-            "ts": entry.ts,
-            "variant": entry.variant,
-        });
-        let _ = self.broadcast_tx.send(frame.to_string());
-    }
-
-    pub fn register_session(&self, id: &str, label: &str, kind: &str) {
-        // Called from non-async context (orchestrator spawn).
-        // In tests, wrap with tokio::task::block_in_place or use try_write.
-        if let Ok(mut registry) = self.session_registry.try_write() {
-            registry.entry(id.to_string()).or_insert_with(|| SessionInfo {
-                label: label.to_string(),
-                kind: kind.to_string(),
-            });
-        }
-    }
-
-    pub fn sessions_json(&self) -> Vec<JsonValue> {
-        self.session_registry
-            .try_read()
-            .map(|registry| {
-                registry
-                    .iter()
-                    .map(|(id, info)| {
-                        serde_json::json!({ "id": id, "kind": info.kind, "label": info.label })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
 }
 
 // ── Spawn ───────────────────────────────────────────────────────────────────
 
 pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppState {
     let (inbound_tx, inbound_rx) = mpsc::channel(CHANNEL_BUFFER);
-    let (broadcast_tx, _) = broadcast::channel(BROADCAST_BUFFER);
-    let session_registry = Arc::new(RwLock::new(HashMap::new()));
-    let state_registry = Arc::new(RwLock::new(CurrentState::default()));
 
-    let app_state = AppState {
-        inbound: inbound_tx,
-        broadcast_tx,
-        session_registry,
-        state_registry,
-    };
-
-    // Outbound bridge: convert orchestrator responses to transcript_entry broadcasts.
     let (outbound_tx, mut outbound_rx) =
         mpsc::channel::<iskin_types::OutboundAgentMessage>(CHANNEL_BUFFER);
-    let bridge_state = app_state.clone();
+
+    // Outbound drain: discard for now (will be removed when orchestrator
+    // no longer needs OutboundAgentMessage).
     tokio::spawn(async move {
-        while let Some(msg) = outbound_rx.recv().await {
-            if !msg.text.is_empty() {
-                let entry = TranscriptEntry {
-                    index: 0,
-                    ts: chrono::Utc::now().to_rfc3339(),
-                    variant: TranscriptVariant {
-                        variant_type: "model".to_string(),
-                        text: Some(msg.text),
-                        reasoning_content: None,
-                        tool: None, arguments: None,
-                        ok: None, output: None, error: None,
-                    },
-                };
-                bridge_state.broadcast_entry("conversation", &entry);
-            }
-        }
+        while outbound_rx.recv().await.is_some() {}
     });
 
-    let state = app_state.clone();
     tokio::spawn(async move {
         let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
         if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
@@ -192,7 +68,9 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
         }
     });
 
-    app_state
+    AppState {
+        inbound: inbound_tx,
+    }
 }
 
 // ── Router ──────────────────────────────────────────────────────────────────
@@ -214,7 +92,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/ws", get(websocket_upgrade))
-        .fallback_service(ServeDir::new(&webui_dist).append_index_html_on_directories(true))
+        .fallback_service(serve_dir)
         .layer(cors)
         .with_state(state)
 }
@@ -226,50 +104,18 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 // ── WS handler ──────────────────────────────────────────────────────────────
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
-    let mut broadcast_rx = state.broadcast_tx.subscribe();
-
-    // Send initial state.
-    {
-        let current = state.state_registry.read().await;
-        if let Some(ref sid) = current.current_session {
-            let frame = serde_json::json!({ "type": "current_session", "session_id": sid });
-            if send_json(&mut socket, &frame.to_string()).await.is_break() {
-                return;
-            }
-        }
-        if current.stage > 0 {
-            let frame = serde_json::json!({ "type": "stage", "stage": current.stage });
-            if send_json(&mut socket, &frame.to_string()).await.is_break() {
-                return;
-            }
-        }
-    }
-
     loop {
-        tokio::select! {
-            incoming = socket.recv() => match incoming {
-                Some(Ok(frame)) => {
-                    if handle_client_frame(frame, &mut socket, &state).await.is_break() {
-                        return;
-                    }
-                }
-                Some(Err(e)) => {
-                    iskin_logger::log!(iskin_logger::Level::Error, "ws: {e}");
+        match socket.recv().await {
+            Some(Ok(frame)) => {
+                if handle_client_frame(frame, &mut socket, &state).await.is_break() {
                     return;
                 }
-                None => return,
-            },
-            fanned = broadcast_rx.recv() => match fanned {
-                Ok(json) => {
-                    if send_json(&mut socket, &json).await.is_break() { return; }
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    iskin_logger::log!(iskin_logger::Level::Warning, "ws lagged: {n}");
-                    let err = serde_json::json!({"type":"error","text":"lagged — reconnect"});
-                    if send_json(&mut socket, &err.to_string()).await.is_break() { return; }
-                }
-                Err(broadcast::error::RecvError::Closed) => return,
-            },
+            }
+            Some(Err(e)) => {
+                iskin_logger::log!(iskin_logger::Level::Error, "ws: {e}");
+                return;
+            }
+            None => return,
         }
     }
 }
@@ -284,7 +130,7 @@ async fn handle_client_frame(
         WsMessage::Close(_) => return ControlFlow::Break(()),
         WsMessage::Binary(_) => {
             let err = serde_json::json!({"type":"error","text":"binary not supported"});
-            return send_json(socket, &err.to_string()).await;
+            return send_json(socket, &err).await;
         }
         WsMessage::Ping(_) | WsMessage::Pong(_) => return ControlFlow::Continue(()),
     };
@@ -293,7 +139,7 @@ async fn handle_client_frame(
         Ok(e) => e,
         Err(e) => {
             let err = serde_json::json!({"type":"error","text":format!("invalid: {e}")});
-            return send_json(socket, &err.to_string()).await;
+            return send_json(socket, &err).await;
         }
     };
 
@@ -302,7 +148,7 @@ async fn handle_client_frame(
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 let err = serde_json::json!({"type":"error","text":"text must be non-empty"});
-                return send_json(socket, &err.to_string()).await;
+                return send_json(socket, &err).await;
             }
             let inbound = InboundUserMessage {
                 id: format!("msg_{}", uuid::Uuid::new_v4()),
@@ -312,27 +158,43 @@ async fn handle_client_frame(
             };
             if state.inbound.send(inbound).await.is_err() {
                 let err = serde_json::json!({"type":"error","text":"orchestrator offline"});
-                return send_json(socket, &err.to_string()).await;
+                return send_json(socket, &err).await;
             }
+            // No response sent — transcript is on disk.
+            // WebUI will poll transcript to see the response.
             ControlFlow::Continue(())
         }
         ClientEnvelope::Transcript { session_id, limit: _ } => {
-            let frame = serde_json::json!({
-                "type": "transcript",
-                "session_id": session_id,
-                "entries": [],
-            });
-            send_json(socket, &frame.to_string()).await
+            // Read transcript from disk.
+            match load_transcript(&session_id).await {
+                Ok(entries) => {
+                    let frame = serde_json::json!({
+                        "type": "transcript",
+                        "session_id": session_id,
+                        "entries": entries,
+                    });
+                    send_json(socket, &frame).await
+                }
+                Err(_) => {
+                    let frame = serde_json::json!({
+                        "type": "transcript",
+                        "session_id": session_id,
+                        "entries": [],
+                    });
+                    send_json(socket, &frame).await
+                }
+            }
         }
         ClientEnvelope::Sessions => {
-            let sessions = state.sessions_json();
+            let sessions = list_sessions().await;
             let frame = serde_json::json!({ "type": "sessions", "sessions": sessions });
-            send_json(socket, &frame.to_string()).await
+            send_json(socket, &frame).await
         }
     }
 }
 
-async fn send_json(socket: &mut WebSocket, json: &str) -> ControlFlow<()> {
+async fn send_json(socket: &mut WebSocket, value: &JsonValue) -> ControlFlow<()> {
+    let json = value.to_string();
     match socket.send(WsMessage::Text(json.into())).await {
         Ok(()) => ControlFlow::Continue(()),
         Err(e) => {
@@ -340,6 +202,74 @@ async fn send_json(socket: &mut WebSocket, json: &str) -> ControlFlow<()> {
             ControlFlow::Break(())
         }
     }
+}
+
+// ── Transcript loading ──────────────────────────────────────────────────────
+
+async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
+    let storage = match iskin_config::try_storage_path() {
+        Some(p) => p.clone(),
+        None => return Ok(vec![]),
+    };
+    let sessions_dir = storage.join("sessions");
+
+    // For now, scan for the session directory.
+    let session_dir = sessions_dir.join(session_id);
+    if !session_dir.is_dir() {
+        return Ok(vec![]);
+    }
+
+    let index_path = session_dir.join("index.json");
+    let index_json = tokio::fs::read_to_string(&index_path)
+        .await
+        .map_err(|e| format!("index.json: {e}"))?;
+    let index: JsonValue =
+        serde_json::from_str(&index_json).map_err(|e| format!("parse: {e}"))?;
+
+    let latest = index["latest"]
+        .as_str()
+        .ok_or("no latest")?;
+    let transcript_path = session_dir.join(latest);
+    let content = tokio::fs::read_to_string(&transcript_path)
+        .await
+        .map_err(|e| format!("read: {e}"))?;
+    let parsed: JsonValue =
+        serde_json::from_str(&content).map_err(|_| "invalid JSON".to_string())?;
+
+    let messages: Vec<JsonValue> = parsed["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(messages)
+}
+
+async fn list_sessions() -> Vec<JsonValue> {
+    let storage = match iskin_config::try_storage_path() {
+        Some(p) => p.clone(),
+        None => return vec![],
+    };
+    let sessions_dir = storage.join("sessions");
+    let mut entries = match tokio::fs::read_dir(&sessions_dir).await {
+        Ok(e) => e,
+        Err(_) => return vec![],
+    };
+
+    let mut sessions = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let id = name.to_string_lossy().to_string();
+        if id.starts_with('.') { continue; }
+        // Try reading index.json for metadata.
+        let kind = if entry.path().join("index.json").exists() {
+            // Default label — UI will request transcript for details.
+            "session"
+        } else {
+            "unknown"
+        };
+        sessions.push(serde_json::json!({ "id": id, "kind": kind, "label": id }));
+    }
+    sessions
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -358,13 +288,7 @@ mod tests {
 
     fn test_state() -> AppState {
         let (inbound_tx, _) = mpsc::channel(1);
-        let (broadcast_tx, _) = broadcast::channel(16);
-        AppState {
-            inbound: inbound_tx,
-            broadcast_tx,
-            session_registry: Arc::new(RwLock::new(HashMap::new())),
-            state_registry: Arc::new(RwLock::new(CurrentState::default())),
-        }
+        AppState { inbound: inbound_tx }
     }
 
     async fn start_server(state: AppState) -> String {
@@ -395,29 +319,12 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_returns_list() {
-        let state = test_state();
-        state.register_session("abc", "test session", "impl");
-        let url = start_server(state).await;
+        let url = start_server(test_state()).await;
         let mut client = connect(&url).await;
 
         send_text(&mut client, r#"{"type":"sessions"}"#).await;
         let frame = recv_json(&mut client).await;
         assert_eq!(frame["type"], "sessions");
-        let sessions = frame["sessions"].as_array().unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["id"], "abc");
-        assert_eq!(sessions[0]["kind"], "impl");
-    }
-
-    #[tokio::test]
-    async fn send_with_session_id() {
-        let state = test_state();
-        let url = start_server(state).await;
-        let mut client = connect(&url).await;
-
-        send_text(&mut client, r#"{"type":"send","session_id":"abc","text":"hello"}"#).await;
-        // Should not error — message is queued
-        // (would timeout if server rejected it)
     }
 
     #[tokio::test]
@@ -441,32 +348,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_session_broadcasts() {
-        let state = test_state();
-        let url = start_server(state.clone()).await;
-        let mut client = connect(&url).await;
-
-        state.set_current_session("dialog_01").await;
-
-        let frame = recv_json(&mut client).await;
-        assert_eq!(frame["type"], "current_session");
-        assert_eq!(frame["session_id"], "dialog_01");
-    }
-
-    #[tokio::test]
-    async fn stage_broadcasts() {
-        let state = test_state();
-        let url = start_server(state.clone()).await;
-        let mut client = connect(&url).await;
-
-        state.set_stage(2).await;
-
-        let frame = recv_json(&mut client).await;
-        assert_eq!(frame["type"], "stage");
-        assert_eq!(frame["stage"], 2);
-    }
-
-    #[tokio::test]
     async fn transcript_request_returns_frame() {
         let url = start_server(test_state()).await;
         let mut client = connect(&url).await;
@@ -477,37 +358,13 @@ mod tests {
         assert_eq!(frame["session_id"], "test");
     }
 
-    #[tokio::test]
-    async fn broadcast_reaches_all_clients() {
-        let state = test_state();
-        let url = start_server(state.clone()).await;
-        let mut a = connect(&url).await;
-        let mut b = connect(&url).await;
-
-        state.set_stage(1).await;
-
-        let fa = recv_json(&mut a).await;
-        assert_eq!(fa["type"], "stage");
-        let fb = recv_json(&mut b).await;
-        assert_eq!(fb["type"], "stage");
-    }
-
     #[test]
-    fn transcript_variant_serializes() {
-        let v = TranscriptVariant {
-            variant_type: "model".to_string(),
-            text: Some("hello".to_string()),
-            reasoning_content: Some("think".to_string()),
-            tool: None,
-            arguments: None,
-            ok: None,
-            output: None,
-            error: None,
-        };
-        let json = serde_json::to_value(&v).unwrap();
-        assert_eq!(json["type"], "model");
-        assert_eq!(json["text"], "hello");
-        assert_eq!(json["reasoning_content"], "think");
+    fn client_envelope_parses_send() {
+        let e: ClientEnvelope =
+            serde_json::from_str(r#"{"type":"send","session_id":"abc","text":"hi"}"#).unwrap();
+        let ClientEnvelope::Send { session_id, text } = e else { panic!() };
+        assert_eq!(session_id, "abc");
+        assert_eq!(text, "hi");
     }
 
     #[test]
@@ -523,14 +380,5 @@ mod tests {
     fn client_envelope_parses_sessions() {
         let e: ClientEnvelope = serde_json::from_str(r#"{"type":"sessions"}"#).unwrap();
         assert!(matches!(e, ClientEnvelope::Sessions));
-    }
-
-    #[test]
-    fn client_envelope_parses_send() {
-        let e: ClientEnvelope =
-            serde_json::from_str(r#"{"type":"send","session_id":"abc","text":"hi"}"#).unwrap();
-        let ClientEnvelope::Send { session_id, text } = e else { panic!() };
-        assert_eq!(session_id, "abc");
-        assert_eq!(text, "hi");
     }
 }

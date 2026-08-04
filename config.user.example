@@ -1,10 +1,7 @@
 {
+  "provider": "deepseek",
   "api_key": "sk-your-deepseek-api-key-here",
   "_comment_model": "LLM model: deepseek-v4-flash (fast/cheap), deepseek-v4-pro (capable), deepseek-reasoner",
   "_model": "deepseek-v4-flash",
-  "allow_shell_commands": true,
-  "_comment_data_dir": "Runtime artifacts: log, memory, cache. Default: data/",
-  "data_dir": "data",
-  "_comment_project_dir": "File operations target directory. Default: project/",
-  "project_dir": "project"
+  "allow_shell_commands": true
 }

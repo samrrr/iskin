@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(registry.len(), 1);
 
         // Check on disk.
-        let session_dir = data_dir.join("state").join("sessions").join("impl_test_1");
+        let session_dir = data_dir.join("sessions").join("impl_test_1");
         assert!(session_dir.join("index.json").exists());
         assert!(session_dir.join("transcript-000.json").exists());
 

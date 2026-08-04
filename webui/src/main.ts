@@ -1,14 +1,12 @@
 // IskIn Web UI — transcript-based protocol (2026-08-04).
-// Tab Stage — current stage + session IDs.
-// Tab Sessions — session list + live/transcript sub-tabs.
+// Transcript is on disk. WebUI requests what it needs.
+// Tab Stage — session list. Tab Sessions — live/transcript sub-tabs.
 
 const WS_URL = "ws://127.0.0.1:8080/ws";
-
-// ── State ────────────────────────────────────────────────────────────────────
+const POLL_MS = 2000;
 
 interface SessionView {
   id: string;
-  label: string;
   entries: TranscriptEntry[];
   container: HTMLDivElement;
   transcriptContainer: HTMLDivElement;
@@ -26,28 +24,21 @@ interface TranscriptEntry {
 type ServerFrame = {
   type: string;
   session_id?: string;
-  variant?: TranscriptEntry["variant"];
   entries?: TranscriptEntry[];
-  index?: number;
-  ts?: string;
-  stage?: number;
   sessions?: Array<{ id: string; kind: string; label?: string }>;
   text?: string;
 };
 
 const sessions = new Map<string, SessionView>();
 let currentSessionId = "";
-let currentStage = 0;
 let activeTab: "stage" | "sessions" = "sessions";
 let activeSubTab: "live" | "transcript" = "live";
 let ws: WebSocket | null = null;
+let pollTimer: number | undefined;
 let reconnectDelay = 1000;
 const MAX_RECONNECT = 30000;
 
-// ── DOM ──────────────────────────────────────────────────────────────────────
-
-const q = <T extends HTMLElement>(id: string) =>
-  document.getElementById(id) as T;
+const q = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const sessionList = q<HTMLElement>("stream-list");
 const contentArea = q<HTMLDivElement>("content-area");
 const tabStage = q<HTMLButtonElement>("tab-stage");
@@ -68,9 +59,8 @@ const statusLine = q<HTMLDivElement>("status-line");
 function ensureSession(id: string, label?: string, kind?: string): SessionView {
   const existing = sessions.get(id);
   if (existing) {
-    if (label && label !== existing.label) {
-      existing.label = label;
-      existing.labelEl.textContent = kind ? `${label} (${kind})` : label;
+    if (label && label !== existing.labelEl.textContent) {
+      existing.labelEl.textContent = label || id;
     }
     return existing;
   }
@@ -98,7 +88,7 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
 
   const view: SessionView = {
     id,
-    label: label || id,
+    
     entries: [],
     container,
     transcriptContainer,
@@ -118,22 +108,21 @@ function selectSession(id: string): void {
   for (const [sid, view] of sessions) {
     const sel = sid === id;
     view.row.classList.toggle("selected", sel);
-    view.container.classList.toggle("selected", sel && activeSubTab === "live");
+    view.container.classList.toggle(
+      "selected",
+      sel && activeSubTab === "live",
+    );
     view.transcriptContainer.classList.toggle(
       "selected",
       sel && activeSubTab === "transcript",
     );
   }
+  requestTranscript(id);
 }
 
 // ── Render ───────────────────────────────────────────────────────────────────
 
-function renderLive(
-  view: SessionView,
-  text: string,
-  role: string,
-  ts?: string,
-): void {
+function renderLive(view: SessionView, text: string, role: string, ts?: string): void {
   const div = document.createElement("div");
   div.className = `message ${role === "user" ? "user" : "agent"}`;
   div.textContent = text;
@@ -171,24 +160,21 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
     text = `${v.tool || "?"}(${JSON.stringify(v.arguments ?? {})})`;
   else if (v.type === "tool_result")
     text = v.ok ? `OK ${v.output || ""}` : `ERR ${v.error || ""}`;
-  else if (v.type === "model" && v.reasoning_content) {
+  else if (v.type === "model" && v.reasoning_content)
     text = `[think] ${v.reasoning_content}\n\n${text}`;
-  }
   content.textContent = text;
   div.appendChild(content);
   view.transcriptContainer.appendChild(div);
 }
 
-function applyTranscriptEntries(
-  view: SessionView,
-  entries: TranscriptEntry[],
-): void {
+function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   view.entries = entries;
   view.container.innerHTML = "";
   view.transcriptContainer.innerHTML = "";
   for (const e of entries) {
-    if (e.variant.type === "user" || e.variant.type === "model") {
-      renderLive(view, (e.variant.text as string) || "", e.variant.type, e.ts);
+    const v = e.variant;
+    if (v.type === "user" || v.type === "model") {
+      renderLive(view, (v.text as string) || "", v.type, e.ts);
     }
     renderTranscript(view, e);
   }
@@ -197,12 +183,12 @@ function applyTranscriptEntries(
 // ── Stage panel ──────────────────────────────────────────────────────────────
 
 function updateStagePanel(): void {
-  stageInfo.textContent = `Stage ${currentStage}`;
+  stageInfo.textContent = "Sessions";
   stageSessions.innerHTML = "";
   for (const [id, view] of sessions) {
     const div = document.createElement("div");
     div.className = "stage-session-row";
-    div.textContent = view.label;
+    div.textContent = view.labelEl.textContent || id;
     div.addEventListener("click", () => {
       selectSession(id);
       setTab("sessions");
@@ -238,7 +224,7 @@ function setSubTab(sub: "live" | "transcript"): void {
   }
 }
 
-// ── WebSocket ────────────────────────────────────────────────────────────────
+// ── Network ──────────────────────────────────────────────────────────────────
 
 function connect(): void {
   if (ws && ws.readyState === WebSocket.OPEN) return;
@@ -248,17 +234,19 @@ function connect(): void {
     reconnectDelay = 1000;
     statusLine.classList.remove("visible");
     send({ type: "sessions" });
+    startPolling();
   });
 
   ws.addEventListener("message", (event) => {
     try {
       handleFrame(JSON.parse(event.data));
     } catch {
-      /* ignore malformed */
+      /* ignore */
     }
   });
 
   ws.addEventListener("close", () => {
+    stopPolling();
     statusLine.classList.add("visible");
     statusText.textContent = `Offline — retry in ${reconnectDelay / 1000}s`;
     setTimeout(connect, reconnectDelay);
@@ -270,23 +258,26 @@ function send(obj: Record<string, unknown>): void {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
+function requestTranscript(id: string): void {
+  send({ type: "transcript", session_id: id, limit: 200 });
+}
+
+function startPolling(): void {
+  stopPolling();
+  pollTimer = window.setInterval(() => {
+    if (currentSessionId) requestTranscript(currentSessionId);
+  }, POLL_MS);
+}
+
+function stopPolling(): void {
+  if (pollTimer !== undefined) {
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+}
+
 function handleFrame(frame: ServerFrame): void {
-  const sid = frame.session_id || "";
-
   switch (frame.type) {
-    case "current_session":
-      if (sid) {
-        currentSessionId = sid;
-        ensureSession(sid);
-        selectSession(sid);
-      }
-      break;
-
-    case "stage":
-      currentStage = frame.stage || 0;
-      updateStagePanel();
-      break;
-
     case "sessions":
       if (frame.sessions) {
         for (const s of frame.sessions)
@@ -295,46 +286,16 @@ function handleFrame(frame: ServerFrame): void {
       }
       break;
 
-    case "transcript_entry":
-      if (frame.variant && sid) {
-        const view = ensureSession(sid);
-        const entry: TranscriptEntry = {
-          variant: frame.variant,
-          ts: frame.ts || "",
-          index: frame.index,
-        };
-        view.entries.push(entry);
-        if (frame.variant.type === "user" || frame.variant.type === "model") {
-          renderLive(
-            view,
-            (frame.variant.text as string) || "",
-            frame.variant.type,
-            frame.ts,
-          );
-        }
-        renderTranscript(view, entry);
-        if (sid === currentSessionId && activeSubTab === "live") {
-          view.container.scrollTop = view.container.scrollHeight;
-        }
-      }
-      break;
-
     case "transcript":
-      if (sid && frame.entries) {
-        const view = ensureSession(sid);
-        applyTranscriptEntries(view, frame.entries);
+      if (frame.session_id && frame.entries) {
+        const view = ensureSession(frame.session_id);
+        applyTranscript(view, frame.entries);
       }
       break;
 
     case "error":
       statusLine.classList.add("visible");
       statusText.textContent = frame.text || "Error";
-      break;
-
-    case "status":
-      statusLine.classList.add("visible");
-      statusText.textContent = frame.text || "...";
-      setTimeout(() => statusLine.classList.remove("visible"), 5000);
       break;
   }
 }
@@ -346,6 +307,8 @@ function sendMessage(): void {
   if (!text || !currentSessionId) return;
   send({ type: "send", session_id: currentSessionId, text });
   messageInput.value = "";
+  // Poll immediately to see the response.
+  setTimeout(() => requestTranscript(currentSessionId), 500);
 }
 
 sendButton.addEventListener("click", sendMessage);

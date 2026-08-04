@@ -13,7 +13,7 @@ mod api;
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_env::Env;
@@ -40,22 +40,19 @@ const MAX_STEPS: usize = 8;
     about = "Cognitive architecture agent"
 )]
 struct Cli {
-    /// Path to config.user JSON file.
-    #[arg(long)]
-    config: Option<String>,
-
     /// WebSocket server port (default 8080).
     #[arg(long, default_value = "8080")]
     port: u16,
 }
 
-// ── Demo types (unchanged from M1) ───────────────────────────────────────
+// ── Config types ─────────────────────────────────────────────────────────
 
-/// User-provided settings loaded from `config.user` (JSON).
-///
-/// See `config.user.example` for the expected shape.
-#[derive(Deserialize)]
+/// User-provided settings loaded from `storage/config/api.json`.
+#[derive(Deserialize, Serialize)]
 struct UserConfig {
+    /// LLM provider name. Default: "deepseek".
+    #[serde(default = "default_provider")]
+    provider: String,
     /// API key for the LLM provider.
     api_key: String,
     /// LLM model name. Default: "deepseek-v4-flash".
@@ -65,26 +62,14 @@ struct UserConfig {
     /// `false` when the field is missing.
     #[serde(default)]
     allow_shell_commands: bool,
-    /// Path to data directory (log, memory, cache). Relative to the
-    /// workspace (config) directory. Default: "data".
-    #[serde(default = "default_data_dir")]
-    data_dir: String,
-    /// Path to project/work directory (file operations). Relative to
-    /// the workspace (config) directory. Default: "project".
-    #[serde(default = "default_project_dir")]
-    project_dir: String,
+}
+
+fn default_provider() -> String {
+    "deepseek".to_string()
 }
 
 fn default_model() -> String {
     "deepseek-v4-flash".to_string()
-}
-
-fn default_data_dir() -> String {
-    "data".to_string()
-}
-
-fn default_project_dir() -> String {
-    "project".to_string()
 }
 
 // ── main ─────────────────────────────────────────────────────────────────
@@ -93,9 +78,26 @@ fn default_project_dir() -> String {
 async fn main() {
     let cli = Cli::parse();
 
-    // Load user config first so we know the resolved data directory
-    // before initialising the logger (the log file lives under data_dir).
-    let user_config = match load_user_config(cli.config.as_deref()) {
+    // Resolve storage and workspace directories from cwd (fixed defaults).
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let storage_path = cwd.join("data");
+    let workspace_path = cwd.join("project");
+
+    // Set process-wide paths before anything else needs them.
+    iskin_config::set_storage_path(storage_path.clone());
+    iskin_config::set_workspace_path(workspace_path.clone());
+
+    // Create storage dir up front so the log file can be written.
+    if let Err(error) = std::fs::create_dir_all(&storage_path) {
+        eprintln!(
+            "iskin: cannot create storage directory '{}': {error}",
+            storage_path.display()
+        );
+        std::process::exit(1);
+    }
+
+    // Load user config from storage/config/api.json.
+    let user_config = match load_user_config(&storage_path) {
         Ok(config) => config,
         Err(message) => {
             eprintln!("iskin: {message}");
@@ -103,22 +105,8 @@ async fn main() {
         }
     };
 
-    // Resolve directories from current directory and UserConfig overrides.
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let data_dir = cwd.join(&user_config.data_dir);
-    let project_dir = cwd.join(&user_config.project_dir);
-
-    // Create data_dir up front so the log file can be written.
-    if let Err(error) = std::fs::create_dir_all(&data_dir) {
-        eprintln!(
-            "iskin: cannot create data directory '{}': {error}",
-            data_dir.display()
-        );
-        std::process::exit(1);
-    }
-
-    // Logger init — log file resolves to an absolute path under data_dir.
-    let log_path = data_dir.join(LOG_FILE_NAME);
+    // Logger init — log file resolves to an absolute path under storage.
+    let log_path = storage_path.join(LOG_FILE_NAME);
     let log_path_abs = log_path.canonicalize().unwrap_or_else(|_| log_path.clone());
     iskin_logger::init(log_path_abs.to_str().unwrap_or(LOG_FILE_NAME));
     iskin_logger::log!(
@@ -133,26 +121,27 @@ async fn main() {
     );
     iskin_logger::log!(
         iskin_logger::Level::Info,
-        "data_dir={} project_dir={}",
-        data_dir.display(),
-        project_dir.display(),
+        "storage={} workspace={}",
+        storage_path.display(),
+        workspace_path.display(),
     );
     println!("iskin log: {}", log_path_abs.display());
 
-    let components = match build_orchestrator_components(&user_config, &data_dir, &project_dir) {
-        Ok(components) => components,
-        Err(error) => {
-            eprintln!(
-                "iskin server: failed to build orchestrator: {error} \
+    let components =
+        match build_orchestrator_components(&user_config, &storage_path, &workspace_path) {
+            Ok(components) => components,
+            Err(error) => {
+                eprintln!(
+                    "iskin server: failed to build orchestrator: {error} \
                  (see iskin.log for details)"
-            );
-            iskin_logger::log!(
-                iskin_logger::Level::Error,
-                "failed to build orchestrator: {error}"
-            );
-            std::process::exit(1);
-        }
-    };
+                );
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "failed to build orchestrator: {error}"
+                );
+                std::process::exit(1);
+            }
+        };
 
     let bind_address = format!("127.0.0.1:{}", cli.port);
     let state = api::spawn_orchestrated_stream(components);
@@ -188,46 +177,62 @@ async fn main() {
 
 // ── Config loading ───────────────────────────────────────────────────────
 
-/// Load user settings from a config.user JSON file.
+/// Load user settings from `{storage_path}/config/api.json`.
 ///
-/// If `path` is provided via `--config`, loads that exact file. Otherwise
-/// looks in the current directory, then walks up two levels.
-fn load_user_config(path: Option<&str>) -> Result<UserConfig, String> {
-    const CANDIDATES: [&str; 3] = ["config.user", "../config.user", "../../config.user"];
+/// Required: `storage/config/api.json` with at least `provider` and `api_key`.
+/// Optional: `storage/config/config.json.user` — merged on top (deep merge).
+fn load_user_config(storage_path: &std::path::Path) -> Result<UserConfig, String> {
+    let api_json_path = storage_path.join("config").join("api.json");
+    let api_path_str = api_json_path.to_string_lossy();
 
-    if let Some(path) = path {
-        return parse_config_file(path);
+    let content = std::fs::read_to_string(&api_json_path)
+        .map_err(|error| format!("{api_path_str}: {error}"))?;
+    let mut config: UserConfig = serde_json::from_str(&content)
+        .map_err(|error| format!("{api_path_str}: invalid config: {error}"))?;
+
+    // Optional merge from config.json.user if it exists.
+    let user_json_path = storage_path.join("config").join("config.json.user");
+    if user_json_path.exists() {
+        let user_content = std::fs::read_to_string(&user_json_path)
+            .map_err(|error| format!("{}: {error}", user_json_path.display()))?;
+        let mut base: serde_json::Value = serde_json::to_value(&config)
+            .map_err(|e| format!("serialize: {e}"))?;
+        let override_val: serde_json::Value = serde_json::from_str(&user_content)
+            .map_err(|error| format!("{}: invalid config: {error}", user_json_path.display()))?;
+        deep_merge_json(&mut base, &override_val);
+        config = serde_json::from_value(base)
+            .map_err(|error| format!("merged config: {error}"))?;
     }
 
-    for path in CANDIDATES {
-        match parse_config_file(path) {
-            Ok(config) => return Ok(config),
-            Err(_) => continue,
-        }
-    }
-
-    Err(
-        "config.user not found in workspace. Copy config.user.example to config.user \
-         and add your API key."
-            .to_string(),
-    )
-}
-/// Parse a config.user JSON file at `path`.
-fn parse_config_file(path: &str) -> Result<UserConfig, String> {
-    let content = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-    let config: UserConfig = serde_json::from_str(&content)
-        .map_err(|error| format!("{path}: invalid config: {error}"))?;
     let key = config.api_key.trim();
     if key.is_empty() || key.contains("your-") {
         return Err(format!(
-            "{path}: api_key is empty or a placeholder. \
-             Edit config.user with your real API key."
+            "api_key is empty or a placeholder. \
+             Create storage/config/api.json with your real API key."
         ));
     }
     Ok(UserConfig {
         api_key: key.to_string(),
         ..config
     })
+}
+
+/// Deep-merge `override_val` into `base`, taking values from override for
+/// keys present in both, and adding new keys from override.
+fn deep_merge_json(base: &mut serde_json::Value, override_val: &serde_json::Value) {
+    match (base, override_val) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(override_map)) => {
+            for (key, val) in override_map {
+                match base_map.get_mut(key) {
+                    Some(base_val) => deep_merge_json(base_val, val),
+                    None => {
+                        base_map.insert(key.clone(), val.clone());
+                    }
+                }
+            }
+        }
+        (base_val, override_val) => *base_val = override_val.clone(),
+    }
 }
 
 // ── LLM cache wiring ─────────────────────────────────────────────────────
@@ -285,8 +290,8 @@ fn prepare_cache_db(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Is
 /// sandboxed to `project_dir`.
 fn build_orchestrator_components(
     user_config: &UserConfig,
-    data_dir: &std::path::Path,
-    project_dir: &std::path::Path,
+    storage_path: &std::path::Path,
+    workspace_path: &std::path::Path,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
 
@@ -301,16 +306,12 @@ fn build_orchestrator_components(
             prompts_dir.display()
         ))
     })?;
-    std::fs::create_dir_all(project_dir).map_err(|error| {
+    std::fs::create_dir_all(workspace_path).map_err(|error| {
         IskinError::Env(format!(
-            "cannot create project dir '{}': {error}",
-            project_dir.display()
+            "cannot create workspace dir '{}': {error}",
+            workspace_path.display()
         ))
     })?;
-
-    // M4.1: set static config constants (FoldersConfig in future milestones).
-    iskin_config::set_storage_path(data_dir.to_path_buf());
-    iskin_config::set_workspace_path(project_dir.to_path_buf());
 
     let settings = Arc::new(LayerSettings {
         model: user_config.model.clone(),
@@ -323,7 +324,7 @@ fn build_orchestrator_components(
     let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
     // Shared SQLite LLM cache — one database, one connection per caller.
-    let cache_db = prepare_cache_db(data_dir)?;
+    let cache_db = prepare_cache_db(storage_path)?;
 
     // implementation session LLM caller (the worker that drives AgentCore).
     let impl_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
@@ -343,10 +344,10 @@ fn build_orchestrator_components(
     }
 
     // Tool executor — all world-mutating code and its safety policy.
-    std::env::set_current_dir(project_dir).map_err(|error| {
+    std::env::set_current_dir(workspace_path).map_err(|error| {
         IskinError::Env(format!(
-            "cannot enter project directory '{}': {error}",
-            project_dir.display()
+            "cannot enter workspace directory '{}': {error}",
+            workspace_path.display()
         ))
     })?;
     let env = Env::new_default();
@@ -356,7 +357,7 @@ fn build_orchestrator_components(
 
     // M3.4: load sessions from disk on startup.
     let session_registry =
-        iskin_session::SessionRegistry::load_from_disk(data_dir).unwrap_or_else(|err| {
+        iskin_session::SessionRegistry::load_from_disk(storage_path).unwrap_or_else(|err| {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
                 "cannot load sessions from disk: {err}; starting with empty registry"
@@ -393,7 +394,7 @@ fn build_orchestrator_components(
         max_impl_steps: MAX_STEPS,
         stream_event_tx: None,
         session_registry: Some(session_registry),
-        data_dir: data_dir.to_path_buf(),
+        data_dir: storage_path.to_path_buf(),
     })
 }
 
@@ -407,8 +408,7 @@ mod tests {
         let config: UserConfig = serde_json::from_str(json).unwrap();
         assert!(config.allow_shell_commands);
         assert_eq!(config.api_key, "test");
-        assert_eq!(config.data_dir, "data");
-        assert_eq!(config.project_dir, "project");
+        assert_eq!(config.provider, "deepseek");
     }
 
     #[test]
@@ -416,15 +416,85 @@ mod tests {
         let json = r#"{"api_key": "test"}"#;
         let config: UserConfig = serde_json::from_str(json).unwrap();
         assert!(!config.allow_shell_commands);
-        assert_eq!(config.data_dir, "data");
-        assert_eq!(config.project_dir, "project");
+        assert_eq!(config.provider, "deepseek");
     }
 
     #[test]
-    fn user_config_custom_dirs() {
-        let json = r#"{"api_key": "test", "data_dir": "mydata", "project_dir": "myproject"}"#;
-        let config: UserConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.data_dir, "mydata");
-        assert_eq!(config.project_dir, "myproject");
+    fn load_user_config_reads_api_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("api.json"),
+            r#"{"provider":"deepseek","api_key":"sk-test-1234"}"#,
+        )
+        .unwrap();
+
+        let config = load_user_config(tmp.path()).expect("load user config");
+        assert_eq!(config.api_key, "sk-test-1234");
+        assert_eq!(config.provider, "deepseek");
+        assert!(!config.allow_shell_commands);
+    }
+
+    #[test]
+    fn load_user_config_merges_user_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("api.json"),
+            r#"{"provider":"deepseek","api_key":"sk-test-1234"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.join("config.json.user"),
+            r#"{"model":"deepseek-v4-pro","allow_shell_commands":true}"#,
+        )
+        .unwrap();
+
+        let config = load_user_config(tmp.path()).expect("load user config");
+        assert_eq!(config.api_key, "sk-test-1234");
+        assert_eq!(config.model, "deepseek-v4-pro");
+        assert!(config.allow_shell_commands);
+    }
+
+    #[test]
+    fn load_user_config_missing_api_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let result = load_user_config(tmp.path());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("storage/config/api.json"));
+    }
+
+    #[test]
+    fn load_user_config_empty_api_key() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("api.json"),
+            r#"{"provider":"deepseek","api_key":""}"#,
+        )
+        .unwrap();
+
+        let result = load_user_config(tmp.path());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("api_key is empty"));
+    }
+
+    #[test]
+    fn load_user_config_placeholder_api_key() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("api.json"),
+            r#"{"provider":"deepseek","api_key":"sk-your-key-here"}"#,
+        )
+        .unwrap();
+
+        let result = load_user_config(tmp.path());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("api_key is empty or a placeholder"));
     }
 }

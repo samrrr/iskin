@@ -9,9 +9,9 @@ fn demo_runs_and_reaches_llm() {
     // 1. Find the binary
     let binary = env!("CARGO_BIN_EXE_iskin");
 
-    // 2. Run it (requires config.user in project root with api_key)
+    // 2. Run it (requires data/config/api.json with api_key)
     let child = Command::new(binary)
-        .current_dir(env!("CARGO_MANIFEST_DIR")) // project root for config.user
+        .current_dir(env!("CARGO_MANIFEST_DIR")) // project root
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -36,7 +36,7 @@ fn demo_runs_and_reaches_llm() {
     // 3. Verify it didn't crash
     // The demo might fail to create hello-world (LLM might pick wrong actions)
     // but it should at least:
-    // a) parse config.user
+    // a) parse storage/config/api.json
     // b) call ingress (fact extraction)
     // c) not panic
 
