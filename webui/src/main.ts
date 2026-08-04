@@ -400,6 +400,7 @@ async function fetchTranscript(streamId: string): Promise<void> {
       return;
     }
     data = await resp.json() as TranscriptJson;
+    console.log("[fetchTranscript] OK", streamId, "messages:", data.messages?.length, "pinned:", data.pinned?.length);
   } catch (err) {
     console.warn(`Transcript fetch ${streamId}:`, describeError(err));
     return;
@@ -410,7 +411,9 @@ async function fetchTranscript(streamId: string): Promise<void> {
 function renderTranscript(streamId: string, transcript: TranscriptJson): void {
   console.log("[renderTranscript]", streamId, "messages:", transcript.messages.length, "pinned:", transcript.pinned.length, "goal:", !!transcript.goal);
   const view = streams.get(streamId);
+  console.log("[renderTranscript] view found:", !!view, "id:", streamId, "viewMode:", viewMode);
   if (view === undefined) {
+    console.warn("[renderTranscript] NO VIEW for", streamId);
     return;
   }
   const container = viewMode === "transcript" ? view.transcriptContent : view.content;
@@ -423,6 +426,7 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     pinnedHeader.className = "transcript-section-header";
     pinnedHeader.textContent = "Pinned context";
     container.appendChild(pinnedHeader);
+    console.log("[renderTranscript] appended pinned header");
 
     for (const entry of transcript.pinned) {
       container.appendChild(renderTranscriptEntry(entry));
@@ -435,6 +439,7 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     goalDiv.className = "transcript-goal";
     goalDiv.textContent = `GOAL: ${transcript.goal}`;
     container.appendChild(goalDiv);
+    console.log("[renderTranscript] appended goal");
   }
 
   // Messages
@@ -443,16 +448,20 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     entriesHeader.className = "transcript-section-header";
     entriesHeader.textContent = `Messages (${transcript.messages.length})`;
     container.appendChild(entriesHeader);
+    console.log("[renderTranscript] appended entries header");
 
     for (const msg of transcript.messages) {
-      container.appendChild(renderTranscriptEntry(msg));
+      const entry = renderTranscriptEntry(msg);
+      container.appendChild(entry);
     }
   } else if (transcript.pinned.length === 0 && !transcript.goal) {
     const empty = document.createElement("div");
     empty.className = "transcript-empty";
     empty.textContent = "No transcript entries yet.";
     container.appendChild(empty);
+    console.log("[renderTranscript] appended empty placeholder");
   }
+  console.log("[renderTranscript] DONE", streamId, "children:", container.children.length);
 
   const shouldScroll = transcriptForceScroll || isScrolledToBottom(container);
   transcriptForceScroll = false;
@@ -557,6 +566,7 @@ function startTranscriptPolling(view: StreamView): void {
     return;
   }
   transcriptPollTimer = window.setInterval(() => {
+      console.log("[pollTick]", view.id, "viewMode:", viewMode);
     if (viewMode !== "transcript") {
       stopTranscriptPolling();
       return;
