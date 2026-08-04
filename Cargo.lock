@@ -849,7 +849,6 @@ dependencies = [
  "iskin_session",
  "iskin_tools",
  "iskin_types",
- "iskin_webui",
  "reqwest",
  "serde",
  "serde_json",

@@ -18,7 +18,6 @@ iskin_prompts.workspace = true
 iskin_session.workspace = true
 iskin_tools.workspace = true
 iskin_types.workspace = true
-iskin_webui = { path = "../iskin_webui" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
