@@ -71,7 +71,7 @@ pub struct Fact {
     /// When the fact was recorded.
     pub recorded_at: Timestamp,
     /// How many times this fact was selected into an LLM context.
-    /// Bumped via `FactStore::touch`; drives the "hot" ranking score.
+    /// Bumped on access; drives the "hot" ranking score.
     /// `serde(default)` keeps snapshots written before this field readable.
     #[serde(default)]
     pub access_count: u64,

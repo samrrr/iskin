@@ -115,7 +115,7 @@ impl MemoryRecorder {
         recorded
     }
 
-    /// Construct a fact with a temporary id of 0. The `FactStore::insert`
+    /// Construct a fact with a temporary id of 0. The caller assigns a real id.
     /// call returns the canonical id assigned by the store.
     fn build_fact(
         &self,

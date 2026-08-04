@@ -394,7 +394,7 @@ impl WorldModel {
 /*  Trait impls                                                               */
 /* -------------------------------------------------------------------------- */
 
-// M4.1: FactStore trait removed — these are now inherent methods.
+
 #[allow(dead_code)]
 impl WorldModel {
     fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError> {

@@ -93,7 +93,7 @@ const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 /// same set the implementation session is wired from, plus knobs. Wrapped for concurrent
 /// access so multiple implementation workers can share one store / executor (M2.9).
 ///
-/// Mutable components (`FactStore`, `ToolExecutor`) are behind
+/// Mutable components (`ToolExecutor`) are behind
 /// `Arc<Mutex<...>>`. Read-only components (`LlmCaller`, `Selector`,
 /// `EntityGraph`) are `Arc<dyn Trait + Send + Sync>` — cheaply cloned
 /// per worker.
@@ -299,15 +299,8 @@ impl Orchestrator {
                 state: SessionState::Passive,
             },
         );
-        emit_stream_event(
-            stream_event_tx.as_ref(),
-            StreamEvent::StreamCreated {
-                stream_id: "main".to_string(),
-                label: "Main Session".to_string(),
-                stream_type: "main_session".to_string(),
-                state: SessionState::Passive,
-            },
-        );
+        // Main session is an internal implementation detail — not exposed
+        // as a separate stream in the Web UI.
         let session_registry = self.components.session_registry.take();
         let data_dir = self.components.data_dir.clone();
         let conv_llm = self
