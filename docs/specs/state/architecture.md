@@ -210,6 +210,18 @@ enum StageMachine {
 Each stage calls `SessionRegistry::global().spawn(...)` directly — no
 context object passed around.
 
+**Stage transitions are triggered by sessions**, not by the stage loop.
+A session calls the `advance_to_next_stage` tool when it determines the
+stage is complete:
+
+- Stage 0 dialogue: LLM calls `advance_to_next_stage` when user says
+  "next stage" (the tool is available in the dialogue session's toolset).
+- Stage 4 orchestrator: calls `advance_to_next_stage` when all items
+  are executed.
+
+The tool sets `StageMachine` to `Transition { from: N, to: N+1 }`.
+The main loop picks it up on the next iteration.
+
 ```rust
 loop {
     let next = match &mut STAGE_MACHINE.lock() {

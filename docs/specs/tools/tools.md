@@ -120,6 +120,7 @@ The model sees this in its next `messages` and self-corrects.
 | `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist.. |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command.. |
 | `delete` | `path: Path (required)` | Delete a file (moves to trash). Fails if file doesn't exist.. |
+| `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance.. |
 
 ### 3.2 Tool Availability
 
