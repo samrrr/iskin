@@ -73,6 +73,7 @@ pub enum TranscriptVariant {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ClientEnvelope {
     Send {
+        session_id: String,
         text: String,
     },
     #[serde(rename = "transcript")]
@@ -356,7 +357,10 @@ async fn handle_client_frame(
     };
 
     match envelope {
-        ClientEnvelope::Send { text } => {
+        ClientEnvelope::Send {
+            session_id,
+            text,
+        } => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 return send_json(
@@ -368,6 +372,7 @@ async fn handle_client_frame(
 
             let inbound = InboundUserMessage {
                 id: format!("msg_{}", uuid::Uuid::new_v4()),
+                session_id: session_id.clone(),
                 text: trimmed.to_string(),
                 timestamp: chrono::Utc::now(),
             };
@@ -378,7 +383,6 @@ async fn handle_client_frame(
                 )
                 .await;
             }
-        }
         ClientEnvelope::TranscriptRequest {
             session_id,
             limit,

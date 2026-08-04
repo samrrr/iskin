@@ -11,11 +11,14 @@ Transcript entries carry `session_id` — every frame identifies its session.
 ### `send`
 
 ```
-{ "type": "send", "text": "Создай хелло ворлд" }
+{ "type": "send", "session_id": "a1b2c3d4e5f6g7h8", "text": "Продолжай" }
 ```
 
-User message. `text` non-empty after trim. Delivered to the `current`
-session via inbox.
+Send a message to a specific session. `text` non-empty after trim.
+If the session is busy (`is_running = true`), the message is added to
+its inbox (`pending_messages`) and processed when the current step
+completes. If the session is idle (`is_running = false`), the message
+triggers a new `run_one_step()` call.
 
 ### `transcript`
 

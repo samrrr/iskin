@@ -23,12 +23,12 @@ One persistent connection. No separate HTTP endpoints for transcript.
 ### `send`
 
 ```
-{ "type": "send", "text": "Создай хелло ворлд" }
+{ "type": "send", "session_id": "a1b2c3d4e5f6g7h8", "text": "Продолжай" }
 ```
 
-User message. `text` non-empty after trim. Delivered to the `current`
-session via inbox. No `session_id` in the frame — the user always talks
-to the current session.
+Send a message to a specific session. If the session is busy, the message
+queues in its inbox and is processed after the current step. If idle,
+triggers a new `run_one_step()`.
 
 ### `transcript`
 
