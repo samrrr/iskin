@@ -254,6 +254,7 @@ function isScrolledToBottom(element: HTMLElement): boolean {
 }
 
 function setViewMode(mode: ViewMode): void {
+  console.log("[setViewMode]", mode);
   viewMode = mode;
   tabLive.classList.toggle("active", mode === "live");
   tabTranscript.classList.toggle("active", mode === "transcript");
@@ -288,6 +289,7 @@ const LIFECYCLE_ICONS: Record<StreamLifecycle, string> = {
 };
 
 function ensureStream(id: string, label: string, streamType: string): StreamView {
+  console.log("[ensureStream]", id, label);
   const existing = streams.get(id);
   if (existing !== undefined) {
     // A stream_created frame may carry a better label than the placeholder.
@@ -351,6 +353,7 @@ function ensureStream(id: string, label: string, streamType: string): StreamView
 }
 
 function selectStream(id: string): void {
+  console.log("[selectStream]", id);
   const target = streams.get(id);
   if (target === undefined) {
     return;
@@ -369,6 +372,7 @@ function selectStream(id: string): void {
 }
 
 function refreshStreamDisplay(view: StreamView): void {
+  console.log("[refreshStreamDisplay]", view.id, "viewMode:", viewMode, "selected:", view.id === selectedStreamId);
   view.content.classList.toggle("selected", viewMode === "live" && view.id === selectedStreamId);
   view.transcriptContent.classList.toggle(
     "selected",
@@ -386,6 +390,7 @@ function transcriptApiBase(): string {
 }
 
 async function fetchTranscript(streamId: string): Promise<void> {
+  console.log("[fetchTranscript]", streamId);
   const url = `${transcriptApiBase()}/api/stream/${encodeURIComponent(streamId)}/transcript`;
   let data: TranscriptJson;
   try {
@@ -403,6 +408,7 @@ async function fetchTranscript(streamId: string): Promise<void> {
 }
 
 function renderTranscript(streamId: string, transcript: TranscriptJson): void {
+  console.log("[renderTranscript]", streamId, "messages:", transcript.messages.length, "pinned:", transcript.pinned.length, "goal:", !!transcript.goal);
   const view = streams.get(streamId);
   if (view === undefined) {
     return;
@@ -543,6 +549,7 @@ function renderTranscriptEntry(msg: TranscriptMessageJson): HTMLDivElement {
 // --- Transcript auto-refresh polling ---
 
 function startTranscriptPolling(view: StreamView): void {
+  console.log("[startPolling]", view.id);
   stopTranscriptPolling();
   // Only poll for running/waiting streams.
   if (view.lifecycle !== "running" && view.lifecycle !== "waiting" && view.lifecycle !== "pending") {
@@ -563,6 +570,7 @@ function startTranscriptPolling(view: StreamView): void {
 }
 
 function stopTranscriptPolling(): void {
+  console.log("[stopPolling]");
   if (transcriptPollTimer !== undefined) {
     window.clearInterval(transcriptPollTimer);
     transcriptPollTimer = undefined;
@@ -802,6 +810,7 @@ function handleServerFrame(frame: ServerFrame): void {
 }
 
 function connect(): void {
+  console.log("[connect]");
   if (reconnectTimer !== undefined) {
     window.clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
@@ -951,6 +960,7 @@ function describeError(error: unknown): string {
 }
 
 // --- Boot ---
+console.log("[boot] DOM ready, viewMode:", viewMode, "selectedStream:", selectedStreamId, "streams:", streams.size);
 
 // Pre-seed the two long-lived streams: their `stream_created` events fire at
 // server start, typically before any client connects. Impl streams appear
