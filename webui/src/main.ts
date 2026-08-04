@@ -177,7 +177,7 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   view.transcriptContainer.innerHTML = "";
   for (const e of entries) {
     const v = e.variant;
-    if (v.type === "user" || v.type === "model") {
+    if (v.type === "user" || v.type === "model" || v.type === "system") {
       renderLive(view, (v.text as string) || "", v.type, e.ts);
     }
     renderTranscript(view, e);
@@ -315,6 +315,10 @@ function handleFrame(frame: ServerFrame): void {
           ensureSession(s.id, s.label || s.id, s.kind);
         }
         updateStagePanel();
+        // Auto-select first session if none selected.
+        if (!currentSessionId && frame.sessions.length > 0) {
+          selectSession(frame.sessions[0].id);
+        }
       } else {
         LOG("WARNING: sessions frame has no 'sessions' field");
       }
