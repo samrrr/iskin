@@ -335,7 +335,7 @@ mod tests {
     use iskin_types::SessionState as StreamSessionState;
     use iskin_types::ToolRegistry;
     use std::sync::OnceLock;
-    
+
     use tokio::sync::mpsc;
 
     /// Sets the storage path once across all tests in this module.
