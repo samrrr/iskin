@@ -9,7 +9,7 @@ Every tool in IskIn obeys these rules. No exceptions.
 A tool must answer three questions immediately:
 
 - **What is this?** — the name is the tool's identity. It must be a single
-  verb or verb phrase: `read`, `write`, `edit`, `delete`, `run_command`.
+  verb or verb phrase: `read`, `write`, `edit`, `run_command`.
   Not `FileReaderTool`.
 
 - **What does it do?** — the description is one sentence explaining the

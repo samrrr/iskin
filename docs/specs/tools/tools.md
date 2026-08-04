@@ -66,7 +66,6 @@ Each filesystem tool has its own stage-5 checks:
 | `read` | File must exist | `"File not found: {path}. Did you mean '{suggestion}'?"` |
 | `write` | If `overwrite: false` (default), file must NOT exist | `"File already exists: {path}. Set overwrite: true to replace it."` |
 | `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: old_text '{...}' is not unique in {path}"` |
-| `delete` | File must exist | `"File not found: {path}"` |
 | `run_command` | Command must not be empty | `"Command must not be empty"` |
 | `sleep` | `seconds` must be ≥ 1 | `"Sleep requires seconds ≥ 1. Got: 0."` |
 
@@ -119,13 +118,12 @@ The model sees this in its next `messages` and self-corrects.
 | `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting.. |
 | `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist.. |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command.. |
-| `delete` | `path: Path (required)` | Delete a file (moves to trash). Fails if file doesn't exist.. |
 | `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance.. |
 
 ### 3.2 Tool Availability
 
 **Basic file and command tools are available to every session:**
-`read`, `write`, `edit`, `delete`, `run_command`.
+`read`, `write`, `edit`, `run_command`.
 
 **Special tools are available only to sessions that need them:**
 - `advance_to_next_stage` — only for sessions that manage stage transitions

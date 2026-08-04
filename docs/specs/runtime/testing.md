@@ -55,7 +55,7 @@ they pass `--config <override-path>` to redirect `storage/` and
 - Full orchestrator run with real LLM (or cached) end-to-end
 - Session persistence and resume from disk
 - Plan stage transitions with real file IO
-- Workspace file operations (read, write, edit, delete)
+- Workspace file operations (read, write, edit)
 - Config loading and validation
 - Startup failure modes (missing config, bad JSON)
 

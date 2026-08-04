@@ -171,7 +171,7 @@ intermediate computation artifacts, downloads, etc.
 ## `workspace/` — Session Sandbox
 
 The working directory where the agent performs file operations on the
-user's project: `read`, `write`, `edit`, `delete`, `run_command`.
+user's project: `read`, `write`, `edit`, `run_command`.
 
 - All file paths in tool calls resolve relative to `workspace/`.
 - Path-escape checks use `workspace/` as the sandbox boundary.
