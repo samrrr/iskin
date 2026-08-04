@@ -967,6 +967,7 @@ function describeError(error: unknown): string {
 ensureStream(CONVERSATION_STREAM_ID, "User Conversation", "conversation");
 ensureStream(MAIN_STREAM_ID, "Planning", "main");
 selectStream(CONVERSATION_STREAM_ID);
+setViewMode("live");
 
 connect();
 
