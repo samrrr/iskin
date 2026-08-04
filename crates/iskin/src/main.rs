@@ -48,7 +48,7 @@ struct Cli {
 // ── Config types ─────────────────────────────────────────────────────────
 
 /// User-provided settings loaded from `storage/config/api.json`.
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct UserConfig {
     /// LLM provider name. Default: "deepseek".
     #[serde(default = "default_provider")]
@@ -195,21 +195,19 @@ fn load_user_config(storage_path: &std::path::Path) -> Result<UserConfig, String
     if user_json_path.exists() {
         let user_content = std::fs::read_to_string(&user_json_path)
             .map_err(|error| format!("{}: {error}", user_json_path.display()))?;
-        let mut base: serde_json::Value = serde_json::to_value(&config)
-            .map_err(|e| format!("serialize: {e}"))?;
+        let mut base: serde_json::Value =
+            serde_json::to_value(&config).map_err(|e| format!("serialize: {e}"))?;
         let override_val: serde_json::Value = serde_json::from_str(&user_content)
             .map_err(|error| format!("{}: invalid config: {error}", user_json_path.display()))?;
         deep_merge_json(&mut base, &override_val);
-        config = serde_json::from_value(base)
-            .map_err(|error| format!("merged config: {error}"))?;
+        config = serde_json::from_value(base).map_err(|error| format!("merged config: {error}"))?;
     }
 
     let key = config.api_key.trim();
     if key.is_empty() || key.contains("your-") {
-        return Err(format!(
-            "api_key is empty or a placeholder. \
+        return Err("api_key is empty or a placeholder. \
              Create storage/config/api.json with your real API key."
-        ));
+            .to_string());
     }
     Ok(UserConfig {
         api_key: key.to_string(),
@@ -356,8 +354,8 @@ fn build_orchestrator_components(
     )));
 
     // M3.4: load sessions from disk on startup.
-    let session_registry =
-        iskin_session::SessionRegistry::load_from_disk(storage_path).unwrap_or_else(|err| {
+    let session_registry = iskin_session::SessionRegistry::load_from_disk(storage_path)
+        .unwrap_or_else(|err| {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
                 "cannot load sessions from disk: {err}; starting with empty registry"
@@ -400,7 +398,7 @@ fn build_orchestrator_components(
 
 #[cfg(test)]
 mod tests {
-    use super::UserConfig;
+    use super::{load_user_config, UserConfig};
 
     #[test]
     fn user_config_parses_allow_shell() {
@@ -463,7 +461,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let result = load_user_config(tmp.path());
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("storage/config/api.json"));
+        assert!(result.unwrap_err().contains("/config/api.json"));
     }
 
     #[test]
@@ -495,6 +493,8 @@ mod tests {
 
         let result = load_user_config(tmp.path());
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("api_key is empty or a placeholder"));
+        assert!(result
+            .unwrap_err()
+            .contains("api_key is empty or a placeholder"));
     }
 }

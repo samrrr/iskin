@@ -2,9 +2,6 @@
 //! Single `/ws` endpoint. No broadcast — transcript is on disk.
 //! WebUI requests what it needs, when it needs it.
 
-use std::ops::ControlFlow;
-use std::sync::Arc;
-
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
@@ -12,6 +9,7 @@ use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
+use std::ops::ControlFlow;
 use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
@@ -34,6 +32,7 @@ pub enum ClientEnvelope {
     Transcript {
         session_id: String,
         #[serde(default)]
+        #[allow(dead_code)]
         limit: Option<usize>,
     },
     #[serde(rename = "sessions")]
@@ -49,7 +48,7 @@ pub struct AppState {
 
 // ── Spawn ───────────────────────────────────────────────────────────────────
 
-pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppState {
+pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
     let (inbound_tx, inbound_rx) = mpsc::channel(CHANNEL_BUFFER);
 
     let (outbound_tx, mut outbound_rx) =
@@ -57,9 +56,7 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
 
     // Outbound drain: discard for now (will be removed when orchestrator
     // no longer needs OutboundAgentMessage).
-    tokio::spawn(async move {
-        while outbound_rx.recv().await.is_some() {}
-    });
+    tokio::spawn(async move { while outbound_rx.recv().await.is_some() {} });
 
     tokio::spawn(async move {
         let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
@@ -107,7 +104,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     loop {
         match socket.recv().await {
             Some(Ok(frame)) => {
-                if handle_client_frame(frame, &mut socket, &state).await.is_break() {
+                if handle_client_frame(frame, &mut socket, &state)
+                    .await
+                    .is_break()
+                {
                     return;
                 }
             }
@@ -164,7 +164,10 @@ async fn handle_client_frame(
             // WebUI will poll transcript to see the response.
             ControlFlow::Continue(())
         }
-        ClientEnvelope::Transcript { session_id, limit: _ } => {
+        ClientEnvelope::Transcript {
+            session_id,
+            limit: _,
+        } => {
             // Read transcript from disk.
             match load_transcript(&session_id).await {
                 Ok(entries) => {
@@ -223,12 +226,9 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
     let index_json = tokio::fs::read_to_string(&index_path)
         .await
         .map_err(|e| format!("index.json: {e}"))?;
-    let index: JsonValue =
-        serde_json::from_str(&index_json).map_err(|e| format!("parse: {e}"))?;
+    let index: JsonValue = serde_json::from_str(&index_json).map_err(|e| format!("parse: {e}"))?;
 
-    let latest = index["latest"]
-        .as_str()
-        .ok_or("no latest")?;
+    let latest = index["latest"].as_str().ok_or("no latest")?;
     let transcript_path = session_dir.join(latest);
     let content = tokio::fs::read_to_string(&transcript_path)
         .await
@@ -236,10 +236,7 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
     let parsed: JsonValue =
         serde_json::from_str(&content).map_err(|_| "invalid JSON".to_string())?;
 
-    let messages: Vec<JsonValue> = parsed["messages"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let messages: Vec<JsonValue> = parsed["messages"].as_array().cloned().unwrap_or_default();
 
     Ok(messages)
 }
@@ -259,7 +256,9 @@ async fn list_sessions() -> Vec<JsonValue> {
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name();
         let id = name.to_string_lossy().to_string();
-        if id.starts_with('.') { continue; }
+        if id.starts_with('.') {
+            continue;
+        }
         // Try reading index.json for metadata.
         let kind = if entry.path().join("index.json").exists() {
             // Default label — UI will request transcript for details.
@@ -277,8 +276,8 @@ async fn list_sessions() -> Vec<JsonValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message as ClientFrame;
     use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -288,7 +287,9 @@ mod tests {
 
     fn test_state() -> AppState {
         let (inbound_tx, _) = mpsc::channel(1);
-        AppState { inbound: inbound_tx }
+        AppState {
+            inbound: inbound_tx,
+        }
     }
 
     async fn start_server(state: AppState) -> String {
@@ -310,7 +311,11 @@ mod tests {
 
     async fn recv_json(s: &mut ClientSocket) -> JsonValue {
         loop {
-            let frame = tokio::time::timeout(TIMEOUT, s.next()).await.unwrap().unwrap().unwrap();
+            let frame = tokio::time::timeout(TIMEOUT, s.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             if let ClientFrame::Text(text) = frame {
                 return serde_json::from_str(&text).unwrap();
             }
@@ -332,7 +337,11 @@ mod tests {
         let url = start_server(test_state()).await;
         let mut client = connect(&url).await;
 
-        send_text(&mut client, r#"{"type":"send","session_id":"x","text":"  "}"#).await;
+        send_text(
+            &mut client,
+            r#"{"type":"send","session_id":"x","text":"  "}"#,
+        )
+        .await;
         let frame = recv_json(&mut client).await;
         assert_eq!(frame["type"], "error");
     }
@@ -362,7 +371,9 @@ mod tests {
     fn client_envelope_parses_send() {
         let e: ClientEnvelope =
             serde_json::from_str(r#"{"type":"send","session_id":"abc","text":"hi"}"#).unwrap();
-        let ClientEnvelope::Send { session_id, text } = e else { panic!() };
+        let ClientEnvelope::Send { session_id, text } = e else {
+            panic!()
+        };
         assert_eq!(session_id, "abc");
         assert_eq!(text, "hi");
     }
@@ -371,7 +382,9 @@ mod tests {
     fn client_envelope_parses_transcript() {
         let e: ClientEnvelope =
             serde_json::from_str(r#"{"type":"transcript","session_id":"abc","limit":50}"#).unwrap();
-        let ClientEnvelope::Transcript { session_id, limit } = e else { panic!() };
+        let ClientEnvelope::Transcript { session_id, limit } = e else {
+            panic!()
+        };
         assert_eq!(session_id, "abc");
         assert_eq!(limit, Some(50));
     }

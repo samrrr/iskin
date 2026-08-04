@@ -54,7 +54,6 @@ pub fn try_workspace_path() -> Option<&'static PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn test_config_paths_not_set_initially() {
