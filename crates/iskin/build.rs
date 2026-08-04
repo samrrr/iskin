@@ -63,6 +63,45 @@ fn main() {
         webui.join("index.html").display()
     );
 
+    // ══ HTML integrity check ══
+    // Must run BEFORE TypeScript — a broken HTML breaks the entire Web UI.
+    {
+        let html = std::fs::read_to_string(webui.join("index.html"))
+            .expect("webui/index.html must exist");
+
+        let required = [
+            ("</style>", "closing style tag — browser can't parse <head> without it"),
+            ("</head>", "closing head tag"),
+            ("<body>", "opening body tag"),
+            ("</body>", "closing body tag"),
+            ("</html>", "closing html tag"),
+            ("<header>", "opening header — contains connection dot and API base"),
+            ("</header>", "closing header"),
+            ("id=\"message-input\"", "message input — user can't send messages without it"),
+            ("id=\"send-button\"", "send button"),
+            ("id=\"content-area\"", "content area — streams render here"),
+            ("id=\"stream-list\"", "stream list — session navigation"),
+            ("id=\"tab-live\"", "Live tab"),
+            ("id=\"tab-transcript\"", "Transcript tab"),
+            ("id=\"status-line\"", "status line — errors shown here"),
+        ];
+
+        let mut missing = Vec::new();
+        for (tag, desc) in &required {
+            if !html.contains(tag) {
+                missing.push(format!("  MISSING: '{}' — {desc}", tag));
+            }
+        }
+
+        if !missing.is_empty() {
+            panic!(
+                "webui/index.html is structurally broken. Required elements missing:\n{}\n\
+                The Web UI will show a blank page. Fix webui/index.html and rebuild.",
+                missing.join("\n")
+            );
+        }
+    }
+
     // Detect npm — try `npm`, then `npm.cmd` (Windows).
     let (npm_cmd, npm_check) = find_command("npm");
     if let Err(e) = npm_check {
