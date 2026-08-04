@@ -7,7 +7,6 @@ use crate::config::ThinkingLevel;
 use crate::env::{FileEntry, FileMetadata};
 use crate::fact::{EntityId, Fact};
 
-
 /// Errors shared by the trait boundaries.
 /// TODO: split into per-boundary error types once the shapes are clear.
 #[derive(Debug, thiserror::Error)]

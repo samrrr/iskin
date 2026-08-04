@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iskin_prompts::SystemPrompts;
-use iskin_session::{persist_session_to_disk, Session, SessionId, SessionKind};
 use iskin_session::MessageVariant;
+use iskin_session::{persist_session_to_disk, Session, SessionId, SessionKind};
 use iskin_types::SessionState;
 
 /// Re-export the registry for convenience.

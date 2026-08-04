@@ -559,7 +559,12 @@ mod tests {
             &self,
             request: LlmRequest,
         ) -> Result<iskin_types::traits::LlmResponse, iskin_types::IskinError> {
-            *self.last_prompt.lock().unwrap() = request.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
+            *self.last_prompt.lock().unwrap() = request
+                .messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
             Ok(iskin_types::traits::LlmResponse {
                 text: self.response.clone(),
                 thinking: None,

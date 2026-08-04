@@ -29,12 +29,16 @@ pub fn set_workspace_path(path: PathBuf) {
 
 /// Access the storage path. Panics if not set.
 pub fn storage_path() -> &'static PathBuf {
-    STORAGE_PATH.get().expect("iskin_config::set_storage_path must be called at startup")
+    STORAGE_PATH
+        .get()
+        .expect("iskin_config::set_storage_path must be called at startup")
 }
 
 /// Access the workspace path. Panics if not set.
 pub fn workspace_path() -> &'static PathBuf {
-    WORKSPACE_PATH.get().expect("iskin_config::set_workspace_path must be called at startup")
+    WORKSPACE_PATH
+        .get()
+        .expect("iskin_config::set_workspace_path must be called at startup")
 }
 
 /// Access the storage path, returning `None` if not set.

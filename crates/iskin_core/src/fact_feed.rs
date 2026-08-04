@@ -33,11 +33,7 @@ impl FactFeed {
     /// M4.1: always returns empty — FactStore removed, ENV model not yet
     /// implemented. The transcript tail and goal parameters are kept for
     /// API compatibility.
-    pub fn next_batch(
-        &mut self,
-        _transcript_tail: &str,
-        _goal: &str,
-    ) -> Vec<Fact> {
+    pub fn next_batch(&mut self, _transcript_tail: &str, _goal: &str) -> Vec<Fact> {
         Vec::new()
     }
 

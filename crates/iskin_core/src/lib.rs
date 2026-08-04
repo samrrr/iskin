@@ -236,7 +236,10 @@ mod tests {
                 path: "/tmp/test.txt".to_string()
             }
         );
-        assert_eq!(parsed.transition.expected_state, "File /tmp/test.txt is readable");
+        assert_eq!(
+            parsed.transition.expected_state,
+            "File /tmp/test.txt is readable"
+        );
         assert_eq!(parsed.tool_name, "read");
         assert_eq!(
             parsed.tool_arguments,
@@ -368,9 +371,8 @@ mod tests {
 
     #[test]
     fn test_parse_transition_noop_null_normalized_to_report_to_main() {
-        let parsed =
-            parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
-                .expect("null-wrapped NoOp should be normalized to ReportToMain");
+        let parsed = parse_transition(r#"{"action": {"NoOp": null}, "expected_state": "done"}"#)
+            .expect("null-wrapped NoOp should be normalized to ReportToMain");
         assert!(
             matches!(parsed.transition.action, Action::ReportToMain { .. }),
             "expected ReportToMain, got {:?}",

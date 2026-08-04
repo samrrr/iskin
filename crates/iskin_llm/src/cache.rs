@@ -229,8 +229,8 @@ impl CacheLayer {
 impl LlmCaller for CacheLayer {
     fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         // Use serialized messages as cache key — captures the full prompt content.
-        let messages_json = serde_json::to_string(&request.messages)
-            .unwrap_or_else(|_| String::new());
+        let messages_json =
+            serde_json::to_string(&request.messages).unwrap_or_else(|_| String::new());
         let key = Self::make_key(&self.params, &messages_json);
 
         // Cache hit — return immediately, zero tokens.

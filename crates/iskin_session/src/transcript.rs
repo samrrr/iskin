@@ -41,9 +41,7 @@ impl Transcript {
             let (role, content, reasoning) = match &msg.variant {
                 MessageVariant::System { text }
                 | MessageVariant::Compaction { text }
-                | MessageVariant::Thinking { text } => {
-                    (LlmRole::System, text.clone(), None)
-                }
+                | MessageVariant::Thinking { text } => (LlmRole::System, text.clone(), None),
                 MessageVariant::Facts { items } => {
                     let lines: Vec<String> = items
                         .iter()
@@ -61,13 +59,11 @@ impl Transcript {
                     reasoning_content,
                 } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
                 MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
-                MessageVariant::ToolCall { tool, arguments } => {
-                    (
-                        LlmRole::User,
-                        format!("Action: {} with arguments: {}", tool, arguments),
-                        None,
-                    )
-                }
+                MessageVariant::ToolCall { tool, arguments } => (
+                    LlmRole::User,
+                    format!("Action: {} with arguments: {}", tool, arguments),
+                    None,
+                ),
                 MessageVariant::ToolResult {
                     tool,
                     ok,
@@ -341,10 +337,7 @@ mod tests {
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                Message::new(
-                    0,
-                    MessageVariant::model("model entry".to_string()),
-                ),
+                Message::new(0, MessageVariant::model("model entry".to_string())),
                 Message::new(
                     1,
                     MessageVariant::Tool {

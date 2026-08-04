@@ -41,20 +41,20 @@ use tokio::sync::{broadcast, mpsc};
 
 use iskin_types::config::Limits;
 
+use crate::auto_save_transcript::AutoSaveTranscript;
 use iskin_session::{
     compact_session_with_text, compute_compaction_layout, default_compaction_text,
-    persist_session_to_disk, session_needs_compaction, CompactionLayout, FactItem,
-    Message, MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind,
-    SessionRegistry, Transcript,
+    persist_session_to_disk, session_needs_compaction, CompactionLayout, FactItem, Message,
+    MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind, SessionRegistry,
+    Transcript,
 };
-use crate::auto_save_transcript::AutoSaveTranscript;
 use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
 };
 use iskin_types::traits::{LlmCaller, LlmRequest, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, EntityId, FactId, Goal, GoalId,
-    IskinError, StepResult, ToolRegistry, ToolSessionKind,
+    Action, ActionResult, EntityId, FactId, Goal, GoalId, IskinError, StepResult, ToolRegistry,
+    ToolSessionKind,
 };
 
 use crate::fact_feed::FactFeed;
@@ -180,7 +180,6 @@ fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: Str
     }
 }
 
-
 /// Components shared across parallel implementation workers (M2.9).
 ///
 /// Each `spawn_blocking` task receives a clone of this `Arc` and
@@ -239,8 +238,13 @@ fn send_terminal_status(
                 question: question.clone(),
             },
             StepResult::Continue => {
-                iskin_logger::log!(LogLevel::Error, "[orchestrator] StepResult::Continue reached send_terminal_status — bug");
-                StreamEventStatus::Failed { reason: "internal: Continue in terminal status".to_string() }
+                iskin_logger::log!(
+                    LogLevel::Error,
+                    "[orchestrator] StepResult::Continue reached send_terminal_status — bug"
+                );
+                StreamEventStatus::Failed {
+                    reason: "internal: Continue in terminal status".to_string(),
+                }
             }
         };
         emit_stream_event(
@@ -334,11 +338,7 @@ impl Orchestrator {
             shared.limits.clone(),
             conv_llm,
         );
-        let main = run_main_session(
-            intent_receiver,
-            outcome_sender,
-            shared,
-        );
+        let main = run_main_session(intent_receiver, outcome_sender, shared);
 
         let ((), ()) = tokio::join!(conversation, main);
         Ok(())
@@ -384,10 +384,18 @@ Just write your message to the user."#;
 fn format_step_result(result: &StepResult) -> String {
     match result {
         StepResult::Success { description, .. } => format!("Main session completed: {description}"),
-        StepResult::Failure { description, reason, .. } => {
+        StepResult::Failure {
+            description,
+            reason,
+            ..
+        } => {
             format!("Main session failed: {description} — {reason}")
         }
-        StepResult::Escalated { description, question, .. } => {
+        StepResult::Escalated {
+            description,
+            question,
+            ..
+        } => {
             format!("Main session needs input: {description} — {question}")
         }
         StepResult::Continue => "Internal: unexpected Continue in outcome".to_string(),
@@ -425,10 +433,7 @@ fn run_one_conversation_step(
     let response = match llm_caller.call(request) {
         Ok(r) => r,
         Err(error) => {
-            iskin_logger::log!(
-                LogLevel::Error,
-                "[conversation] LLM call failed: {error}"
-            );
+            iskin_logger::log!(LogLevel::Error, "[conversation] LLM call failed: {error}");
             return ConversationStep::RespondToUser {
                 text: "Sorry, I encountered an error. Please try again.".to_string(),
             };
@@ -444,7 +449,11 @@ fn run_one_conversation_step(
                 reasoning_content: response.thinking.clone(),
             });
 
-            if let Action::ReportToMain { kind_or_status, text } = &parsed.transition.action {
+            if let Action::ReportToMain {
+                kind_or_status,
+                text,
+            } = &parsed.transition.action
+            {
                 transcript.push(MessageVariant::Tool {
                     text: format!("report_to_main({kind_or_status}): {text}"),
                 });
@@ -563,12 +572,7 @@ async fn run_conversation_stream(
 
         // LLM step 1: the LLM sees the full transcript and decides whether
         // to forward to Main (report_to_main) or reply directly.
-        match run_one_conversation_step(
-            &mut transcript,
-            &llm_caller,
-            &limits,
-            &stream_event_tx,
-        ) {
+        match run_one_conversation_step(&mut transcript, &llm_caller, &limits, &stream_event_tx) {
             ConversationStep::ForwardToMain { kind: _kind, text } => {
                 let escalated_session_id = last_escalated_session_id.take();
                 let request = IntentRequest {
@@ -609,24 +613,21 @@ async fn run_conversation_stream(
 
                 // Record outcome in transcript.
                 let result_desc = format_step_result(&outcome.step_result);
-                transcript.push(MessageVariant::Tool {
-                    text: result_desc,
-                });
+                transcript.push(MessageVariant::Tool { text: result_desc });
 
                 // LLM step 2: formulate a user-facing response.
-                let response_text =
-                    match run_one_conversation_step(
-                        &mut transcript,
-                        &llm_caller,
-                        &limits,
-                        &stream_event_tx,
-                    ) {
-                        ConversationStep::RespondToUser { text } => text,
-                        ConversationStep::ForwardToMain { .. } => {
-                            iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] LLM called report_to_main after receiving outcome — falling back");
-                            build_outbound_response(&outcome.step_result).text
-                        }
-                    };
+                let response_text = match run_one_conversation_step(
+                    &mut transcript,
+                    &llm_caller,
+                    &limits,
+                    &stream_event_tx,
+                ) {
+                    ConversationStep::RespondToUser { text } => text,
+                    ConversationStep::ForwardToMain { .. } => {
+                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] LLM called report_to_main after receiving outcome — falling back");
+                        build_outbound_response(&outcome.step_result).text
+                    }
+                };
 
                 let response = OutboundAgentMessage {
                     id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
@@ -634,7 +635,10 @@ async fn run_conversation_stream(
                     timestamp: Utc::now(),
                 };
                 if outbound.send(response).await.is_err() {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
+                    iskin_logger::log!(
+                        LogLevel::Warning,
+                        "[orchestrator::conversation] outbound channel closed; shutting down"
+                    );
                     transcript.persist_now();
                     return;
                 }
@@ -692,7 +696,8 @@ async fn run_main_session(
                 0,
                 MessageVariant::System {
                     text: "SYSTEM INSTRUCTIONS:
-Dispatch user intents to implementation sessions.".to_string(),
+Dispatch user intents to implementation sessions."
+                        .to_string(),
                 },
             )],
             pinned: vec![],
@@ -718,7 +723,8 @@ Dispatch user intents to implementation sessions.".to_string(),
         };
 
         // M4.1: simplified — execute intent directly as one implementation job.
-        let step_result = pursue_dummy_intent(&intent.intent_text, &shared, &mut next_goal_number).await;
+        let step_result =
+            pursue_dummy_intent(&intent.intent_text, &shared, &mut next_goal_number).await;
         let step_result = step_result.unwrap_or_else(|| StepResult::Failure {
             description: "Internal error while working on the request".to_string(),
             reason: "the implementation stream terminated unexpectedly".to_string(),
@@ -727,8 +733,16 @@ Dispatch user intents to implementation sessions.".to_string(),
 
         let result_desc = match &step_result {
             StepResult::Success { description, .. } => format!("Result: {description}"),
-            StepResult::Failure { description, reason, .. } => format!("Result: {description}: {reason}"),
-            StepResult::Escalated { description, question, .. } => format!("Result: {description} — {question}"),
+            StepResult::Failure {
+                description,
+                reason,
+                ..
+            } => format!("Result: {description}: {reason}"),
+            StepResult::Escalated {
+                description,
+                question,
+                ..
+            } => format!("Result: {description} — {question}"),
             StepResult::Continue => "Result: (internal: Continue in outcome)".to_string(),
         };
         transcript.push(MessageVariant::Tool { text: result_desc });
@@ -767,7 +781,11 @@ fn extract_file_paths_from_goal(goal: &str) -> Vec<String> {
     paths
 }
 
-fn build_impl_pinned(goal: &str, file_paths: &[String], registry: &ToolRegistry) -> iskin_types::pinned::PinnedContext {
+fn build_impl_pinned(
+    goal: &str,
+    file_paths: &[String],
+    registry: &ToolRegistry,
+) -> iskin_types::pinned::PinnedContext {
     let actions_desc = registry.format_for_llm();
     let instructions = render_core_prompt(goal, "(none)", &actions_desc);
     iskin_types::pinned::PinnedContext {
@@ -988,16 +1006,17 @@ async fn pursue_resume_intent(
     let goal_statement = job.goal.statement.clone();
     let stream_id_val = job.stream_id.clone();
     let state = build_impl_loop_state(
-        &shared.llm_caller, &job,
+        &shared.llm_caller,
+        &job,
         &shared.limits,
-        &shared.stream_event_tx, &shared.session_registry,
+        &shared.stream_event_tx,
+        &shared.session_registry,
         &shared.data_dir,
     );
     spawn_impl_loop(
         state,
         shared.llm_caller.clone(),
         shared.tool_executor.clone(),
-    
         goal_statement,
         stream_id_val,
         1usize,
@@ -1089,7 +1108,11 @@ async fn pursue_dummy_intent(
     let impl_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
     let job = ImplementationJob {
         goal,
-        pinned: Some(build_impl_pinned(&pinned_goal, &pinned_files, &impl_registry)),
+        pinned: Some(build_impl_pinned(
+            &pinned_goal,
+            &pinned_files,
+            &impl_registry,
+        )),
         stream_id: Some(stream_id),
         resume_from: None,
         user_response: None,
@@ -1099,16 +1122,17 @@ async fn pursue_dummy_intent(
     let goal_statement = job.goal.statement.clone();
     let stream_id_val = job.stream_id.clone();
     let state = build_impl_loop_state(
-        &shared.llm_caller, &job,
+        &shared.llm_caller,
+        &job,
         &shared.limits,
-        &shared.stream_event_tx, &shared.session_registry,
+        &shared.stream_event_tx,
+        &shared.session_registry,
         &shared.data_dir,
     );
     spawn_impl_loop(
         state,
         shared.llm_caller.clone(),
         shared.tool_executor.clone(),
-    
         goal_statement,
         stream_id_val,
         1usize,
@@ -1133,10 +1157,8 @@ async fn pursue_dummy_intent(
 /// 6. Execute the tool.
 /// 7. Add tool result to the transcript.
 /// 8. Check for termination (report_to_main).
-// ── Step-based implementation loop (Session = data + step function) ───
-
-/// Mutable state carried between steps of the implementation loop.
 struct ImplLoopState {
+    /// Mutable state carried between steps of the implementation loop.
     transcript: AutoSaveTranscript,
     feed: FactFeed,
     artifacts: Vec<String>,
@@ -1154,7 +1176,7 @@ fn build_impl_loop_state(
     llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
 
     job: &ImplementationJob,
-    
+
     limits: &Arc<Limits>,
     stream_events: &Option<broadcast::Sender<StreamEvent>>,
     session_registry: &Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
@@ -1164,7 +1186,7 @@ fn build_impl_loop_state(
     let pinned_entries: Vec<Message> = job
         .pinned
         .as_ref()
-        .map(|pinned| build_pinned_entries(pinned))
+        .map(build_pinned_entries)
         .unwrap_or_default();
 
     let stream_id = job.stream_id.clone().unwrap_or_default();
@@ -1193,7 +1215,10 @@ fn build_impl_loop_state(
         }
 
         AutoSaveTranscript::new(
-            Transcript { entries, pinned: pinned_entries },
+            Transcript {
+                entries,
+                pinned: pinned_entries,
+            },
             stream_id,
             session_registry.clone(),
             data_dir.to_path_buf(),
@@ -1299,8 +1324,12 @@ fn execute_impl_job_inner(
     let goal_statement = job.goal.statement.clone();
     let stream_id_opt = job.stream_id.clone();
     let mut state = build_impl_loop_state(
-        &llm_caller, &job,
-        &limits, &stream_events, &session_registry, &data_dir,
+        &llm_caller,
+        &job,
+        &limits,
+        &stream_events,
+        &session_registry,
+        &data_dir,
     );
 
     for step in 1..=max_impl_steps {
@@ -1364,7 +1393,9 @@ fn run_one_impl_step(
                     content: f.statement.clone(),
                 })
                 .collect();
-            state.transcript.push(MessageVariant::Facts { items: _fact_items });
+            state
+                .transcript
+                .push(MessageVariant::Facts { items: _fact_items });
             // auto-persisted by state.transcript.push above
             state.feed.mark_injected(&fact_ids);
         }
@@ -1400,11 +1431,7 @@ fn run_one_impl_step(
                 reason: e.to_string(),
                 recoverable: false,
             };
-            send_terminal_status(
-                &stream_events,
-                &stream_id_opt,
-                &result,
-            );
+            send_terminal_status(stream_events, stream_id_opt, &result);
             return result;
         }
         Err(IskinError::Unavailable(e)) => {
@@ -1417,11 +1444,7 @@ fn run_one_impl_step(
                 reason: e.to_string(),
                 recoverable: true,
             };
-            send_terminal_status(
-                &stream_events,
-                &stream_id_opt,
-                &result,
-            );
+            send_terminal_status(stream_events, stream_id_opt, &result);
             return result;
         }
         Err(error) => {
@@ -1439,36 +1462,37 @@ fn run_one_impl_step(
 
     // 4. Parse response: thinking + action.
     // Use the API's reasoning_content when available.
-    let (thinking_text, transition, tool_name, tool_arguments) = match parse_transition(&response.text) {
-        Ok(parsed) => (
-            response.thinking.clone(),
-            parsed.transition,
-            parsed.tool_name,
-            parsed.tool_arguments,
-        ),
-        Err(error) => {
-            let preview: String = response.text.chars().take(500).collect();
-            iskin_logger::log!(
-                LogLevel::Warning,
-                "step {step}: parse error: {error}; raw response: {preview}"
-            );
-            iskin_logger::log!(
-                LogLevel::Debug,
-                "step {step}: full LLM response: {}",
-                &response.text
-            );
-            state.transcript.push(MessageVariant::System {
-                text: format!("Step {step}: failed to parse model response: {error}"),
-            });
-            // Always capture the raw model output in the state.transcript
-            // so the saved file is a complete record.
-            state.transcript.push(MessageVariant::Tool {
-                text: response.text.clone(),
-            });
-            // auto-persisted by state.transcript.push above
-            return StepResult::Continue;
-        }
-    };
+    let (thinking_text, transition, tool_name, tool_arguments) =
+        match parse_transition(&response.text) {
+            Ok(parsed) => (
+                response.thinking.clone(),
+                parsed.transition,
+                parsed.tool_name,
+                parsed.tool_arguments,
+            ),
+            Err(error) => {
+                let preview: String = response.text.chars().take(500).collect();
+                iskin_logger::log!(
+                    LogLevel::Warning,
+                    "step {step}: parse error: {error}; raw response: {preview}"
+                );
+                iskin_logger::log!(
+                    LogLevel::Debug,
+                    "step {step}: full LLM response: {}",
+                    &response.text
+                );
+                state.transcript.push(MessageVariant::System {
+                    text: format!("Step {step}: failed to parse model response: {error}"),
+                });
+                // Always capture the raw model output in the state.transcript
+                // so the saved file is a complete record.
+                state.transcript.push(MessageVariant::Tool {
+                    text: response.text.clone(),
+                });
+                // auto-persisted by state.transcript.push above
+                return StepResult::Continue;
+            }
+        };
 
     let action = &transition.action;
 
@@ -1497,9 +1521,7 @@ fn run_one_impl_step(
     // This preserves reasoning for multi-turn thinking-mode calls (DeepSeek requirement).
     state.transcript.push(MessageVariant::Model {
         text: response.text.clone(),
-        reasoning_content: thinking_text
-            .clone()
-            .filter(|t| !t.trim().is_empty()),
+        reasoning_content: thinking_text.clone().filter(|t| !t.trim().is_empty()),
     });
     // auto-persisted by state.transcript.push above
 
@@ -1601,11 +1623,7 @@ fn run_one_impl_step(
                 description: summary.clone(),
                 artifacts: state.artifacts.clone(),
             };
-            send_terminal_status(
-                &stream_events,
-                &stream_id_opt,
-                &result,
-            );
+            send_terminal_status(stream_events, stream_id_opt, &result);
             return result;
         }
         Action::ReportToMain {
@@ -1613,17 +1631,17 @@ fn run_one_impl_step(
             text: question,
         } if kind_or_status == "need_info" => {
             // M3.6: save session state so it can be resumed later.
-            let session_id = save_impl_step_session_for_resume(stream_id_opt, &state.transcript.inner(), data_dir);
+            let session_id = save_impl_step_session_for_resume(
+                stream_id_opt,
+                state.transcript.inner(),
+                data_dir,
+            );
             let result = StepResult::Escalated {
                 description: format!("Need more information: {question}"),
                 question: question.clone(),
                 session_id: session_id.clone(),
             };
-            send_terminal_status(
-                &stream_events,
-                &stream_id_opt,
-                &result,
-            );
+            send_terminal_status(stream_events, stream_id_opt, &result);
             return result;
         }
         Action::ReportToMain {
@@ -1635,11 +1653,7 @@ fn run_one_impl_step(
                 reason: reason.clone(),
                 recoverable: false,
             };
-            send_terminal_status(
-                &stream_events,
-                &stream_id_opt,
-                &result,
-            );
+            send_terminal_status(stream_events, stream_id_opt, &result);
             return result;
         }
         _ => { /* continue */ }
@@ -1660,11 +1674,7 @@ fn run_one_impl_step(
             question,
             session_id: stream_id_opt.clone(),
         };
-        send_terminal_status(
-            &stream_events,
-            &stream_id_opt,
-            &result,
-        );
+        send_terminal_status(stream_events, stream_id_opt, &result);
         return result;
     }
 
@@ -1684,7 +1694,7 @@ fn run_one_impl_step(
     }
 
     // Step completed without reaching a terminal action — continue.
-    return StepResult::Continue;
+    StepResult::Continue
 }
 
 /// Async self-respawning implementation loop.
@@ -1697,6 +1707,7 @@ fn run_one_impl_step(
 /// This replaces the old model where one `spawn_blocking` task occupied a
 /// thread for the entire session lifetime. Now threads are only held during
 /// LLM calls (seconds to minutes), not between steps.
+#[allow(clippy::too_many_arguments)]
 fn spawn_impl_loop(
     mut state: ImplLoopState,
     llm_caller: Arc<dyn LlmCaller + Send + Sync>,
@@ -1735,7 +1746,9 @@ fn spawn_impl_loop(
                     &d_dir,
                 );
                 (result, state)
-            }).await.unwrap()
+            })
+            .await
+            .unwrap()
         };
 
         let (result, state) = step_result;
@@ -1743,10 +1756,16 @@ fn spawn_impl_loop(
         match result {
             StepResult::Continue => {
                 spawn_impl_loop(
-                    state, llm_caller, tool_executor_arc,
-                    goal_statement, stream_id,
-                    step + 1, max_impl_steps, limits,
-                    stream_events, data_dir,
+                    state,
+                    llm_caller,
+                    tool_executor_arc,
+                    goal_statement,
+                    stream_id,
+                    step + 1,
+                    max_impl_steps,
+                    limits,
+                    stream_events,
+                    data_dir,
                     result_tx,
                 );
             }
@@ -1758,9 +1777,7 @@ fn spawn_impl_loop(
 }
 
 /// Build pinned transcript entries from a [`iskin_types::PinnedContext`].
-fn build_pinned_entries(
-    pinned: &iskin_types::PinnedContext,
-) -> Vec<Message> {
+fn build_pinned_entries(pinned: &iskin_types::PinnedContext) -> Vec<Message> {
     let mut entries: Vec<Message> = Vec::new();
     let mut idx: u64 = 0;
 
@@ -1801,9 +1818,7 @@ fn build_pinned_entries(
 
 /// Adapter: wraps `Arc<dyn LlmCaller + Send + Sync>` into a `Box<dyn LlmCaller>`.
 /// Needed because `FactFeed` takes `Box<dyn LlmCaller + Send + Sync>`.
-
-
-
+///
 /// Turn an implementation outcome into the user-facing response message
 /// (`resp_<uuid>`, per `docs/design/api-contract.md`).
 fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
@@ -2020,9 +2035,7 @@ pub(crate) fn persist_transcript(
                             compacted_via_registry = true;
                             compacted_in_registry = true;
                             // Re-read the compacted session for disk persistence.
-                            if let Ok(registry) =
-                                session_registry.as_ref().unwrap().try_read()
-                            {
+                            if let Ok(registry) = session_registry.as_ref().unwrap().try_read() {
                                 if let Some(ptr) = registry.get(&session.id) {
                                     if let Ok(compacted) = ptr.try_read() {
                                         session = compacted.clone();
@@ -2040,11 +2053,8 @@ pub(crate) fn persist_transcript(
                 Some(llm) => generate_compaction_summary(llm, &session, &layout),
                 None => default_compaction_text(&layout),
             };
-            session = compact_session_with_text(
-                &session,
-                limits.keep_recent_tokens,
-                compaction_text,
-            );
+            session =
+                compact_session_with_text(&session, limits.keep_recent_tokens, compaction_text);
         }
         iskin_logger::log!(
             LogLevel::Info,
@@ -2096,7 +2106,6 @@ fn current_unix_timestamp() -> iskin_types::Timestamp {
         .expect("system clock is set before the Unix epoch")
         .as_secs() as iskin_types::Timestamp
 }
-
 
 #[cfg(test)]
 mod tests {

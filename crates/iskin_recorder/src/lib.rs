@@ -47,6 +47,7 @@ impl MemoryRecorder {
     /// - Failed action → ProceduralRule hint (confidence 0.7)
     /// - Successful action with >100 chars output → Observation (confidence 1.0)
     /// - Everything else → discard
+    ///
     /// Analyze an action+result pair and decide which facts to record.
     /// Returns the facts that would be stored (does not persist — caller
     /// handles storage). Superseded by the future ENV model.

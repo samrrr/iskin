@@ -39,17 +39,22 @@ fn main() {
             panic!("webui/style.css is missing — HTML references it via <link>. Run `git checkout webui/style.css` or restore the file.");
         }
 
-        let html = std::fs::read_to_string(&html_path)
-            .expect("webui/index.html must exist");
+        let html = std::fs::read_to_string(&html_path).expect("webui/index.html must exist");
 
         let required = [
             ("</head>", "closing head tag"),
             ("<body>", "opening body tag"),
             ("</body>", "closing body tag"),
             ("</html>", "closing html tag"),
-            ("<header>", "opening header — contains connection dot and API base"),
+            (
+                "<header>",
+                "opening header — contains connection dot and API base",
+            ),
             ("</header>", "closing header"),
-            ("id=\"message-input\"", "message input — user can't send messages without it"),
+            (
+                "id=\"message-input\"",
+                "message input — user can't send messages without it",
+            ),
             ("id=\"send-button\"", "send button"),
             ("id=\"content-area\"", "content area — streams render here"),
             ("id=\"stream-list\"", "stream list — session navigation"),
@@ -159,7 +164,10 @@ fn main() {
     for entry in std::fs::read_dir(webui.join("dist")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("style.") && name.ends_with(".css") && name != format!("style.{}.css", css_hash) {
+        if name.starts_with("style.")
+            && name.ends_with(".css")
+            && name != format!("style.{}.css", css_hash)
+        {
             std::fs::remove_file(entry.path()).ok();
         }
     }
@@ -175,13 +183,29 @@ fn main() {
 fn find_command(name: &str) -> (String, io::Result<std::process::ExitStatus>) {
     match Command::new(name).arg("--version").status() {
         Ok(s) if s.success() => return (name.to_string(), Ok(s)),
-        Ok(s) => return (name.to_string(), Err(io::Error::other(format!("{} --version exited with code {}", name, s.code().unwrap_or(-1))))),
+        Ok(s) => {
+            return (
+                name.to_string(),
+                Err(io::Error::other(format!(
+                    "{} --version exited with code {}",
+                    name,
+                    s.code().unwrap_or(-1)
+                ))),
+            )
+        }
         Err(_) => {}
     }
     let cmd_name = format!("{}.cmd", name);
     match Command::new(&cmd_name).arg("--version").status() {
         Ok(s) if s.success() => (cmd_name, Ok(s)),
-        Ok(s) => (cmd_name.clone(), Err(io::Error::other(format!("{} --version exited with code {}", cmd_name, s.code().unwrap_or(-1))))),
+        Ok(s) => (
+            cmd_name.clone(),
+            Err(io::Error::other(format!(
+                "{} --version exited with code {}",
+                cmd_name,
+                s.code().unwrap_or(-1)
+            ))),
+        ),
         Err(e) => (name.to_string(), Err(e)),
     }
 }

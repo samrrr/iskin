@@ -139,22 +139,20 @@ async fn main() {
     );
     println!("iskin log: {}", log_path_abs.display());
 
-    let components =
-        match build_orchestrator_components(&user_config, &data_dir, &project_dir)
-        {
-            Ok(components) => components,
-            Err(error) => {
-                eprintln!(
-                    "iskin server: failed to build orchestrator: {error} \
+    let components = match build_orchestrator_components(&user_config, &data_dir, &project_dir) {
+        Ok(components) => components,
+        Err(error) => {
+            eprintln!(
+                "iskin server: failed to build orchestrator: {error} \
                  (see iskin.log for details)"
-                );
-                iskin_logger::log!(
-                    iskin_logger::Level::Error,
-                    "failed to build orchestrator: {error}"
-                );
-                std::process::exit(1);
-            }
-        };
+            );
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "failed to build orchestrator: {error}"
+            );
+            std::process::exit(1);
+        }
+    };
 
     let bind_address = format!("127.0.0.1:{}", cli.port);
     let state = api::spawn_orchestrated_stream(components);
@@ -182,10 +180,10 @@ async fn main() {
         }
     };
 
-        if let Err(error) = axum::serve(listener, router).await {
-            iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
-            std::process::exit(1);
-        }
+    if let Err(error) = axum::serve(listener, router).await {
+        iskin_logger::log!(iskin_logger::Level::Error, "server error: {error}");
+        std::process::exit(1);
+    }
 }
 
 // ── Config loading ───────────────────────────────────────────────────────

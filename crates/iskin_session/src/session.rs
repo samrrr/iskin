@@ -42,14 +42,12 @@ pub enum SessionKind {
 // ── SessionConfig ───────────────────────────────────────────────────
 
 /// Configuration for a session.
-#[derive(Debug, Clone, PartialEq)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionConfig {
     /// When `true`, session data stays in memory only:
     /// flush and compaction are no-ops.
     pub only_ram: bool,
 }
-
 
 // ── Session ─────────────────────────────────────────────────────────
 
@@ -286,7 +284,11 @@ impl Session {
             SessionKind::Implementation
         };
 
-        let mut session = Self::new(SessionId(stream_id.to_string()), kind, SessionState::Passive);
+        let mut session = Self::new(
+            SessionId(stream_id.to_string()),
+            kind,
+            SessionState::Passive,
+        );
 
         for msg in &transcript.pinned {
             session.pinned_data.push(PinnedData {
@@ -343,9 +345,7 @@ impl Session {
             let (role, content, reasoning) = match &msg.variant {
                 MessageVariant::System { text }
                 | MessageVariant::Compaction { text }
-                | MessageVariant::Thinking { text } => {
-                    (LlmRole::System, text.clone(), None)
-                }
+                | MessageVariant::Thinking { text } => (LlmRole::System, text.clone(), None),
                 MessageVariant::Facts { items } => {
                     let lines: Vec<String> = items
                         .iter()
@@ -363,13 +363,11 @@ impl Session {
                     reasoning_content,
                 } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
                 MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
-                MessageVariant::ToolCall { tool, arguments } => {
-                    (
-                        LlmRole::User,
-                        format!("Action: {} with arguments: {}", tool, arguments),
-                        None,
-                    )
-                }
+                MessageVariant::ToolCall { tool, arguments } => (
+                    LlmRole::User,
+                    format!("Action: {} with arguments: {}", tool, arguments),
+                    None,
+                ),
                 MessageVariant::ToolResult {
                     tool,
                     ok,
@@ -458,10 +456,7 @@ pub struct CompactionLayout {
 /// Walks the message list backwards from the tail, accumulating rendered
 /// bytes until the budget is exhausted. Everything before that point is
 /// the compacted span.
-pub fn compute_compaction_layout(
-    session: &Session,
-    keep_recent_tokens: usize,
-) -> CompactionLayout {
+pub fn compute_compaction_layout(session: &Session, keep_recent_tokens: usize) -> CompactionLayout {
     let keep_byte_budget = keep_recent_tokens.saturating_mul(BYTES_PER_TOKEN_ESTIMATE);
 
     let mut tail_bytes: usize = 0;
@@ -971,10 +966,7 @@ mod tests {
             MessageVariant::User { text: "".into() }.role_prefix(),
             "User:"
         );
-        assert_eq!(
-            MessageVariant::model("").role_prefix(),
-            "Model:"
-        );
+        assert_eq!(MessageVariant::model("").role_prefix(), "Model:");
         assert_eq!(
             MessageVariant::Tool { text: "".into() }.role_prefix(),
             "Tool:"
@@ -1189,7 +1181,11 @@ mod tests {
             text: "done".into(),
         });
         persist_session_to_disk(&session, data_dir).expect("persist");
-        assert!(data_dir.join("state").join("sessions").join("to-archive").is_dir());
+        assert!(data_dir
+            .join("state")
+            .join("sessions")
+            .join("to-archive")
+            .is_dir());
 
         // Load into registry.
         let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
@@ -1205,12 +1201,17 @@ mod tests {
 
         // Session dir moved to archive.
         assert!(
-            !data_dir.join("state").join("sessions").join("to-archive").exists(),
+            !data_dir
+                .join("state")
+                .join("sessions")
+                .join("to-archive")
+                .exists(),
             "original session dir should be moved"
         );
         assert!(
             data_dir
-                .join("state").join("sessions")
+                .join("state")
+                .join("sessions")
                 .join("archive")
                 .join("to-archive")
                 .is_dir(),
@@ -1396,7 +1397,9 @@ mod tests {
             text: "session start".into(),
         });
         for i in 0..50 {
-            session.push(MessageVariant::model(format!("verbose message {i} with extra padding text to make the overall transcript larger")));
+            session.push(MessageVariant::model(format!(
+                "verbose message {i} with extra padding text to make the overall transcript larger"
+            )));
         }
         persist_session_to_disk(&session, data_dir).expect("persist original");
         assert!(data_dir
@@ -1483,6 +1486,9 @@ mod tests {
         // Verify the session was compacted.
         let ptr = registry.get(&SessionId("big".into())).unwrap();
         let compacted = ptr.read().await;
-        assert!(compacted.messages.len() < 200, "session should be compacted");
+        assert!(
+            compacted.messages.len() < 200,
+            "session should be compacted"
+        );
     }
 }

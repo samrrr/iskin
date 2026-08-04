@@ -648,9 +648,8 @@ async fn load_transcript_from_session(session_dir: &std::path::Path) -> Result<J
 
     let parsed: serde_json::Value =
         serde_json::from_str(&content).map_err(|_| "invalid transcript JSON".to_string())?;
-    let messages: Vec<serde_json::Value> = parsed["messages"]
-        .as_array().cloned()
-        .unwrap_or_default();
+    let messages: Vec<serde_json::Value> =
+        parsed["messages"].as_array().cloned().unwrap_or_default();
 
     Ok(serde_json::json!({
         "messages": messages,
@@ -1465,7 +1464,6 @@ mod tests {
             body["pinned"][0]["variant"]["text"],
             "Always use cargo fmt before committing"
         );
-
     }
 
     /// CORS headers must be present so the browser Web UI (served from

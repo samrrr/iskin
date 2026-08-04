@@ -6,9 +6,7 @@
 use std::sync::Arc;
 
 use iskin_types::config::Limits;
-use iskin_types::traits::{
-    EntityGraph, LlmCaller, LlmRequest, LlmResponse, ToolExecutor,
-};
+use iskin_types::traits::{EntityGraph, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{Action, ActionResult, IskinError};
 
 pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"read": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;

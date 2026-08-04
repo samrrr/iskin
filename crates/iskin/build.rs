@@ -21,14 +21,21 @@ fn main() {
                     if path.extension().is_some_and(|ext| ext == "md") {
                         let dest = prompts_dst.join(path.file_name().unwrap());
                         if let Err(e) = std::fs::copy(&path, &dest) {
-                            panic!("build.rs: cannot copy {} -> {}: {e}", path.display(), dest.display());
+                            panic!(
+                                "build.rs: cannot copy {} -> {}: {e}",
+                                path.display(),
+                                dest.display()
+                            );
                         }
                         println!("cargo:rerun-if-changed={}", path.display());
                     }
                 }
             }
             Err(e) => {
-                panic!("build.rs: cannot read prompts directory {}: {e}", prompts_src.display());
+                panic!(
+                    "build.rs: cannot read prompts directory {}: {e}",
+                    prompts_src.display()
+                );
             }
         }
     }

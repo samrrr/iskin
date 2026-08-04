@@ -167,7 +167,9 @@ impl DeepSeekClient {
         }
         // Reject if all messages have whitespace-only content.
         if request.messages.iter().all(|m| m.content.trim().is_empty()) {
-            return Err(IskinError::Llm("all messages have empty content".to_string()));
+            return Err(IskinError::Llm(
+                "all messages have empty content".to_string(),
+            ));
         }
 
         let request_body =
