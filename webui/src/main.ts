@@ -603,6 +603,7 @@ function streamForEvent(streamId: string): StreamView {
 }
 
 function appendToStream(view: StreamView, element: HTMLElement): void {
+  console.log("[appendToStream]", view.id, "element:", element.className, "selected:", view.id === selectedStreamId);
   view.content.appendChild(element);
   if (view.id === selectedStreamId) {
     view.content.scrollTop = view.content.scrollHeight;
@@ -624,6 +625,7 @@ function formatTimestamp(ts: number): string {
 }
 
 function renderMessage(message: WsChatMessage): void {
+  console.log("[renderMessage]", message.id, message.role, message.text?.substring(0, 50));
   const key = String(message.id);
   if (renderedMessageIds.has(key)) {
     return;
@@ -830,10 +832,13 @@ function connect(): void {
   }
   ws = socket;
 
+  console.log("[WS] connecting to", wsUrl());
+
   socket.addEventListener("open", () => {
     if (ws !== socket) {
-      return; // A newer connection has replaced this one.
+      return;
     }
+    console.log("[WS] connected");
     reconnectAttempts = 0;
     hideStatus();
     sendFrame({ type: "history", limit: HISTORY_LIMIT });
@@ -858,6 +863,7 @@ function connect(): void {
       return;
     }
     if (KNOWN_FRAME_TYPES.has(parsed.type)) {
+      console.log("[WS] frame:", parsed.type, parsed);
       handleServerFrame(parsed as ServerFrame);
     } else {
       // Forward-compat: silently ignore frame types added by newer servers.
