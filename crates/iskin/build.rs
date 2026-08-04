@@ -1,6 +1,3 @@
-use std::io;
-use std::process::Command;
-
 fn main() {
     // Copy prompt files to bin/prompts/ during build.
     let prompts_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
