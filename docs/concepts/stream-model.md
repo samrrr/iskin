@@ -56,6 +56,6 @@ the transcript compacted from the top (pinned context intact).
 ## See also
 
 - [Session Structure](session-structure.md) — data model, transcript, registry
-- [Stream Lifecycle](stream-lifecycle.md) — active/passive, wake/sleep, tool sets
+- [Stream Lifecycle](stream-lifecycle.md) — is_running, lifecycle, tool sets
 - [Interface](../specs/api/user-interface.md) — how users talk to IskIn
 - [LLM & KV-cache](../specs/llm/llm-and-cache.md) — why transcripts are append-only

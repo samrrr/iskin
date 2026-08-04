@@ -264,7 +264,7 @@ transcript-001.json:  ← new prompt after user update
 ```json
 {
   "kind": "implementation",
-  "state": "active",
+  "state": "is_running",
   "system_prompt": "You are a grumpy assistant.",
   "latest": "transcript-001.json",
   "pinned_data": [...],

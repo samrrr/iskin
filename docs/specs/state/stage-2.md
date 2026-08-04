@@ -161,7 +161,7 @@ and review instructions.
 |------------|-------------|
 | **Accept** | → Stage 3 |
 | **Revise** | User acts as reviewer — requests specific fixes. Unlimited rounds. |
-| **Reject & restart** | Discarded → back to Conversation, reformulate intent |
+| **Reject & restart** | Discarded → back to Stage 0, reformulate intent |
 | **Write own plan** | User provides plan/ directory → Stage 3 |
 
 **Key difference from Stage 1:** the user is a reviewer, not just a picker.
