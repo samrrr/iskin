@@ -238,7 +238,19 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
 
     let messages: Vec<JsonValue> = parsed["messages"].as_array().cloned().unwrap_or_default();
 
-    Ok(messages)
+    // Prepend system prompt as the first entry if present.
+    let mut entries = Vec::with_capacity(messages.len() + 1);
+    if let Some(sp) = index["system_prompt"].as_str() {
+        if !sp.is_empty() {
+            entries.push(serde_json::json!({
+                "variant": { "type": "system", "text": sp },
+                "ts": null,
+            }));
+        }
+    }
+    entries.extend(messages);
+
+    Ok(entries)
 }
 
 async fn list_sessions() -> Vec<JsonValue> {
