@@ -19,7 +19,7 @@ pub enum StageMachine {
 }
 
 /// Result of one tick of a stage.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum StageResult {
     /// Stage is running — check again next tick.
     Running,

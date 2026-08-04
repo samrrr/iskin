@@ -10,7 +10,7 @@ pub mod transcript;
 pub use session::{
     compact_session, compact_session_with_text, compute_compaction_layout, default_compaction_text,
     persist_session_to_disk, session_needs_compaction, CompactionLayout, FactItem, Message,
-    MessageVariant, PinnedData, PinnedDataKind, Session, SessionConfig, SessionId, SessionKind,
-    SessionRegistry,
+    MessageVariant, PinnedData, PinnedDataKind, RunState, Session, SessionConfig, SessionId,
+    SessionKind, SessionRegistry,
 };
 pub use transcript::Transcript;

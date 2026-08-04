@@ -264,31 +264,46 @@ impl Orchestrator {
         // Provide stream event sender
         let stream_event_tx = self.components.stream_event_tx.take();
 
-        // Stage 0: dialogue
+        // Create an internal channel pair: the orchestrator pulls from the
+        // external `inbound` and pushes to the Stage0-internal channel.
+        // Stage0 uses `try_recv` so we forward eagerly.
+        let (internal_tx, internal_rx) = mpsc::channel::<InboundUserMessage>(64);
+
+        // Stage 0: dialogue — gets the internal receiver for delivery.
         let stage0 = Stage0::new(
             prompts.dialogue.clone(),
             registry.clone(),
             stream_event_tx.clone(),
+            internal_rx,
+            outbound.clone(),
         );
         let mut machine = StageMachine::Stage0(stage0);
 
         loop {
-            // Check for incoming user messages
-            let msg = tokio::select! {
+            // Check for incoming user messages from external inbound.
+            // Forward to internal channel so Stage0.tick() can try_recv.
+            let _msg: Option<InboundUserMessage> = tokio::select! {
                 maybe_msg = inbound.recv() => {
                     match maybe_msg {
-                        Some(msg) => Some(msg),
+                        Some(msg) => {
+                            // Deliver to Stage0 via internal channel.
+                            let session_id = msg.session_id.clone();
+                            if internal_tx.send(msg).await.is_err() {
+                                // Internal channel closed — stop.
+                                break;
+                            }
+                            // Log delivery.
+                            iskin_logger::log!(
+                                iskin_logger::Level::Info,
+                                "[orchestrator] delivered user message to session '{session_id}'"
+                            );
+                            None // continue to tick after delivery
+                        }
                         None => break, // inbound closed
                     }
                 }
                 _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => None,
             };
-
-            // Route message to current session's inbox (for now, just log)
-            // Full routing will be added in Stage 0 implementation
-            if let Some(ref _msg) = msg {
-                // TODO: deliver to session inbox via Sender protocol
-            }
 
             // Tick the current stage
             match &mut machine {

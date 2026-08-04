@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -51,13 +51,21 @@ pub struct SessionConfig {
 
 // ── Session ─────────────────────────────────────────────────────────
 
+/// Runtime state for a session — pending messages and worker flag.
+///
+/// Kept under a single `Mutex<RunState>` per session.
+#[derive(Debug, Default)]
+pub struct RunState {
+    pub pending_messages: Vec<MessageVariant>,
+    pub is_running: bool,
+}
+
 /// A session is the data you send to the LLM, plus its on-disk transcript.
 ///
 /// REPLACEMENT for Transcript — Session owns message index + persistence paths.
 ///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
-#[derive(Clone)]
 pub struct Session {
     pub id: SessionId,
     pub kind: SessionKind,
@@ -72,6 +80,27 @@ pub struct Session {
     pub next_message_index: u64,
     pub transcript_file_index: u64,
     pub compaction_count: u64,
+
+    // ── Runtime state ──
+    pub run_state: Mutex<RunState>,
+}
+
+// Manual Clone: creates a fresh RunState for the clone.
+impl Clone for Session {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            kind: self.kind,
+            state: self.state,
+            system_prompt: self.system_prompt.clone(),
+            pinned_data: self.pinned_data.clone(),
+            messages: self.messages.clone(),
+            next_message_index: self.next_message_index,
+            transcript_file_index: self.transcript_file_index,
+            compaction_count: self.compaction_count,
+            run_state: Mutex::new(RunState::default()),
+        }
+    }
 }
 
 // ── Message ─────────────────────────────────────────────────────────
@@ -270,6 +299,10 @@ impl Session {
             next_message_index: 0,
             transcript_file_index: 0,
             compaction_count: 0,
+            run_state: Mutex::new(RunState {
+                pending_messages: Vec::new(),
+                is_running: false,
+            }),
         }
     }
 
@@ -310,6 +343,13 @@ impl Session {
         self.messages.push(msg);
         self.next_message_index += 1;
         index
+    }
+
+    /// Enqueue a message variant into the pending messages queue.
+    /// Used to deliver inbound user messages to the session's inbox.
+    pub fn enqueue_message(&self, variant: MessageVariant) {
+        let mut state = self.run_state.lock().expect("run_state poisoned");
+        state.pending_messages.push(variant);
     }
 
     /// Render the session as structured LLM messages (OpenAI-compatible).
@@ -545,6 +585,7 @@ fn build_compacted_session(
         next_message_index: new_next_index,
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
+        run_state: Mutex::new(RunState::default()),
     }
 }
 
@@ -707,6 +748,7 @@ impl SessionRegistry {
                 next_message_index,
                 transcript_file_index,
                 compaction_count: index.compaction_count,
+                run_state: Mutex::new(RunState::default()),
             };
 
             registry.insert(session);
