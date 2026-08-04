@@ -268,6 +268,11 @@ async fn list_sessions() -> Vec<JsonValue> {
         };
         sessions.push(serde_json::json!({ "id": id, "kind": kind, "label": id }));
     }
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "[api] list_sessions: {}",
+        sessions.len()
+    );
     sessions
 }
 

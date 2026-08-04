@@ -29,6 +29,8 @@ type ServerFrame = {
   text?: string;
 };
 
+const LOG = (...args: unknown[]) => console.log("[iskin]", ...args);
+
 const sessions = new Map<string, SessionView>();
 let currentSessionId = "";
 let activeTab: "stage" | "sessions" = "sessions";
@@ -59,11 +61,11 @@ const statusLine = q<HTMLDivElement>("status-line");
 function ensureSession(id: string, label?: string, kind?: string): SessionView {
   const existing = sessions.get(id);
   if (existing) {
-    if (label && label !== existing.labelEl.textContent) {
-      existing.labelEl.textContent = label || id;
-    }
+    LOG("session already tracked:", id);
     return existing;
   }
+
+  LOG("new session:", id, label, kind);
 
   const row = document.createElement("div");
   row.className = "stream-row";
@@ -88,7 +90,6 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
 
   const view: SessionView = {
     id,
-    
     entries: [],
     container,
     transcriptContainer,
@@ -100,10 +101,12 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   sessionList.appendChild(row);
   contentArea.appendChild(container);
   contentArea.appendChild(transcriptContainer);
+  LOG("total tracked sessions:", sessions.size);
   return view;
 }
 
 function selectSession(id: string): void {
+  LOG("select session:", id);
   currentSessionId = id;
   for (const [sid, view] of sessions) {
     const sel = sid === id;
@@ -168,6 +171,7 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
 }
 
 function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
+  LOG("apply transcript:", view.id, entries.length, "entries");
   view.entries = entries;
   view.container.innerHTML = "";
   view.transcriptContainer.innerHTML = "";
@@ -183,7 +187,8 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
 // ── Stage panel ──────────────────────────────────────────────────────────────
 
 function updateStagePanel(): void {
-  stageInfo.textContent = "Sessions";
+  LOG("update stage panel:", sessions.size, "sessions");
+  stageInfo.textContent = `Sessions (${sessions.size})`;
   stageSessions.innerHTML = "";
   for (const [id, view] of sessions) {
     const div = document.createElement("div");
@@ -200,6 +205,7 @@ function updateStagePanel(): void {
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
 function setTab(tab: "stage" | "sessions"): void {
+  LOG("set tab:", tab);
   activeTab = tab;
   tabStage.classList.toggle("active", tab === "stage");
   tabSessions.classList.toggle("active", tab === "sessions");
@@ -209,6 +215,7 @@ function setTab(tab: "stage" | "sessions"): void {
 }
 
 function setSubTab(sub: "live" | "transcript"): void {
+  LOG("set subtab:", sub);
   activeSubTab = sub;
   tabLive.classList.toggle("active", sub === "live");
   tabTranscript.classList.toggle("active", sub === "transcript");
@@ -227,12 +234,18 @@ function setSubTab(sub: "live" | "transcript"): void {
 // ── Network ──────────────────────────────────────────────────────────────────
 
 function connect(): void {
-  if (ws && ws.readyState === WebSocket.OPEN) return;
+  LOG("connecting to", WS_URL);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    LOG("already connected");
+    return;
+  }
   ws = new WebSocket(WS_URL);
 
   ws.addEventListener("open", () => {
+    LOG("ws open, delay:", reconnectDelay, "ms");
     reconnectDelay = 1000;
     statusLine.classList.remove("visible");
+    LOG("requesting sessions list");
     send({ type: "sessions" });
     startPolling();
   });
@@ -240,30 +253,41 @@ function connect(): void {
   ws.addEventListener("message", (event) => {
     try {
       handleFrame(JSON.parse(event.data));
-    } catch {
-      /* ignore */
+    } catch (e) {
+      LOG("ws parse error:", e);
     }
   });
 
   ws.addEventListener("close", () => {
+    LOG("ws closed, reconnecting in", reconnectDelay / 1000, "s");
     stopPolling();
     statusLine.classList.add("visible");
     statusText.textContent = `Offline — retry in ${reconnectDelay / 1000}s`;
     setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT);
   });
+
+  ws.addEventListener("error", (e) => {
+    LOG("ws error:", e);
+  });
 }
 
 function send(obj: Record<string, unknown>): void {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  } else {
+    LOG("ws not open, couldn't send:", obj.type);
+  }
 }
 
 function requestTranscript(id: string): void {
+  LOG("request transcript:", id);
   send({ type: "transcript", session_id: id, limit: 200 });
 }
 
 function startPolling(): void {
   stopPolling();
+  LOG("start polling every", POLL_MS, "ms, current:", currentSessionId || "(none)");
   pollTimer = window.setInterval(() => {
     if (currentSessionId) requestTranscript(currentSessionId);
   }, POLL_MS);
@@ -271,31 +295,41 @@ function startPolling(): void {
 
 function stopPolling(): void {
   if (pollTimer !== undefined) {
+    LOG("stop polling");
     clearInterval(pollTimer);
     pollTimer = undefined;
   }
 }
 
 function handleFrame(frame: ServerFrame): void {
+  LOG("frame:", frame.type);
+
   switch (frame.type) {
     case "sessions":
       if (frame.sessions) {
-        for (const s of frame.sessions)
+        LOG("got sessions list:", frame.sessions.length, frame.sessions);
+        if (frame.sessions.length === 0) {
+          LOG("WARNING: server returned 0 sessions — no session persisted to disk yet");
+        }
+        for (const s of frame.sessions) {
           ensureSession(s.id, s.label || s.id, s.kind);
+        }
         updateStagePanel();
+      } else {
+        LOG("WARNING: sessions frame has no 'sessions' field");
       }
       break;
 
     case "transcript":
       if (frame.session_id && frame.entries) {
+        LOG("got transcript:", frame.session_id, frame.entries.length, "entries");
         const view = ensureSession(frame.session_id);
         applyTranscript(view, frame.entries);
       }
       break;
 
-    case "error":
-      statusLine.classList.add("visible");
-      statusText.textContent = frame.text || "Error";
+    default:
+      LOG("unknown frame type:", frame.type);
       break;
   }
 }
@@ -304,7 +338,11 @@ function handleFrame(frame: ServerFrame): void {
 
 function sendMessage(): void {
   const text = messageInput.value.trim();
-  if (!text || !currentSessionId) return;
+  if (!text || !currentSessionId) {
+    LOG("cannot send: text=", !!text, "session=", currentSessionId);
+    return;
+  }
+  LOG("send message to", currentSessionId, ":", text.slice(0, 50));
   send({ type: "send", session_id: currentSessionId, text });
   messageInput.value = "";
   // Poll immediately to see the response.
@@ -328,8 +366,10 @@ tabTranscript.addEventListener("click", () => setSubTab("transcript"));
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
+LOG("boot: IskIn Web UI v2");
 try {
   connect();
 } catch (e) {
+  LOG("boot error:", e);
   document.body.innerHTML = `<div style="padding:20px;color:red;">Failed: ${e}</div>`;
 }

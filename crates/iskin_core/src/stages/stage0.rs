@@ -11,7 +11,9 @@
 use std::sync::{Arc, Mutex};
 
 use iskin_config;
-use iskin_session::{MessageVariant, Session, SessionId, SessionKind, SessionRegistry};
+use iskin_session::{
+    persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
+};
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
 use tokio::sync::{broadcast, mpsc, RwLock};
 
@@ -211,6 +213,18 @@ impl Stage for Stage0 {
                     stream_type: "dialogue".to_string(),
                     state: SessionState::Passive,
                 });
+            }
+
+            // Persist immediately so list_sessions() can find it on disk.
+            let storage = iskin_config::storage_path();
+            {
+                let guard = session_ptr.read().await;
+                if let Err(e) = persist_session_to_disk(&guard, storage) {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage0] failed to persist dialogue session: {e}"
+                    );
+                }
             }
 
             self.session_id = Some(id);
@@ -519,6 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn stage0_advance_signal_transitions_to_stage1() {
+        ensure_storage_path();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
