@@ -46,6 +46,7 @@ WebSocket protocol, user interface.
 
 | File | What |
 |---|---|
+| [`design.md`](specs/tools/design.md) | Tool design rules — every tool must follow these |
 | [`tools.md`](specs/tools/tools.md) | Tool definition, registry, 5-stage validation, error feedback |
 
 ### State
