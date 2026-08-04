@@ -62,15 +62,25 @@ fn main() {
         "cargo:rerun-if-changed={}",
         webui.join("index.html").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        webui.join("style.css").display()
+    );
 
     // ══ HTML integrity check ══
     // Must run BEFORE TypeScript — a broken HTML breaks the entire Web UI.
     {
-        let html = std::fs::read_to_string(webui.join("index.html"))
+        let html_path = webui.join("index.html");
+        let css_path = webui.join("style.css");
+
+        if !css_path.exists() {
+            panic!("webui/style.css is missing — HTML references it via <link>. Run `git checkout webui/style.css` or restore the file.");
+        }
+
+        let html = std::fs::read_to_string(&html_path)
             .expect("webui/index.html must exist");
 
         let required = [
-            ("</style>", "closing style tag — browser can't parse <head> without it"),
             ("</head>", "closing head tag"),
             ("<body>", "opening body tag"),
             ("</body>", "closing body tag"),
@@ -168,24 +178,45 @@ fn main() {
         }
     }
 
-    // Content-hash main.js so browsers never serve stale cached files.
+    // Content-hash main.js and style.css so browsers never serve stale cached files.
     use sha2::Digest;
     use std::io::Read;
+
+    let hash_file = |path: &std::path::Path| -> String {
+        let mut content = Vec::new();
+        std::fs::File::open(path)
+            .unwrap_or_else(|_| panic!("{} must exist after tsc", path.display()))
+            .read_to_end(&mut content)
+            .unwrap_or_else(|_| panic!("failed to read {}", path.display()));
+        hex::encode(&sha2::Sha256::digest(&content)[..4])
+    };
+
+    // Hash and rename JS
     let main_js = webui.join("dist").join("main.js");
-    let mut content = Vec::new();
-    std::fs::File::open(&main_js)
-        .expect("dist/main.js must exist after tsc")
-        .read_to_end(&mut content)
-        .expect("failed to read dist/main.js");
-    let hash = hex::encode(&sha2::Sha256::digest(&content)[..4]); // 8 hex chars
+    let js_hash = hash_file(&main_js);
+    let hashed_js = webui.join("dist").join(format!("main.{}.js", js_hash));
+    std::fs::rename(&main_js, &hashed_js).expect("rename main.js to hashed");
 
-    // Rename: dist/main.js → dist/main.{hash}.js
-    let hashed = webui.join("dist").join(format!("main.{}.js", hash));
-    std::fs::rename(&main_js, &hashed).expect("rename main.js to hashed");
+    // Hash and copy CSS
+    let style_css = webui.join("style.css");
+    let css_hash = hash_file(&style_css);
+    let hashed_css = webui.join("dist").join(format!("style.{}.css", css_hash));
+    std::fs::copy(&style_css, &hashed_css).expect("copy style.css to dist");
 
-    // Generate dist/index.html from webui/index.html with hashed script src.
+    // Clean up old hashed CSS files from previous builds
+    for entry in std::fs::read_dir(webui.join("dist")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("style.") && name.ends_with(".css") && name != format!("style.{}.css", css_hash) {
+            std::fs::remove_file(entry.path()).ok();
+        }
+    }
+
+    // Generate dist/index.html from webui/index.html with hashed filenames.
     let index_html = std::fs::read_to_string(webui.join("index.html")).expect("index.html");
-    let hashed_index = index_html.replace("dist/main.js", &format!("main.{}.js", hash));
+    let hashed_index = index_html
+        .replace("style.css", &format!("style.{}.css", css_hash))
+        .replace("dist/main.js", &format!("main.{}.js", js_hash));
     std::fs::write(webui.join("dist").join("index.html"), hashed_index)
         .expect("write dist/index.html");
 }
