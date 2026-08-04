@@ -649,8 +649,7 @@ async fn load_transcript_from_session(session_dir: &std::path::Path) -> Result<J
     let parsed: serde_json::Value =
         serde_json::from_str(&content).map_err(|_| "invalid transcript JSON".to_string())?;
     let messages: Vec<serde_json::Value> = parsed["messages"]
-        .as_array()
-        .map(|arr| arr.clone())
+        .as_array().cloned()
         .unwrap_or_default();
 
     Ok(serde_json::json!({

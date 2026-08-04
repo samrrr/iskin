@@ -43,17 +43,13 @@ pub enum SessionKind {
 
 /// Configuration for a session.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub struct SessionConfig {
     /// When `true`, session data stays in memory only:
     /// flush and compaction are no-ops.
     pub only_ram: bool,
 }
 
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self { only_ram: false }
-    }
-}
 
 // ── Session ─────────────────────────────────────────────────────────
 
