@@ -355,8 +355,8 @@ fn build_orchestrator_components(
     )));
 
     // M3.4: load sessions from disk on startup.
-    let mut session_registry = iskin_session::SessionRegistry::load_from_disk(data_dir)
-        .unwrap_or_else(|err| {
+    let session_registry =
+        iskin_session::SessionRegistry::load_from_disk(data_dir).unwrap_or_else(|err| {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
                 "cannot load sessions from disk: {err}; starting with empty registry"
@@ -366,7 +366,7 @@ fn build_orchestrator_components(
 
     // Load system prompts from .md files in prompts_dir.
     let prompts_dir_for_load = prompts_dir.clone();
-    let system_prompts = SystemPrompts::load(&prompts_dir_for_load).unwrap_or_else(|err| {
+    let _system_prompts = SystemPrompts::load(&prompts_dir_for_load).unwrap_or_else(|err| {
         iskin_logger::log!(
             iskin_logger::Level::Warning,
             "cannot load system prompts from '{}': {err}; using defaults",
@@ -375,11 +375,8 @@ fn build_orchestrator_components(
         SystemPrompts::defaults()
     });
 
-    iskin_core::session_registry::ensure_orchestrator_sessions(
-        &mut session_registry,
-        &system_prompts,
-    );
-
+    // Stage 0 creates the dialogue session — no need to pre-seed
+    // conversation/main sessions.
     let session_count = session_registry.len();
     iskin_logger::log!(
         iskin_logger::Level::Info,

@@ -209,13 +209,45 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
     )
 }
 
-/// Holds the system prompts for the three orchestrator sessions:
-/// Conversation, Main, and Implementation.
+// ===== STAGE 0: Dialogue =====
+
+pub const STAGE_0_DIALOGUE_PROMPT: &str = r#"# Stage 0 — Dialogue System Prompt
+
+You are IskIn, an AI assistant that helps users formulate their intent
+into a clear, actionable plan.
+
+## Your role
+
+Have a conversation with the user. Ask clarifying questions. Understand
+what they want to achieve. Record the plan as a free-form markdown
+document.
+
+## Rules
+
+- Ask one question at a time.
+- When you have enough information, summarise the plan.
+- The user can revise anything at any time.
+- Record the current plan after every exchange.
+
+## Transition
+
+When the user sends the exact message "Следующая стадия" (and nothing else),
+stop this conversation. Your final plan.md will be passed to Stage 1.
+
+## Output format
+
+A free-form markdown document — no structure requirements. Just capture
+what the user wants: problem, scope, constraints, what needs to happen.
+"#;
+
+/// Holds the system prompts for the orchestrator sessions:
+/// Conversation, Main, Implementation, and Stage 0 Dialogue.
 #[derive(Debug, Clone)]
 pub struct SystemPrompts {
     pub conversation: String,
     pub main: String,
     pub impl_template: String,
+    pub dialogue: String,
 }
 
 impl SystemPrompts {
@@ -225,23 +257,30 @@ impl SystemPrompts {
             conversation: conversation.to_string(),
             main: main.to_string(),
             impl_template: impl_template.to_string(),
+            dialogue: STAGE_0_DIALOGUE_PROMPT.to_string(),
         }
     }
 
     /// Load prompts from `.md` files in `prompts_dir`.
     ///
-    /// Looks for `conversation.md`, `main.md`, and `impl.md`.
-    /// If a file doesn't exist, falls back to the built-in default template.
+    /// Looks for `conversation.md`, `main.md`, `impl.md`, and
+    /// `stage-0-dialogue.md`. If a file doesn't exist, falls back to
+    /// the built-in default template.
     pub fn load(prompts_dir: &Path) -> io::Result<Self> {
         let conversation =
             Self::read_or_default(&prompts_dir.join("conversation.md"), INTENT_DECOMPOSITION);
         let main = Self::read_or_default(&prompts_dir.join("main.md"), PLANNER_PLAN_GENERATION);
         let impl_template =
             Self::read_or_default(&prompts_dir.join("impl.md"), CORE_ACTION_SELECTION);
+        let dialogue = Self::read_or_default(
+            &prompts_dir.join("stage-0-dialogue.md"),
+            STAGE_0_DIALOGUE_PROMPT,
+        );
         Ok(Self {
             conversation,
             main,
             impl_template,
+            dialogue,
         })
     }
 
@@ -259,6 +298,7 @@ impl SystemPrompts {
             conversation: INTENT_DECOMPOSITION.to_string(),
             main: PLANNER_PLAN_GENERATION.to_string(),
             impl_template: CORE_ACTION_SELECTION.to_string(),
+            dialogue: STAGE_0_DIALOGUE_PROMPT.to_string(),
         }
     }
 }

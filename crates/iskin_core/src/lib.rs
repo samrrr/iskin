@@ -20,6 +20,8 @@ pub mod fact_feed;
 pub mod intent;
 pub mod orchestrator;
 pub mod session_registry;
+pub mod stage_machine;
+pub mod stages;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -31,6 +33,7 @@ use iskin_types::{Action, IskinError, Transition};
 /// by [`ToolRegistry::validate`] to check exactly what the LLM provided — not
 /// what Rust filled in as defaults after deserialization.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) struct ParsedLlmResponse {
     pub transition: Transition,
     /// Tool name as provided by the LLM (e.g. "read").
@@ -43,6 +46,7 @@ pub(crate) struct ParsedLlmResponse {
 ///
 /// Handles JSON wrapped in markdown code fences and extracts the outermost
 /// JSON object. Returns `IskinError::Llm` on any parse or structural failure.
+#[allow(dead_code)]
 pub(crate) fn parse_transition(raw_text: &str) -> Result<ParsedLlmResponse, IskinError> {
     let json_text = extract_json_block(raw_text);
 
@@ -95,6 +99,7 @@ pub(crate) fn parse_transition(raw_text: &str) -> Result<ParsedLlmResponse, Iski
 
 /// Extract the tool name (first object key) and its arguments from the
 /// action value. E.g. `{"read": {"path": "src/main.rs"}}` → `("read", {"path": "src/main.rs"})`.
+#[allow(dead_code)]
 fn extract_tool_name_and_args(
     action_value: &serde_json::Value,
 ) -> Result<(String, serde_json::Value), IskinError> {
@@ -116,6 +121,7 @@ fn extract_tool_name_and_args(
 /// fragments of the input in their message — and error strings flow into
 /// facts and future prompts — so those are replaced with a generic
 /// schema-mismatch message.
+#[allow(dead_code)]
 fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
     match error.classify() {
         serde_json::error::Category::Data => "value does not match the expected schema".to_string(),
@@ -130,6 +136,7 @@ fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
 /// unit variant by analogy with struct variants. Also normalizes the
 /// three termination variants (ReportToMain/solved, need_info, failed)
 /// when emitted as bare strings by legacy-trained LLMs.
+#[allow(dead_code)]
 fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
     // Legacy LLM emits bare "NoOp" string — convert to ReportToMain.
     if let serde_json::Value::String(ref s) = value {

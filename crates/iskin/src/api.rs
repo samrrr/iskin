@@ -238,18 +238,10 @@ fn infer_stream_type(stream_id: &str) -> &'static str {
 fn seeded_registry() -> StreamRegistry {
     let mut streams = HashMap::new();
     streams.insert(
-        "conversation".to_string(),
+        "dialogue".to_string(),
         StreamState {
-            label: "User Conversation".to_string(),
-            stream_type: "conversation".to_string(),
-            lifecycle: "pending".to_string(),
-        },
-    );
-    streams.insert(
-        "main".to_string(),
-        StreamState {
-            label: "Main Session".to_string(),
-            stream_type: "main_session".to_string(),
+            label: "Dialogue".to_string(),
+            stream_type: "dialogue".to_string(),
             lifecycle: "pending".to_string(),
         },
     );

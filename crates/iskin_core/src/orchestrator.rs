@@ -1,4 +1,7 @@
-//! Three-session orchestrator — M2.3 (see `docs/design/stream-model.md`).
+//! Three-session orchestrator — replaced by StageMachine (M4+).
+//!
+//! Legacy implementation session helpers retained for future use.
+#![allow(dead_code)]
 //!
 //! Wires three concurrent sessions over tokio mpsc channels:
 //!
@@ -45,16 +48,14 @@ use crate::auto_save_transcript::AutoSaveTranscript;
 use iskin_session::{
     compact_session_with_text, compute_compaction_layout, default_compaction_text,
     persist_session_to_disk, session_needs_compaction, CompactionLayout, FactItem, Message,
-    MessageVariant, PinnedData, PinnedDataKind, Session, SessionId, SessionKind, SessionRegistry,
-    Transcript,
+    MessageVariant, Session, SessionId, SessionRegistry, Transcript,
 };
 use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
 };
 use iskin_types::traits::{LlmCaller, LlmRequest, ToolExecutor};
 use iskin_types::{
-    Action, ActionResult, EntityId, FactId, Goal, GoalId, IskinError, StepResult, ToolRegistry,
-    ToolSessionKind,
+    Action, ActionResult, FactId, Goal, IskinError, StepResult, ToolRegistry, ToolSessionKind,
 };
 
 use crate::fact_feed::FactFeed;
@@ -64,6 +65,7 @@ use crate::parse_transition;
 
 /// Thin adapter: wraps an `Arc<Mutex<Box<dyn ToolExecutor>>>` so multiple
 /// implementation workers can share one executor.
+#[allow(dead_code)]
 struct SharedToolExecutor {
     inner: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
 }
@@ -77,16 +79,6 @@ impl ToolExecutor for SharedToolExecutor {
     }
 }
 
-/// Capacity of each internal stream-to-stream channel. Intents are
-/// strictly sequential — at most one is in flight at a time — so a
-/// single slot per channel is sufficient (further inbound messages queue in
-/// the binary-owned inbound channel).
-const STREAM_CHANNEL_CAPACITY: usize = 1;
-
-/// Prefix of outbound response ids, per `docs/design/api-contract.md`.
-const RESPONSE_ID_PREFIX: &str = "resp_";
-
-/// Maximum characters of an action result quoted back into a feedback fact.
 const RESULT_SUMMARY_MAX_CHARS: usize = 400;
 
 /// Pre-built components the orchestrator hands to its sessions — the
@@ -110,6 +102,7 @@ pub struct OrchestratorComponents {
     pub limits: Arc<Limits>,
     /// Hard cap on `run_once` iterations per implementation job. Comes from
     /// configuration via the binary (P13 — no magic numbers in logic).
+    #[allow(dead_code)]
     pub max_impl_steps: usize,
     /// Optional fan-out of live stream lifecycle/thinking events to WS
     /// clients (Web UI). `None` disables emission (tests, CLI mode).
@@ -129,30 +122,8 @@ pub struct Orchestrator {
     components: OrchestratorComponents,
 }
 
-/// Conversation → MainSession: one decomposed intent (M2.3: the raw user text;
-/// M2.6: the decomposer's cleaned-up intent).
-struct IntentRequest {
-    /// Id of the inbound user message this intent came from, used to
-    /// correlate the eventual outcome back to the message.
-    inbound_message_id: String,
-    intent_text: String,
-    /// Entities referenced in the user message (P25, M2.6).
-    #[allow(dead_code)]
-    entities: Vec<EntityId>,
-    /// M3.6: when set, this intent is a response to a previous escalation.
-    /// Main loads the saved session and creates a resume ImplementationJob.
-    #[allow(dead_code)]
-    escalated_session_id: Option<String>,
-}
-
-/// MainSession → Conversation: the outcome of pursuing one intent.
-struct IntentOutcome {
-    /// Echo of [`IntentRequest::inbound_message_id`].
-    inbound_message_id: String,
-    step_result: StepResult,
-}
-
 /// MainSession → Implementation: one unit of work for the implementation pipeline.
+#[allow(dead_code)]
 struct ImplementationJob {
     goal: Goal,
     /// Uncompressable context for this job (M2.5). When set, its facts are
@@ -171,9 +142,6 @@ struct ImplementationJob {
     user_response: Option<String>,
 }
 
-/// Emit a stream event if a sender is wired. A send error only means no
-/// WS client is currently subscribed — never a failure (events are
-/// best-effort UI telemetry, not control flow).
 fn emit_stream_event(sender: Option<&broadcast::Sender<StreamEvent>>, event: StreamEvent) {
     if let Some(sender) = sender {
         let _ = sender.send(event);
@@ -217,7 +185,7 @@ impl SharedComponents {
 }
 /// Send a terminal [`StreamEvent::StreamStatus`] for an implementation session.
 ///
-/// Wire this before every `return` in [`execute_impl_job_inner`] so the Web
+/// Wire this before every `return` in the implementation loop so the Web
 /// UI can transition the session icon from a pulsing "running" state to a
 /// terminal state (`completed`, `failed`, or `escalated`).
 fn send_terminal_status(
@@ -283,475 +251,95 @@ impl Orchestrator {
     /// receiver.
     pub async fn run(
         mut self,
-        inbound: mpsc::Receiver<InboundUserMessage>,
+        mut inbound: mpsc::Receiver<InboundUserMessage>,
         outbound: mpsc::Sender<OutboundAgentMessage>,
-    ) -> Result<(), IskinError> {
-        let (intent_sender, intent_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
-        let (outcome_sender, outcome_receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use crate::stage_machine::{Stage, StageMachine, StageResult};
+        use crate::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
+        use tokio::sync::RwLock;
 
+        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let prompts = iskin_prompts::SystemPrompts::defaults();
+
+        // Provide stream event sender
         let stream_event_tx = self.components.stream_event_tx.take();
-        emit_stream_event(
-            stream_event_tx.as_ref(),
-            StreamEvent::StreamCreated {
-                stream_id: "conversation".to_string(),
-                label: "User Conversation".to_string(),
-                stream_type: "conversation".to_string(),
-                state: SessionState::Passive,
-            },
+
+        // Stage 0: dialogue
+        let stage0 = Stage0::new(
+            prompts.dialogue.clone(),
+            registry.clone(),
+            stream_event_tx.clone(),
         );
-        // Main session is an internal implementation detail — not exposed
-        // as a separate stream in the Web UI.
-        let session_registry = self.components.session_registry.take();
-        let data_dir = self.components.data_dir.clone();
-        let conv_llm = self
-            .components
-            .conv_llm_caller
-            .take()
-            .unwrap_or_else(|| Arc::clone(&self.components.llm_caller));
+        let mut machine = StageMachine::Stage0(stage0);
 
-        // Shared components: Arc so each implementation worker can clone cheaply (M2.9).
-        let shared = Arc::new(SharedComponents {
-            llm_caller: self.components.llm_caller,
-            tool_executor: self.components.tool_executor,
-            limits: self.components.limits,
-            max_impl_steps: self.components.max_impl_steps,
-            stream_event_tx,
-            session_registry,
-            data_dir,
-        });
+        loop {
+            // Check for incoming user messages
+            let msg = tokio::select! {
+                maybe_msg = inbound.recv() => {
+                    match maybe_msg {
+                        Some(msg) => Some(msg),
+                        None => break, // inbound closed
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => None,
+            };
 
-        let conversation = run_conversation_stream(
-            inbound,
-            outbound,
-            intent_sender,
-            outcome_receiver,
-            shared.stream_event_tx.clone(),
-            shared.session_registry.clone(),
-            shared.data_dir.clone(),
-            shared.limits.clone(),
-            conv_llm,
-        );
-        let main = run_main_session(intent_receiver, outcome_sender, shared);
+            // Route message to current session's inbox (for now, just log)
+            // Full routing will be added in Stage 0 implementation
+            if let Some(ref _msg) = msg {
+                // TODO: deliver to session inbox via Sender protocol
+            }
 
-        let ((), ()) = tokio::join!(conversation, main);
+            // Tick the current stage
+            match &mut machine {
+                StageMachine::Stage0(ref mut s) => match s.tick() {
+                    StageResult::Advance(_n) => {
+                        machine = StageMachine::Stage1(Stage1);
+                    }
+                    StageResult::Running => {}
+                },
+                StageMachine::Stage1(ref mut s) => {
+                    if s.tick() == StageResult::Advance(2) {
+                        machine = StageMachine::Stage2(Stage2);
+                    }
+                }
+                StageMachine::Stage2(ref mut s) => {
+                    if s.tick() == StageResult::Advance(3) {
+                        machine = StageMachine::Stage3(Stage3);
+                    }
+                }
+                StageMachine::Stage3(ref mut s) => {
+                    if s.tick() == StageResult::Advance(4) {
+                        machine = StageMachine::Stage4(Stage4);
+                    }
+                }
+                StageMachine::Stage4(ref mut s) => {
+                    if s.tick() == StageResult::Advance(5) {
+                        machine = StageMachine::Stage5(Stage5);
+                    }
+                }
+                StageMachine::Stage5(ref mut s) => {
+                    if s.tick() == StageResult::Advance(6) {
+                        machine = StageMachine::Done;
+                    }
+                }
+                StageMachine::Done => {
+                    let _ = outbound
+                        .send(OutboundAgentMessage {
+                            id: "done".into(),
+                            text: "Pipeline complete.".into(),
+                            timestamp: Utc::now(),
+                        })
+                        .await;
+                    break;
+                }
+            }
+        }
+
         Ok(())
     }
 }
 
-/// Result of one Conversation LLM step.
-enum ConversationStep {
-    /// Forward this intent to the main session for planning.
-    ForwardToMain { kind: String, text: String },
-    /// Send this text directly to the user.
-    RespondToUser { text: String },
-}
-
-/// Core prompt for the Conversation session.
-/// The LLM sees this as the first message in its transcript every turn.
-const CONVERSATION_SYSTEM_PROMPT: &str = r#"You are the Conversation front-end of IskIn Works — an AI coding assistant speaking directly to the user.
-
-YOUR JOB:
-- Understand the user's request.
-- If the request is CLEAR → forward it to the planning system via `report_to_main`.
-- If the request is AMBIGUOUS → ask ONE short clarifying question (plain text, no tool).
-- When the planning system reports a result → tell the user what happened (plain text, no tool).
-
-TOOLS:
-- report_to_main(kind_or_status: "new_task"|"modify_current", text: String)
-  Use `new_task` for a new request, `modify_current` to change the current task.
-
-RULES:
-1. Do NOT call `report_to_main` after the planning system already responded — just reply.
-2. Keep responses brief and friendly. Match the user's language.
-3. If a task succeeded — celebrate briefly. If it failed — explain why.
-4. If the planning system asks a question — present it clearly to the user.
-5. NEVER use filesystem tools (read/write/edit/delete) or run commands.
-
-OUTPUT FORMAT (tool call):
-{"thinking": "...", "action": {"report_to_main": {"kind_or_status": "new_task", "text": "..."}}, "expected_state": "..."}
-
-OUTPUT FORMAT (direct reply — no JSON needed):
-Just write your message to the user."#;
-
-/// Build a human-readable summary of a [`StepResult`] for the transcript.
-fn format_step_result(result: &StepResult) -> String {
-    match result {
-        StepResult::Success { description, .. } => format!("Main session completed: {description}"),
-        StepResult::Failure {
-            description,
-            reason,
-            ..
-        } => {
-            format!("Main session failed: {description} — {reason}")
-        }
-        StepResult::Escalated {
-            description,
-            question,
-            ..
-        } => {
-            format!("Main session needs input: {description} — {question}")
-        }
-        StepResult::Continue => "Internal: unexpected Continue in outcome".to_string(),
-    }
-}
-
-/// Run ONE Conversation LLM step.
-///
-/// Builds a prompt from the full transcript, calls the LLM, and parses
-/// the response. Returns either a [`ConversationStep::ForwardToMain`]
-/// (LLM wants to delegate to the planner) or [`ConversationStep::RespondToUser`]
-/// (LLM produced a user-facing reply).
-fn run_one_conversation_step(
-    transcript: &mut AutoSaveTranscript,
-    llm_caller: &Arc<dyn LlmCaller + Send + Sync>,
-    _limits: &Limits,
-    stream_events: &Option<broadcast::Sender<StreamEvent>>,
-) -> ConversationStep {
-    let llm_messages = transcript.to_llm_messages();
-
-    emit_stream_event(
-        stream_events.as_ref(),
-        StreamEvent::StreamStatus {
-            stream_id: "conversation".to_string(),
-            status: StreamEventStatus::Running,
-            state: SessionState::Active,
-        },
-    );
-
-    let request = LlmRequest {
-        messages: llm_messages,
-        ..LlmRequest::from_prompt(String::new())
-    };
-
-    let response = match llm_caller.call(request) {
-        Ok(r) => r,
-        Err(error) => {
-            iskin_logger::log!(LogLevel::Error, "[conversation] LLM call failed: {error}");
-            return ConversationStep::RespondToUser {
-                text: "Sorry, I encountered an error. Please try again.".to_string(),
-            };
-        }
-    };
-
-    // Try to parse as a tool-call JSON.
-    match parse_transition(&response.text) {
-        Ok(parsed) => {
-            // Record the LLM's response with reasoning_content in Model variant.
-            transcript.push(MessageVariant::Model {
-                text: response.text.clone(),
-                reasoning_content: response.thinking.clone(),
-            });
-
-            if let Action::ReportToMain {
-                kind_or_status,
-                text,
-            } = &parsed.transition.action
-            {
-                transcript.push(MessageVariant::Tool {
-                    text: format!("report_to_main({kind_or_status}): {text}"),
-                });
-                ConversationStep::ForwardToMain {
-                    kind: kind_or_status.clone(),
-                    text: text.clone(),
-                }
-            } else {
-                // Not report_to_main — treat as user-facing message.
-                let text = clean_llm_response(&response.text);
-                transcript.push(MessageVariant::System {
-                    text: format!("Response to user: {text}"),
-                });
-                ConversationStep::RespondToUser { text }
-            }
-        }
-        Err(_) => {
-            // Not valid tool-call JSON — treat as direct user reply.
-            let text = clean_llm_response(&response.text);
-            transcript.push(MessageVariant::System {
-                text: format!("Response to user: {text}"),
-            });
-            ConversationStep::RespondToUser { text }
-        }
-    }
-}
-
-/// Strip whitespace from an LLM response for use as a user-facing message.
-fn clean_llm_response(raw: &str) -> String {
-    raw.trim().to_string()
-}
-
-/// Conversation session: user I/O. Receives inbound messages, delegates each
-/// to the main session as an intent, and answers with exactly one outbound message per
-/// inbound message. Never works on the task itself.
-///
-/// LLM-driven: every turn the full transcript is rendered and the LLM decides
-/// whether to forward to Main ([`ConversationStep::ForwardToMain`]) or reply
-/// to the user directly ([`ConversationStep::RespondToUser`]).
-#[allow(clippy::too_many_arguments)]
-async fn run_conversation_stream(
-    mut inbound: mpsc::Receiver<InboundUserMessage>,
-    outbound: mpsc::Sender<OutboundAgentMessage>,
-    intent_sender: mpsc::Sender<IntentRequest>,
-    mut outcome_receiver: mpsc::Receiver<IntentOutcome>,
-    stream_event_tx: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
-    data_dir: std::path::PathBuf,
-    limits: Arc<Limits>,
-    llm_caller: Arc<dyn LlmCaller + Send + Sync>,
-) {
-    // M3.6: if the previous turn escalated, this holds the session_id of
-    // the implementation session that needs user input.
-    let mut last_escalated_session_id: Option<String> = None;
-
-    // Conversation transcript — accumulates all messages (user, system,
-    // LLM reasoning, tool calls). Auto-persisted after every push.
-    let mut transcript = AutoSaveTranscript::new(
-        Transcript {
-            entries: vec![Message::new(
-                0,
-                MessageVariant::System {
-                    text: CONVERSATION_SYSTEM_PROMPT.to_string(),
-                },
-            )],
-            pinned: vec![],
-        },
-        "conversation".to_string(),
-        session_registry.clone(),
-        data_dir.clone(),
-        Arc::clone(&limits),
-        None,
-    );
-    transcript.persist_now();
-
-    loop {
-        let user_message = tokio::select! {
-            received = inbound.recv() => match received {
-                Some(message) => message,
-                None => {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] inbound channel closed; shutting down");
-                    transcript.persist_now();
-                    return;
-                }
-            },
-            () = intent_sender.closed() => {
-                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while idle; shutting down");
-                transcript.persist_now();
-                return;
-            },
-            () = outbound.closed() => {
-                iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed; shutting down");
-                transcript.persist_now();
-                return;
-            },
-        };
-
-        iskin_logger::log!(
-            LogLevel::Info,
-            "[orchestrator::conversation] received user message"
-        );
-
-        // Record user message.
-        transcript.push(MessageVariant::User {
-            text: user_message.text.clone(),
-        });
-
-        emit_stream_event(
-            stream_event_tx.as_ref(),
-            StreamEvent::StreamStatus {
-                stream_id: "conversation".to_string(),
-                status: StreamEventStatus::Running,
-                state: SessionState::Active,
-            },
-        );
-
-        // LLM step 1: the LLM sees the full transcript and decides whether
-        // to forward to Main (report_to_main) or reply directly.
-        match run_one_conversation_step(&mut transcript, &llm_caller, &limits, &stream_event_tx) {
-            ConversationStep::ForwardToMain { kind: _kind, text } => {
-                let escalated_session_id = last_escalated_session_id.take();
-                let request = IntentRequest {
-                    inbound_message_id: user_message.id.clone(),
-                    intent_text: text.clone(),
-                    entities: Vec::new(),
-                    escalated_session_id,
-                };
-
-                transcript.push(MessageVariant::Tool {
-                    text: format!("Sent to main session: {text}"),
-                });
-
-                if intent_sender.send(request).await.is_err() {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated while forwarding intent for message '{}'; shutting down", user_message.id);
-                    transcript.persist_now();
-                    return;
-                }
-
-                // Wait for main session outcome.
-                let Some(outcome) = outcome_receiver.recv().await else {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] main session terminated before reporting outcome for message '{}'; shutting down", user_message.id);
-                    transcript.persist_now();
-                    return;
-                };
-                if outcome.inbound_message_id != user_message.id {
-                    iskin_logger::log!(LogLevel::Error, "[orchestrator::conversation] outcome correlation mismatch: expected message '{}', got '{}'; shutting down", user_message.id, outcome.inbound_message_id);
-                    transcript.persist_now();
-                    return;
-                }
-
-                // M3.6: store escalation session id.
-                if let StepResult::Escalated { session_id, .. } = &outcome.step_result {
-                    if session_id.is_some() {
-                        last_escalated_session_id = session_id.clone();
-                    }
-                }
-
-                // Record outcome in transcript.
-                let result_desc = format_step_result(&outcome.step_result);
-                transcript.push(MessageVariant::Tool { text: result_desc });
-
-                // LLM step 2: formulate a user-facing response.
-                let response_text = match run_one_conversation_step(
-                    &mut transcript,
-                    &llm_caller,
-                    &limits,
-                    &stream_event_tx,
-                ) {
-                    ConversationStep::RespondToUser { text } => text,
-                    ConversationStep::ForwardToMain { .. } => {
-                        iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] LLM called report_to_main after receiving outcome — falling back");
-                        build_outbound_response(&outcome.step_result).text
-                    }
-                };
-
-                let response = OutboundAgentMessage {
-                    id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
-                    text: response_text,
-                    timestamp: Utc::now(),
-                };
-                if outbound.send(response).await.is_err() {
-                    iskin_logger::log!(
-                        LogLevel::Warning,
-                        "[orchestrator::conversation] outbound channel closed; shutting down"
-                    );
-                    transcript.persist_now();
-                    return;
-                }
-            }
-            ConversationStep::RespondToUser { text } => {
-                // Direct reply — clarification question or immediate response.
-                let response = OutboundAgentMessage {
-                    id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
-                    text,
-                    timestamp: Utc::now(),
-                };
-                if outbound.send(response).await.is_err() {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::conversation] outbound channel closed while sending direct response; shutting down");
-                    transcript.persist_now();
-                    return;
-                }
-            }
-        }
-
-        // Transition back to passive — waiting for the next user message.
-        emit_stream_event(
-            stream_event_tx.as_ref(),
-            StreamEvent::StreamStatus {
-                stream_id: "conversation".to_string(),
-                status: StreamEventStatus::Completed {
-                    summary: String::new(),
-                },
-                state: SessionState::Passive,
-            },
-        );
-    }
-}
-
-/// Format a [`DecomposedIntent`] into a planner-ready goal string that
-/// includes constraints when present.
-/// M4.1: intent is passed directly to an implementation job — no planning or decomposition.
-/// Simplified from the old M2.4b/M2.6 pipeline.
-#[allow(dead_code)]
-fn format_decomposed_intent(intent_text: &str) -> String {
-    intent_text.to_string()
-}
-
-/// main session: passes intents directly to implementation sessions.
-/// M4.1: no planner, no decomposer — simplified direct dispatch.
-async fn run_main_session(
-    mut intent_receiver: mpsc::Receiver<IntentRequest>,
-    outcome_sender: mpsc::Sender<IntentOutcome>,
-    shared: Arc<SharedComponents>,
-) {
-    let mut next_goal_number: u64 = 1;
-
-    let mut transcript = AutoSaveTranscript::new(
-        Transcript {
-            entries: vec![Message::new(
-                0,
-                MessageVariant::System {
-                    text: "SYSTEM INSTRUCTIONS:
-Dispatch user intents to implementation sessions."
-                        .to_string(),
-                },
-            )],
-            pinned: vec![],
-        },
-        "main".to_string(),
-        shared.session_registry.clone(),
-        shared.data_dir.clone(),
-        Arc::clone(&shared.limits),
-        Some(Arc::clone(&shared.llm_caller)),
-    );
-    transcript.persist_now();
-
-    loop {
-        let intent = tokio::select! {
-            received = intent_receiver.recv() => match received {
-                Some(intent) => intent,
-                None => {
-                    iskin_logger::log!(LogLevel::Warning, "[orchestrator::main_session] conversation stream closed; shutting down");
-                    transcript.persist_now();
-                    return;
-                }
-            },
-        };
-
-        // M4.1: simplified — execute intent directly as one implementation job.
-        let step_result =
-            pursue_dummy_intent(&intent.intent_text, &shared, &mut next_goal_number).await;
-        let step_result = step_result.unwrap_or_else(|| StepResult::Failure {
-            description: "Internal error while working on the request".to_string(),
-            reason: "the implementation stream terminated unexpectedly".to_string(),
-            recoverable: false,
-        });
-
-        let result_desc = match &step_result {
-            StepResult::Success { description, .. } => format!("Result: {description}"),
-            StepResult::Failure {
-                description,
-                reason,
-                ..
-            } => format!("Result: {description}: {reason}"),
-            StepResult::Escalated {
-                description,
-                question,
-                ..
-            } => format!("Result: {description} — {question}"),
-            StepResult::Continue => "Result: (internal: Continue in outcome)".to_string(),
-        };
-        transcript.push(MessageVariant::Tool { text: result_desc });
-
-        let outcome = IntentOutcome {
-            inbound_message_id: intent.inbound_message_id,
-            step_result,
-        };
-        if outcome_sender.send(outcome).await.is_err() {
-            iskin_logger::log!(LogLevel::Warning, "[orchestrator::main_session] conversation stream closed while reporting outcome; shutting down");
-            return;
-        }
-    }
-}
-
-/// extracted so they can be pinned into the implementation context.
 fn extract_file_paths_from_goal(goal: &str) -> Vec<String> {
     let mut paths = Vec::new();
     // Split on whitespace and common punctuation to isolate tokens.
@@ -788,368 +376,6 @@ fn build_impl_pinned(
     }
 }
 
-// ── M3.6: resumable implementation sessions ─────────────────────────
-
-/// Save the current implementation session state for later resumption.
-///
-/// Converts the transcript to a [`Session`] and persists it to disk. Returns the
-/// session id that can be used to load and resume it later.
-#[cfg(test)]
-#[allow(dead_code)]
-fn save_impl_session_for_resume(
-    job: &ImplementationJob,
-    transcript: &Transcript,
-    data_dir: &std::path::Path,
-) -> Option<String> {
-    let stream_id = job.stream_id.clone()?;
-
-    // Build a Session from the transcript.
-    let mut session = Session::from_transcript(&stream_id, transcript);
-
-    // Set system prompt from pinned context.
-    if let Some(pinned) = &job.pinned {
-        if !pinned.instructions.trim().is_empty() {
-            session.system_prompt = pinned.instructions.clone();
-        }
-    }
-
-    // Persist to disk.
-    if let Err(e) = persist_session_to_disk(&session, data_dir) {
-        iskin_logger::log!(
-            LogLevel::Warning,
-            "failed to save session '{stream_id}' for resume: {e}"
-        );
-        return Some(stream_id);
-    }
-
-    iskin_logger::log!(
-        LogLevel::Info,
-        "saved session '{stream_id}' for resume ({} messages)",
-        session.messages.len()
-    );
-
-    Some(stream_id)
-}
-
-/// M3.6: load a session from disk for resumption.
-/// Simplified variant: saves session using stream_id and transcript directly.
-/// Used by run_one_impl_step which doesn't have access to the full ImplementationJob.
-fn save_impl_step_session_for_resume(
-    stream_id: &Option<String>,
-    transcript: &Transcript,
-    data_dir: &std::path::Path,
-) -> Option<String> {
-    let stream_id = stream_id.clone()?;
-    let session = Session::from_transcript(&stream_id, transcript);
-    if let Err(e) = persist_session_to_disk(&session, data_dir) {
-        iskin_logger::log!(
-            LogLevel::Warning,
-            "failed to save session '{stream_id}' for resume: {e}"
-        );
-        return Some(stream_id);
-    }
-    iskin_logger::log!(
-        LogLevel::Info,
-        "saved session '{stream_id}' for resume ({} messages)",
-        session.messages.len()
-    );
-    Some(stream_id)
-}
-
-fn load_session_for_resume(
-    session_id: &str,
-    data_dir: &std::path::Path,
-) -> Result<Session, String> {
-    let sessions_dir = data_dir.join("state").join("sessions");
-    let session_dir = sessions_dir.join(session_id);
-    let index_path = session_dir.join("index.json");
-
-    if !index_path.exists() {
-        return Err(format!(
-            "session {session_id} not found on disk (expected at {})",
-            index_path.display()
-        ));
-    }
-
-    let index_json = std::fs::read_to_string(&index_path)
-        .map_err(|e| format!("cannot read session index for {session_id}: {e}"))?;
-
-    let index: serde_json::Value = serde_json::from_str(&index_json)
-        .map_err(|e| format!("invalid session index JSON for {session_id}: {e}"))?;
-
-    let latest = index["latest"].as_str().unwrap_or("transcript-000.json");
-    let transcript_path = session_dir.join(latest);
-
-    // Parse { "messages": [...] } JSON format.
-    let transcript_content = std::fs::read_to_string(&transcript_path)
-        .map_err(|e| format!("cannot read transcript for {session_id}: {e}"))?;
-    #[derive(serde::Deserialize)]
-    struct TranscriptFile {
-        messages: Vec<Message>,
-    }
-    let file: TranscriptFile = serde_json::from_str(&transcript_content)
-        .map_err(|e| format!("invalid transcript JSON for {session_id}: {e}"))?;
-    let messages = file.messages;
-
-    let next_message_index = messages.last().map(|m| m.index + 1).unwrap_or(0);
-
-    let kind = match index["kind"].as_str() {
-        Some("conversation") => SessionKind::Conversation,
-        Some("main") => SessionKind::Main,
-        _ => SessionKind::Implementation,
-    };
-
-    let pinned_data: Vec<PinnedData> = index
-        .get("pinned_data")
-        .and_then(|pd| serde_json::from_value(pd.clone()).ok())
-        .unwrap_or_default();
-
-    let system_prompt = index["system_prompt"].as_str().unwrap_or("").to_string();
-
-    let transcript_file_index = latest
-        .strip_prefix("transcript-")
-        .and_then(|s| s.strip_suffix(".json"))
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let compaction_count = index
-        .get("compaction_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-
-    Ok(Session {
-        id: SessionId(session_id.to_string()),
-        kind,
-        state: SessionState::Passive,
-        system_prompt,
-        pinned_data,
-        messages,
-        next_message_index,
-        transcript_file_index,
-        compaction_count,
-    })
-}
-
-/// M3.6: resume a previously escalated implementation session.
-///
-/// Loads the saved session from disk, constructs a new [`ImplementationJob`]
-/// with the old transcript pre-loaded, and executes it. The LLM sees the
-/// full old context plus the new user message.
-#[allow(dead_code)]
-async fn pursue_resume_intent(
-    session_id: &str,
-    user_response: &str,
-    shared: &SharedComponents,
-    next_goal_number: &mut u64,
-) -> StepResult {
-    // Load the saved session from disk.
-    let old_session = match load_session_for_resume(session_id, &shared.data_dir) {
-        Ok(session) => session,
-        Err(error) => {
-            return StepResult::Failure {
-                description: format!("Failed to resume session: {error}"),
-                reason: error,
-                recoverable: false,
-            };
-        }
-    };
-
-    // Extract the original goal from the old session's first message.
-    let goal_text = extract_goal_from_session(&old_session, session_id);
-
-    let goal = Goal {
-        id: GoalId(*next_goal_number),
-        statement: goal_text,
-        parent: None,
-    };
-    *next_goal_number += 1;
-
-    emit_stream_event(
-        shared.stream_event_tx.as_ref(),
-        StreamEvent::StreamCreated {
-            stream_id: format!("impl_{}", goal.id.0),
-            label: format!("resume: {}", goal.statement),
-            stream_type: "implementation".to_string(),
-            state: SessionState::Passive,
-        },
-    );
-    emit_stream_event(
-        shared.stream_event_tx.as_ref(),
-        StreamEvent::StreamStatus {
-            stream_id: format!("impl_{}", goal.id.0),
-            status: StreamEventStatus::Running,
-            state: SessionState::Active,
-        },
-    );
-
-    // Reconstruct pinned context from old session's pinned_data.
-    let pinned = pinned_from_session(&old_session);
-
-    let stream_id = format!("impl_{}", goal.id.0);
-
-    let job = ImplementationJob {
-        goal,
-        pinned: Some(pinned),
-        stream_id: Some(stream_id),
-        resume_from: Some(old_session),
-        user_response: Some(user_response.to_string()),
-    };
-
-    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-    let goal_statement = job.goal.statement.clone();
-    let stream_id_val = job.stream_id.clone();
-    let state = build_impl_loop_state(
-        &shared.llm_caller,
-        &job,
-        &shared.limits,
-        &shared.stream_event_tx,
-        &shared.session_registry,
-        &shared.data_dir,
-    );
-    spawn_impl_loop(
-        state,
-        shared.llm_caller.clone(),
-        shared.tool_executor.clone(),
-        goal_statement,
-        stream_id_val,
-        1usize,
-        shared.max_impl_steps,
-        shared.limits.clone(),
-        shared.stream_event_tx.clone(),
-        shared.data_dir.clone(),
-        result_tx,
-    );
-    result_rx.await.unwrap_or_else(|_| StepResult::Failure {
-        description: "Resume implementation worker terminated without result".to_string(),
-        reason: "the impl task terminated unexpectedly".to_string(),
-        recoverable: false,
-    })
-}
-
-/// Extract the original goal text from a session's first message.
-#[allow(dead_code)]
-fn extract_goal_from_session(session: &Session, session_id: &str) -> String {
-    session
-        .messages
-        .first()
-        .and_then(|m| {
-            if let MessageVariant::System { text } = &m.variant {
-                text.strip_prefix("GOAL: ").map(|s| s.to_string())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| format!("resume session {session_id}"))
-}
-
-/// Reconstruct a [`iskin_types::pinned::PinnedContext`] from a session's pinned_data.
-#[allow(dead_code)]
-fn pinned_from_session(session: &Session) -> iskin_types::pinned::PinnedContext {
-    iskin_types::pinned::PinnedContext {
-        files: session
-            .pinned_data
-            .iter()
-            .filter(|pd| matches!(pd.kind, PinnedDataKind::FileContent))
-            .map(|pd| pd.content.clone())
-            .collect(),
-        instructions: session
-            .pinned_data
-            .iter()
-            .find(|pd| matches!(pd.kind, PinnedDataKind::Instruction))
-            .map(|pd| pd.content.clone())
-            .unwrap_or_default(),
-        facts: Vec::new(),
-    }
-}
-
-// ── End M3.6 ────────────────────────────────────────────────────────
-
-/// M2.3 dummy path: one ImplementationJob per intent.
-async fn pursue_dummy_intent(
-    intent_text: &str,
-    shared: &SharedComponents,
-    next_goal_number: &mut u64,
-) -> Option<StepResult> {
-    let goal = Goal {
-        id: GoalId(*next_goal_number),
-        statement: intent_text.to_string(),
-        parent: None,
-    };
-    *next_goal_number += 1;
-
-    let stream_id = format!("impl_{}", goal.id.0);
-    emit_stream_event(
-        shared.stream_event_tx.as_ref(),
-        StreamEvent::StreamCreated {
-            stream_id: stream_id.clone(),
-            label: goal.statement.clone(),
-            stream_type: "implementation".to_string(),
-            state: SessionState::Passive,
-        },
-    );
-    emit_stream_event(
-        shared.stream_event_tx.as_ref(),
-        StreamEvent::StreamStatus {
-            stream_id: stream_id.clone(),
-            status: StreamEventStatus::Running,
-            state: SessionState::Active,
-        },
-    );
-
-    let pinned_goal = goal.statement.clone();
-    let pinned_files = extract_file_paths_from_goal(&pinned_goal);
-    let impl_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
-    let job = ImplementationJob {
-        goal,
-        pinned: Some(build_impl_pinned(
-            &pinned_goal,
-            &pinned_files,
-            &impl_registry,
-        )),
-        stream_id: Some(stream_id),
-        resume_from: None,
-        user_response: None,
-    };
-
-    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-    let goal_statement = job.goal.statement.clone();
-    let stream_id_val = job.stream_id.clone();
-    let state = build_impl_loop_state(
-        &shared.llm_caller,
-        &job,
-        &shared.limits,
-        &shared.stream_event_tx,
-        &shared.session_registry,
-        &shared.data_dir,
-    );
-    spawn_impl_loop(
-        state,
-        shared.llm_caller.clone(),
-        shared.tool_executor.clone(),
-        goal_statement,
-        stream_id_val,
-        1usize,
-        shared.max_impl_steps,
-        shared.limits.clone(),
-        shared.stream_event_tx.clone(),
-        shared.data_dir.clone(),
-        result_tx,
-    );
-    result_rx.await.ok()
-}
-
-/// Execute one ImplementationJob through the transcript-based loop with incremental
-/// FactFeed (per `docs/design/fact-feed.md`).
-///
-/// The pipeline per step:
-/// 1. Inject facts (FactFeed → next batch, after first iteration).
-/// 2. Build LLM prompt from the transcript.
-/// 3. Call the main LLM.
-/// 4. Parse response into thinking + action.
-/// 5. Add thinking to the transcript.
-/// 6. Execute the tool.
-/// 7. Add tool result to the transcript.
-/// 8. Check for termination (report_to_main).
 struct ImplLoopState {
     /// Mutable state carried between steps of the implementation loop.
     transcript: AutoSaveTranscript,
@@ -1269,90 +495,32 @@ fn build_impl_loop_state(
         tool_registry,
     }
 }
-#[cfg(test)]
 
-fn execute_impl_job(shared: &SharedComponents, job: ImplementationJob) -> StepResult {
-    let tool_executor = SharedToolExecutor {
-        inner: Arc::clone(&shared.tool_executor),
-    };
-    execute_impl_job_inner(
-        shared.llm_caller.clone(),
-        tool_executor,
-        job,
-        shared.max_impl_steps,
-        shared.limits.clone(),
-        shared.stream_event_tx.clone(),
-        shared.session_registry.clone(),
-        shared.data_dir.clone(),
-    )
-}
-
-/// Transcript-based implementation loop with incremental FactFeed — per fact-feed.md.
-///
-/// Replaces the stateless `run_once` prompt-rebuild loop with a persistent
-/// chat transcript where facts are drip-fed as system messages between turns.
-///
-/// The pipeline per step:
-/// 1. Inject facts (FactFeed → next batch, after first iteration).
-/// 2. Build LLM prompt from the transcript (NOT goal + ranked facts).
-/// 3. Call the main LLM.
-/// 4. Parse response into thinking + action.
-/// 5. Add thinking to the transcript.
-/// 6. Execute the tool.
-/// 7. Add tool result to the transcript.
-/// 8. Check for termination (report_to_main).
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-#[allow(dead_code)]
-fn execute_impl_job_inner(
-    llm_caller: Arc<dyn LlmCaller + Send + Sync>,
-    mut tool_executor: SharedToolExecutor,
-    job: ImplementationJob,
-    max_impl_steps: usize,
-    limits: Arc<Limits>,
-    stream_events: Option<broadcast::Sender<StreamEvent>>,
-    session_registry: Option<Arc<tokio::sync::RwLock<SessionRegistry>>>,
-    data_dir: std::path::PathBuf,
-) -> StepResult {
-    let goal_statement = job.goal.statement.clone();
-    let stream_id_opt = job.stream_id.clone();
-    let mut state = build_impl_loop_state(
-        &llm_caller,
-        &job,
-        &limits,
-        &stream_events,
-        &session_registry,
-        &data_dir,
-    );
-
-    for step in 1..=max_impl_steps {
-        let result = run_one_impl_step(
-            &mut state,
-            &llm_caller,
-            &mut tool_executor,
-            &goal_statement,
-            &stream_id_opt,
-            step,
-            max_impl_steps,
-            &limits,
-            &stream_events,
-            &data_dir,
+/// M3.6: save a session for later resumption.
+/// Saves session using stream_id and transcript directly.
+/// Used by run_one_impl_step which doesn't have access to the full ImplementationJob.
+fn save_impl_step_session_for_resume(
+    stream_id: &Option<String>,
+    transcript: &Transcript,
+    data_dir: &std::path::Path,
+) -> Option<String> {
+    let stream_id = stream_id.clone()?;
+    let session = Session::from_transcript(&stream_id, transcript);
+    if let Err(e) = persist_session_to_disk(&session, data_dir) {
+        iskin_logger::log!(
+            LogLevel::Warning,
+            "failed to save session '{stream_id}' for resume: {e}"
         );
-        match result {
-            StepResult::Continue => continue,
-            terminal => return terminal,
-        }
+        return Some(stream_id);
     }
-
-    // Should not be reached — run_one_impl_step returns a terminal on the last step.
-    let result = StepResult::Failure {
-        description: format!("Goal not complete after {max_impl_steps} step(s)"),
-        reason: "step limit reached before the LLM reported completion".to_string(),
-        recoverable: true,
-    };
-    send_terminal_status(&stream_events, &stream_id_opt, &result);
-    result
+    iskin_logger::log!(
+        LogLevel::Info,
+        "saved session '{stream_id}' for resume ({} messages)",
+        session.messages.len()
+    );
+    Some(stream_id)
 }
+
 /// Run ONE iteration of the implementation loop: one LLM call + tool exec.
 ///
 /// Returns [`StepResult::Continue`] when the step completed without reaching
@@ -1808,44 +976,6 @@ fn build_pinned_entries(pinned: &iskin_types::PinnedContext) -> Vec<Message> {
 
     entries
 }
-
-/// Adapter: wraps `Arc<dyn LlmCaller + Send + Sync>` into a `Box<dyn LlmCaller>`.
-/// Needed because `FactFeed` takes `Box<dyn LlmCaller + Send + Sync>`.
-///
-/// Turn an implementation outcome into the user-facing response message
-/// (`resp_<uuid>`, per `docs/design/api-contract.md`).
-fn build_outbound_response(step_result: &StepResult) -> OutboundAgentMessage {
-    let text = match step_result {
-        StepResult::Success {
-            description,
-            artifacts,
-        } => {
-            if artifacts.is_empty() {
-                description.clone()
-            } else {
-                format!("{description} (files: {})", artifacts.join(", "))
-            }
-        }
-        StepResult::Failure {
-            description,
-            reason,
-            ..
-        } => format!("{description}: {reason}"),
-        StepResult::Escalated {
-            description,
-            question,
-            ..
-        } => format!("{description}\n\nQuestion: {question}"),
-        StepResult::Continue => "Internal error".to_string(),
-    };
-    OutboundAgentMessage {
-        id: format!("{RESPONSE_ID_PREFIX}{}", uuid::Uuid::new_v4()),
-        text,
-        timestamp: Utc::now(),
-    }
-}
-
-// the orchestrator, the demo loop and its copies are deleted (P2/P23).
 
 /// Variant name of an action, for the Web UI `action_type` field.
 fn action_type_name(action: &Action) -> &'static str {

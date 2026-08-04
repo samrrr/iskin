@@ -90,8 +90,8 @@ async fn await_lifecycle(socket: &mut ClientSocket, stream_id: &str, expected: &
     }
 }
 
-/// The two long-lived streams (Conversation, Main) are created at server
-/// start — before any client can connect. They must appear in the snapshot
+/// The long-lived Stage 0 dialogue stream is created at server
+/// start — before any client can connect. It must appear in the snapshot
 /// even when no stream event was ever broadcast.
 #[tokio::test]
 async fn snapshot_contains_long_lived_streams_before_any_events() {
@@ -101,15 +101,10 @@ async fn snapshot_contains_long_lived_streams_before_any_events() {
     send_text(&mut client, r#"{"type":"request_state"}"#).await;
     let snapshot = recv_state_snapshot(&mut client).await;
 
-    let conversation = &snapshot["streams"]["conversation"];
-    assert_eq!(conversation["label"], "User Conversation");
-    assert_eq!(conversation["stream_type"], "conversation");
-    assert_eq!(conversation["lifecycle"], "pending");
-
-    let main = &snapshot["streams"]["main"];
-    assert_eq!(main["label"], "Main Session");
-    assert_eq!(main["stream_type"], "main_session");
-    assert_eq!(main["lifecycle"], "pending");
+    let dialogue = &snapshot["streams"]["dialogue"];
+    assert_eq!(dialogue["label"], "Dialogue");
+    assert_eq!(dialogue["stream_type"], "dialogue");
+    assert_eq!(dialogue["lifecycle"], "pending");
 }
 
 /// The registry mirrors lifecycle transitions: created → running →

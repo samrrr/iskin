@@ -16,33 +16,6 @@ use iskin_types::SessionState;
 /// Re-export the registry for convenience.
 pub use iskin_session::SessionRegistry;
 
-/// Ensure the orchestrator's permanent sessions (Conversation and Main)
-/// exist in the registry, creating them if they don't.
-///
-/// System prompts come from the `SystemPrompts` struct (loaded from files
-/// or built-in defaults).
-pub fn ensure_orchestrator_sessions(registry: &mut SessionRegistry, prompts: &SystemPrompts) {
-    if registry.get(&SessionId("conversation".into())).is_none() {
-        let mut session = Session::new(
-            SessionId("conversation".into()),
-            SessionKind::Conversation,
-            SessionState::Passive,
-        );
-        session.system_prompt = prompts.conversation.clone();
-        registry.insert(session);
-    }
-
-    if registry.get(&SessionId("main".into())).is_none() {
-        let mut session = Session::new(
-            SessionId("main".into()),
-            SessionKind::Main,
-            SessionState::Passive,
-        );
-        session.system_prompt = prompts.main.clone();
-        registry.insert(session);
-    }
-}
-
 /// Persist a session to its on-disk location using registry-held data.
 ///
 /// Returns `Ok(())` on success. Silently returns `Ok(())` if the session
@@ -98,59 +71,6 @@ mod tests {
             "main system prompt",
             "impl system prompt",
         )
-    }
-
-    #[test]
-    fn ensure_creates_missing_sessions() {
-        let mut registry = SessionRegistry::new();
-        assert!(registry.is_empty());
-
-        let prompts = test_prompts();
-        ensure_orchestrator_sessions(&mut registry, &prompts);
-        assert_eq!(registry.len(), 2);
-
-        let conv = registry
-            .get(&SessionId("conversation".into()))
-            .expect("conversation should exist");
-        let conv = conv.blocking_read();
-        assert_eq!(conv.kind, SessionKind::Conversation);
-        assert_eq!(conv.state, SessionState::Passive);
-        assert_eq!(conv.system_prompt, "conv system prompt");
-
-        let main = registry
-            .get(&SessionId("main".into()))
-            .expect("main should exist");
-        let main = main.blocking_read();
-        assert_eq!(main.kind, SessionKind::Main);
-        assert_eq!(main.state, SessionState::Passive);
-        assert_eq!(main.system_prompt, "main system prompt");
-    }
-
-    #[test]
-    fn ensure_does_not_overwrite_existing() {
-        let mut registry = SessionRegistry::new();
-        let mut session = Session::new(
-            SessionId("conversation".into()),
-            SessionKind::Conversation,
-            SessionState::Active,
-        );
-        session.system_prompt = "custom prompt".to_string();
-        session.push(MessageVariant::User {
-            text: "existing message".into(),
-        });
-        registry.insert(session);
-
-        let prompts = test_prompts();
-        ensure_orchestrator_sessions(&mut registry, &prompts);
-        assert_eq!(registry.len(), 2);
-
-        let conv = registry
-            .get(&SessionId("conversation".into()))
-            .expect("conversation still exists");
-        let conv = conv.blocking_read();
-        assert_eq!(conv.state, SessionState::Active);
-        assert_eq!(conv.system_prompt, "custom prompt");
-        assert_eq!(conv.messages.len(), 1);
     }
 
     #[tokio::test]
