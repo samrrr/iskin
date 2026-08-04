@@ -95,6 +95,14 @@ async fn main() {
         );
         std::process::exit(1);
     }
+    // Ensure the config subdirectory exists for api.json.
+    if let Err(error) = std::fs::create_dir_all(storage_path.join("config")) {
+        eprintln!(
+            "iskin: cannot create config directory '{}': {error}",
+            storage_path.join("config").display()
+        );
+        std::process::exit(1);
+    }
 
     // Load user config from storage/config/api.json.
     let user_config = match load_user_config(&storage_path) {
