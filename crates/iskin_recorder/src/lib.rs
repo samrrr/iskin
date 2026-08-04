@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iskin_types::action::{Action, ActionResult};
 use iskin_types::fact::{Fact, FactId, FactKind, FactSource};
-use iskin_types::traits::{FactStore, IskinError};
+
 use iskin_types::{EntityId, Timestamp};
 
 /// Output length threshold in chars — results longer than this are
@@ -47,18 +47,19 @@ impl MemoryRecorder {
     /// - Failed action → ProceduralRule hint (confidence 0.7)
     /// - Successful action with >100 chars output → Observation (confidence 1.0)
     /// - Everything else → discard
+    /// Analyze an action+result pair and decide which facts to record.
+    /// Returns the facts that would be stored (does not persist — caller
+    /// handles storage). Superseded by the future ENV model.
     pub fn record(
         &self,
         action: &Action,
         result: &ActionResult,
         entities: &[EntityId],
-        fact_store: &mut dyn FactStore,
-    ) -> Result<Vec<FactId>, IskinError> {
-        let mut recorded_ids: Vec<FactId> = Vec::new();
+    ) -> Vec<Fact> {
+        let mut recorded: Vec<Fact> = Vec::new();
         let now = current_timestamp();
 
         if !result.is_success() {
-            // Condition 1: result is an error → Experience fact.
             let experience_statement = format!(
                 "Action `{}` failed: {}",
                 action_summary(action),
@@ -73,15 +74,9 @@ impl MemoryRecorder {
                     DIRECT_OBSERVATION_CONFIDENCE,
                     now,
                 );
-                let inserted_id = fact_store.insert(experience_fact)?;
-                recorded_ids.push(inserted_id);
+                recorded.push(experience_fact);
             }
 
-            // Condition 3: action failed → ProceduralRule hint.
-            // Future versions will do pattern recognition across multiple
-            // failures to produce more specific rules (e.g. "before reading
-            // a file, verify it exists"). For now, every failure generates a
-            // low-confidence hint that can be reinforced by repeated use.
             let rule_statement = format!(
                 "Action `{}` produced an error — verify preconditions before retrying",
                 action_summary(action)
@@ -95,11 +90,9 @@ impl MemoryRecorder {
                     INFERRED_RULE_CONFIDENCE,
                     now,
                 );
-                let inserted_id = fact_store.insert(rule_fact)?;
-                recorded_ids.push(inserted_id);
+                recorded.push(rule_fact);
             }
         } else if result.summary().len() > SIGNIFICANT_OUTPUT_THRESHOLD {
-            // Condition 2: result produced significant output → Observation.
             let statement = format!(
                 "{} produced {} chars of output",
                 action_summary(action),
@@ -114,12 +107,11 @@ impl MemoryRecorder {
                     DIRECT_OBSERVATION_CONFIDENCE,
                     now,
                 );
-                let inserted_id = fact_store.insert(observation_fact)?;
-                recorded_ids.push(inserted_id);
+                recorded.push(observation_fact);
             }
         }
 
-        Ok(recorded_ids)
+        recorded
     }
 
     /// Construct a fact with a temporary id of 0. The `FactStore::insert`
@@ -179,47 +171,6 @@ fn current_timestamp() -> Timestamp {
 mod tests {
     use super::*;
 
-    /// Minimal in-memory FactStore for tests: Vec-backed, auto-increments
-    /// FactIds.
-    struct TestFactStore {
-        facts: Vec<Fact>,
-        next_id: u64,
-    }
-
-    impl TestFactStore {
-        fn new() -> Self {
-            TestFactStore {
-                facts: Vec::new(),
-                next_id: 1,
-            }
-        }
-    }
-
-    impl FactStore for TestFactStore {
-        fn insert(&mut self, mut fact: Fact) -> Result<FactId, IskinError> {
-            let assigned_id = FactId(self.next_id);
-            self.next_id += 1;
-            fact.id = assigned_id;
-            self.facts.push(fact);
-            Ok(assigned_id)
-        }
-
-        fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError> {
-            Ok(self.facts.iter().find(|fact| fact.id == id).cloned())
-        }
-
-        fn all(&self) -> Result<Vec<Fact>, IskinError> {
-            Ok(self.facts.clone())
-        }
-
-        fn touch(&mut self, id: FactId) -> Result<(), IskinError> {
-            if let Some(fact) = self.facts.iter_mut().find(|f| f.id == id) {
-                fact.access_count = fact.access_count.saturating_add(1);
-            }
-            Ok(())
-        }
-    }
-
     fn test_entities() -> Vec<EntityId> {
         vec![EntityId(1), EntityId(2)]
     }
@@ -246,7 +197,6 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Read {
             path: "/nonexistent".to_string(),
             offset: None,
@@ -254,21 +204,15 @@ mod tests {
         };
         let result = error_result("No such file");
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
         // Failed action produces 2 facts: Experience + ProceduralRule.
-        assert_eq!(recorded_ids.len(), 2);
+        assert_eq!(facts.len(), 2);
 
-        let stored_facts = store.all().expect("all must succeed");
-        assert_eq!(stored_facts.len(), 2);
-
-        // First fact should be the Experience.
-        let experience_fact = stored_facts
+        let experience_fact = facts
             .iter()
             .find(|fact| matches!(fact.kind, FactKind::Experience))
-            .expect("an Experience fact must be stored");
+            .expect("an Experience fact must be produced");
         assert!(experience_fact.statement.contains("failed"));
         assert!(experience_fact.statement.contains("/nonexistent"));
         assert_eq!(experience_fact.source, FactSource::ToolReturned);
@@ -281,7 +225,6 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Read {
             path: "/tmp/empty.txt".to_string(),
             offset: None,
@@ -289,13 +232,10 @@ mod tests {
         };
         let result = success_result("");
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
         // Empty successful output is routine — nothing to record.
-        assert!(recorded_ids.is_empty());
-        assert!(store.all().expect("all must succeed").is_empty());
+        assert!(facts.is_empty());
     }
 
     #[test]
@@ -303,7 +243,6 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Read {
             path: "Cargo.toml".to_string(),
             offset: None,
@@ -312,43 +251,31 @@ mod tests {
         let large_output = "x".repeat(200);
         let result = success_result(&large_output);
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        assert_eq!(recorded_ids.len(), 1);
-        let stored_facts = store.all().expect("all must succeed");
-        assert_eq!(stored_facts.len(), 1);
-        assert!(matches!(stored_facts[0].kind, FactKind::Observation));
-        assert!(stored_facts[0].statement.contains("200 chars"));
-        assert_eq!(stored_facts[0].confidence, 1.0);
-        assert_eq!(stored_facts[0].entities, test_entities());
+        assert_eq!(facts.len(), 1);
+        assert!(matches!(facts[0].kind, FactKind::Observation));
+        assert!(facts[0].statement.contains("200 chars"));
+        assert_eq!(facts[0].confidence, 1.0);
+        assert_eq!(facts[0].entities, test_entities());
     }
 
     #[test]
     fn test_below_confidence_threshold_discarded() {
-        // min_confidence = 0.8: direct observations (1.0) pass,
-        // inferred rules (0.7) are discarded.
         let recorder = MemoryRecorder {
             min_confidence: 0.8,
         };
-        let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "nonexistent-cmd".to_string(),
             cwd: None,
         };
         let result = error_result("command not found");
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
         // Only the Experience (1.0) passes the threshold.
-        // ProceduralRule (0.7) is discarded.
-        assert_eq!(recorded_ids.len(), 1);
-        let stored_facts = store.all().expect("all must succeed");
-        assert_eq!(stored_facts.len(), 1);
-        assert!(matches!(stored_facts[0].kind, FactKind::Experience));
+        assert_eq!(facts.len(), 1);
+        assert!(matches!(facts[0].kind, FactKind::Experience));
     }
 
     #[test]
@@ -356,7 +283,6 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let entities = vec![EntityId(42)];
         let action = Action::Read {
             path: "config.yaml".to_string(),
@@ -366,22 +292,17 @@ mod tests {
         let large_output = "x".repeat(150);
         let result = success_result(&large_output);
 
-        let recorded_ids = recorder
-            .record(&action, &result, &entities, &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &entities);
 
-        assert_eq!(recorded_ids.len(), 1);
-        let stored_facts = store.all().expect("all must succeed");
-        assert_eq!(stored_facts[0].entities, entities);
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].entities, entities);
     }
 
     #[test]
     fn test_multiple_facts_from_one_action() {
-        // Failed action triggers both Experience (1.0) and ProceduralRule (0.7).
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Write {
             path: "/readonly/dir/file.txt".to_string(),
             content: "data".to_string(),
@@ -389,28 +310,17 @@ mod tests {
         };
         let result = error_result("Permission denied");
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        assert_eq!(recorded_ids.len(), 2);
-        let stored_facts = store.all().expect("all must succeed");
-        assert_eq!(stored_facts.len(), 2);
+        assert_eq!(facts.len(), 2);
 
-        let kinds: Vec<FactKind> = stored_facts.iter().map(|fact| fact.kind).collect();
+        let kinds: Vec<FactKind> = facts.iter().map(|fact| fact.kind).collect();
         assert!(kinds.contains(&FactKind::Experience));
         assert!(kinds.contains(&FactKind::ProceduralRule));
 
-        // Both facts should reference the same entities.
-        for fact in &stored_facts {
+        for fact in &facts {
             assert_eq!(fact.entities, test_entities());
         }
-
-        // Both should have non-zero ids assigned by the store.
-        let ids: Vec<u64> = stored_facts.iter().map(|fact| fact.id.0).collect();
-        assert_ne!(ids[0], 0);
-        assert_ne!(ids[1], 0);
-        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -418,19 +328,15 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "echo ok".to_string(),
             cwd: None,
         };
         let result = success_result("ok");
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        assert!(recorded_ids.is_empty());
-        assert!(store.all().expect("all must succeed").is_empty());
+        assert!(facts.is_empty());
     }
 
     #[test]
@@ -438,21 +344,17 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Read {
             path: "medium.txt".to_string(),
             offset: None,
             limit: None,
         };
-        // Exactly 100 chars — not above the threshold.
         let output = "x".repeat(100);
         let result = success_result(&output);
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        assert!(recorded_ids.is_empty());
+        assert!(facts.is_empty());
     }
 
     #[test]
@@ -460,7 +362,6 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::Read {
             path: "large.txt".to_string(),
             offset: None,
@@ -469,14 +370,11 @@ mod tests {
         let output = "x".repeat(101);
         let result = success_result(&output);
 
-        let recorded_ids = recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        assert_eq!(recorded_ids.len(), 1);
-        let stored_facts = store.all().expect("all must succeed");
-        assert!(matches!(stored_facts[0].kind, FactKind::Observation));
-        assert!(stored_facts[0].statement.contains("101 chars"));
+        assert_eq!(facts.len(), 1);
+        assert!(matches!(facts[0].kind, FactKind::Observation));
+        assert!(facts[0].statement.contains("101 chars"));
     }
 
     #[test]
@@ -484,19 +382,15 @@ mod tests {
         let recorder = MemoryRecorder {
             min_confidence: 0.0,
         };
-        let mut store = TestFactStore::new();
         let action = Action::RunCommand {
             command: "false".to_string(),
             cwd: None,
         };
         let result = error_result("exit status 1");
 
-        recorder
-            .record(&action, &result, &test_entities(), &mut store)
-            .expect("record must succeed");
+        let facts = recorder.record(&action, &result, &test_entities());
 
-        let stored_facts = store.all().expect("all must succeed");
-        for fact in &stored_facts {
+        for fact in &facts {
             assert!(fact.recorded_at > 0, "recorded_at must be set");
             assert!(fact.valid_from.is_some(), "valid_from must be set");
         }

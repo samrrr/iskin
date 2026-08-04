@@ -42,16 +42,15 @@ impl Env {
         }
     }
 
-    /// Production entry point. Reads the project directory from the global
-    /// `iskin_config::paths()` (D5). File operations are sandboxed to the
-    /// project directory per the three-directory layout. For tests, use
-    /// `new(explicit_path)` — tests never require `init_paths`.
+    /// Production entry point. Reads the workspace directory from
+    /// `iskin_config::workspace_path()`. File operations are sandboxed
+    /// to this directory. For tests, use `new(explicit_path)`.
     ///
     /// # Panics
     ///
-    /// Panics if [`iskin_config::init_paths`] has not been called yet.
+    /// Panics if [`iskin_config::set_workspace_path`] has not been called yet.
     pub fn new_default() -> Self {
-        let project_dir = iskin_config::paths().project_dir;
+        let project_dir = iskin_config::workspace_path().clone();
         Self::new(project_dir)
     }
 }

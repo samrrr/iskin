@@ -1,7 +1,0 @@
-[package]
-name = "iskin_selector"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-iskin_types.workspace = true

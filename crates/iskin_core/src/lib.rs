@@ -19,7 +19,6 @@ pub mod auto_save_transcript;
 pub mod fact_feed;
 pub mod intent;
 pub mod orchestrator;
-pub mod planner;
 pub mod session_registry;
 
 #[cfg(test)]

@@ -847,7 +847,6 @@ dependencies = [
  "iskin_logger",
  "iskin_memory",
  "iskin_prompts",
- "iskin_selector",
  "iskin_session",
  "iskin_tools",
  "iskin_types",
@@ -951,13 +950,6 @@ dependencies = [
 
 [[package]]
 name = "iskin_recorder"
-version = "0.1.0"
-dependencies = [
- "iskin_types",
-]
-
-[[package]]
-name = "iskin_selector"
 version = "0.1.0"
 dependencies = [
  "iskin_types",

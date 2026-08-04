@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use iskin_types::traits::{EntityGraph, FactStore, IskinError};
+use iskin_types::traits::{EntityGraph, IskinError};
 use iskin_types::{Entity, EntityId, Fact, FactId, Relation, Timestamp};
 
 /* -------------------------------------------------------------------------- */
@@ -237,8 +237,7 @@ impl WorldModel {
     ///
     /// Panics if [`iskin_config::init_paths`] has not been called yet.
     pub fn load_or_default() -> Result<Self, IskinError> {
-        let path = iskin_config::paths()
-            .data_dir
+        let path = iskin_config::storage_path()
             .join("memory")
             .join("memory.json");
         Self::load_or_create(path)
@@ -395,7 +394,9 @@ impl WorldModel {
 /*  Trait impls                                                               */
 /* -------------------------------------------------------------------------- */
 
-impl FactStore for WorldModel {
+// M4.1: FactStore trait removed — these are now inherent methods.
+#[allow(dead_code)]
+impl WorldModel {
     fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError> {
         // P25: facts without entity bindings are invisible to the selector.
         if fact.entities.is_empty() {
@@ -486,7 +487,7 @@ impl EntityGraph for WorldModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iskin_types::traits::{EntityGraph, FactStore};
+    use iskin_types::traits::EntityGraph;
     use iskin_types::{FactKind, FactSource};
 
     /// Helper: create a temporary directory that is cleaned up on drop.

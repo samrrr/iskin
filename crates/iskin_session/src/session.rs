@@ -39,6 +39,22 @@ pub enum SessionKind {
     Implementation,
 }
 
+// ── SessionConfig ───────────────────────────────────────────────────
+
+/// Configuration for a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionConfig {
+    /// When `true`, session data stays in memory only:
+    /// flush and compaction are no-ops.
+    pub only_ram: bool,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self { only_ram: false }
+    }
+}
+
 // ── Session ─────────────────────────────────────────────────────────
 
 /// A session is the data you send to the LLM, plus its on-disk transcript.
@@ -396,7 +412,7 @@ impl Session {
     }
 
     pub fn transcript_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join("sessions").join(&self.id.0)
+        data_dir.join("state").join("sessions").join(&self.id.0)
     }
 
     pub fn current_transcript_path(&self, data_dir: &Path) -> PathBuf {
@@ -619,14 +635,14 @@ impl SessionRegistry {
         }
     }
 
-    /// Scan `{data_dir}/sessions/` and load every session found on disk into
+    /// Scan `{data_dir}/state/sessions/` and load every session found on disk into
     /// the registry. Only the latest `transcript-NNN.json` is loaded into
     /// memory — full history stays on disk.
     ///
     /// Returns an empty registry if no sessions directory exists, or a
     /// registry populated with all valid sessions found on disk.
     pub fn load_from_disk(data_dir: &Path) -> io::Result<Self> {
-        let sessions_dir = data_dir.join("sessions");
+        let sessions_dir = data_dir.join("state").join("sessions");
         let mut registry = Self::new();
 
         let entries = match std::fs::read_dir(&sessions_dir) {
@@ -714,7 +730,7 @@ impl SessionRegistry {
     /// Returns `Ok(())` if the session was archived; `Ok(())` if it wasn't
     /// in the registry (no-op). Errors indicate filesystem problems.
     pub fn archive(&mut self, session_id: &SessionId, data_dir: &Path) -> io::Result<()> {
-        let sessions_dir = data_dir.join("sessions");
+        let sessions_dir = data_dir.join("state").join("sessions");
         let session_dir = sessions_dir.join(&session_id.0);
         let archive_dir = sessions_dir.join("archive").join(&session_id.0);
 
@@ -1147,12 +1163,12 @@ mod tests {
         persist_session_to_disk(&session, data_dir).expect("persist good");
 
         // Create a session dir with a corrupt index.json.
-        let bad_dir = data_dir.join("sessions").join("bad");
+        let bad_dir = data_dir.join("state").join("sessions").join("bad");
         std::fs::create_dir_all(&bad_dir).expect("create bad dir");
         std::fs::write(bad_dir.join("index.json"), "not valid json").expect("write corrupt index");
 
         // Create a session dir with no index.json at all.
-        let no_index_dir = data_dir.join("sessions").join("no-index");
+        let no_index_dir = data_dir.join("state").join("sessions").join("no-index");
         std::fs::create_dir_all(&no_index_dir).expect("create no-index dir");
 
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
@@ -1177,7 +1193,7 @@ mod tests {
             text: "done".into(),
         });
         persist_session_to_disk(&session, data_dir).expect("persist");
-        assert!(data_dir.join("sessions").join("to-archive").is_dir());
+        assert!(data_dir.join("state").join("sessions").join("to-archive").is_dir());
 
         // Load into registry.
         let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
@@ -1193,12 +1209,12 @@ mod tests {
 
         // Session dir moved to archive.
         assert!(
-            !data_dir.join("sessions").join("to-archive").exists(),
+            !data_dir.join("state").join("sessions").join("to-archive").exists(),
             "original session dir should be moved"
         );
         assert!(
             data_dir
-                .join("sessions")
+                .join("state").join("sessions")
                 .join("archive")
                 .join("to-archive")
                 .is_dir(),
@@ -1388,7 +1404,7 @@ mod tests {
         }
         persist_session_to_disk(&session, data_dir).expect("persist original");
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-000.json")
+            .join("state/sessions/roundtrip/transcript-000.json")
             .exists());
 
         // Compact.
@@ -1397,16 +1413,16 @@ mod tests {
 
         // Original file preserved.
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-000.json")
+            .join("state/sessions/roundtrip/transcript-000.json")
             .exists());
         // New file created.
         assert!(data_dir
-            .join("sessions/roundtrip/transcript-001.json")
+            .join("state/sessions/roundtrip/transcript-001.json")
             .exists());
 
         // index.json points to the new file.
         let index_json =
-            std::fs::read_to_string(data_dir.join("sessions/roundtrip/index.json")).unwrap();
+            std::fs::read_to_string(data_dir.join("state/sessions/roundtrip/index.json")).unwrap();
         assert!(index_json.contains("transcript-001.json"));
 
         // Reload from disk — should load the latest (compacted) version.

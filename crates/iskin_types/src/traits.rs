@@ -5,9 +5,7 @@ use std::path::PathBuf;
 use crate::action::{Action, ActionResult};
 use crate::config::ThinkingLevel;
 use crate::env::{FileEntry, FileMetadata};
-use crate::fact::{EntityId, Fact, FactId};
-use crate::goal::Goal;
-use crate::selection::RankedFacts;
+use crate::fact::{EntityId, Fact};
 
 
 /// Errors shared by the trait boundaries.
@@ -27,20 +25,6 @@ pub enum IskinError {
     Env(String),
     #[error("tool error: {0}")]
     Tool(String),
-}
-
-/// World-model storage. Implemented by `iskin_memory` (JSON on disk, D3).
-pub trait FactStore {
-    fn insert(&mut self, fact: Fact) -> Result<FactId, IskinError>;
-    fn get(&self, id: FactId) -> Result<Option<Fact>, IskinError>;
-    /// All stored facts. The selector scans these to score relevance.
-    fn all(&self) -> Result<Vec<Fact>, IskinError>;
-    /// Increment the access count of the fact identified by `id`. Used by
-    /// the selector to track which facts appear in LLM context ("hot").
-    /// No-op if the fact does not exist.
-    fn touch(&mut self, id: FactId) -> Result<(), IskinError>;
-    // TODO: query by entity / kind / time window, decay refresh,
-    // contradiction flagging, "as of" versioned queries.
 }
 
 // ── Structured LLM messages ──────────────────────────────────────────────
@@ -170,23 +154,6 @@ pub trait Environment {
 /// Action executor. Implemented by `iskin_tools`. All mutations go through here.
 pub trait ToolExecutor {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError>;
-}
-
-/// Push-based context selection. Implemented by `iskin_selector`.
-pub trait Selector {
-    /// Rank non-expired facts from `fact_store` into four lists:
-    /// Fresh (recency), Trusted (confidence), Hot (access frequency),
-    /// and Best (weighted combination).
-    ///
-    /// Facts with `valid_until` in the past are never returned. Facts
-    /// selected for the `best` list have their access counts bumped via
-    /// `FactStore::touch` — that is why `fact_store` is mutable.
-    fn select(
-        &self,
-        goal: &Goal,
-        fact_store: &mut dyn FactStore,
-        entity_graph: &dyn EntityGraph,
-    ) -> Result<RankedFacts, IskinError>;
 }
 
 /// Entity-graph traversal. Implemented by `iskin_memory`.

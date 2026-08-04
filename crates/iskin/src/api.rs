@@ -413,6 +413,7 @@ fn spawn_state_with_responder<ResponderFuture>(
         broadcast::Sender<StreamEvent>,
     ) -> ResponderFuture,
     log_rx: Option<mpsc::UnboundedReceiver<String>>,
+    data_dir_override: Option<std::path::PathBuf>,
 ) -> AppState
 where
     ResponderFuture: std::future::Future<Output = ()> + Send + 'static,
@@ -456,7 +457,7 @@ where
         broadcast_tx,
         stream_event_tx,
         stream_registry,
-        data_dir: iskin_config::try_paths().map(|p| p.data_dir),
+        data_dir: data_dir_override.or_else(|| iskin_config::try_storage_path().cloned()),
         log_broadcast_tx,
     }
 }
@@ -469,6 +470,7 @@ pub fn spawn_conversation_stream() -> AppState {
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, _stream_events| run_conversation_stream(inbound_rx, outbound_tx),
         None,
+        None,
     )
 }
 
@@ -479,6 +481,17 @@ pub fn spawn_echo_placeholder() -> AppState {
     spawn_state_with_responder(
         |inbound_rx, outbound_tx, _stream_events| run_echo_responder(inbound_rx, outbound_tx),
         None,
+        None,
+    )
+}
+
+/// Test-only: spawn with a specific data_dir for transcript tests.
+#[cfg(test)]
+pub fn spawn_with_data_dir(data_dir: std::path::PathBuf) -> AppState {
+    spawn_state_with_responder(
+        |inbound_rx, outbound_tx, _stream_events| run_conversation_stream(inbound_rx, outbound_tx),
+        None,
+        Some(data_dir),
     )
 }
 
@@ -498,6 +511,7 @@ pub fn spawn_orchestrated_stream(mut components: OrchestratorComponents) -> AppS
                 iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
             }
         },
+        None,
         None,
     )
 }
@@ -544,7 +558,7 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 /// `GET /api/stream/{stream_id}/transcript` — return the full transcript
 /// JSON for a session (Conversation, Main, or Implementation).
 ///
-/// Reads from `data/sessions/{stream_id}/` (M3 session format):
+/// Reads from `data/state/sessions/{stream_id}/` (M3 session format):
 /// - `index.json` points to the latest `transcript-NNN.json`
 /// - Each line in the JSON file is a `Message` serialised as JSON
 /// - Pinned context comes from `index.json`'s `pinned_data`
@@ -1383,8 +1397,7 @@ mod tests {
     async fn transcript_endpoint_returns_transcript_from_session_format() {
         // Setup paths so the handler can find session files on disk (M3 format).
         let tmp = tempfile::TempDir::new().expect("temp dir");
-        let config_dir = tmp.path().to_path_buf();
-        let data_dir = config_dir.join("data");
+        let data_dir = tmp.path().to_path_buf();
         let session_dir = data_dir.join("sessions").join("test_session");
         std::fs::create_dir_all(&session_dir).unwrap();
 
@@ -1434,15 +1447,7 @@ mod tests {
         )
         .unwrap();
 
-        // Initialize iskin_config with the temp paths.
-        iskin_config::force_init_paths(iskin_types::config::WorkspacePaths {
-            config_dir: config_dir.clone(),
-            data_dir: data_dir.clone(),
-            project_dir: config_dir.join("project"),
-            prompts_dir: config_dir.join("prompts"),
-        });
-
-        let url = start_test_server(spawn_conversation_stream()).await;
+        let url = start_test_server(spawn_with_data_dir(data_dir)).await;
         let resp = http_get(&url, "/api/stream/test_session/transcript").await;
         assert_eq!(resp.status(), 200);
 
@@ -1462,7 +1467,6 @@ mod tests {
             "Always use cargo fmt before committing"
         );
 
-        iskin_config::force_reset_paths();
     }
 
     /// CORS headers must be present so the browser Web UI (served from
@@ -1488,6 +1492,5 @@ mod tests {
             .to_str()
             .unwrap();
         assert_eq!(cors_header, "*");
-        iskin_config::force_reset_paths();
     }
 }

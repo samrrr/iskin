@@ -3,35 +3,9 @@
 //! Structures deserialized from config files:
 //! - [`LayerSettings`] — per-stream LLM settings, passed through constructors.
 //! - [`Limits`] — system-wide limits, injected as `Arc<Limits>`.
-//! - [`WorkspacePaths`] — process-wide infrastructure paths (legacy, to be
-//!   replaced by `FoldersConfig` in M4.1).
-
-use std::path::PathBuf;
-
-/// Directory name of the IskIn data root inside the user's home directory.
-const DEFAULT_ROOT_DIR_NAME: &str = ".iskin";
-/// Subdirectory of the data root holding prompt templates.
-const PROMPTS_DIR_NAME: &str = "prompts";
-
-/// Default width limit for one plan group (plan-model.md).
-const DEFAULT_MAX_GROUP_CHILDREN: usize = 10;
-/// Default nesting-depth limit for a plan graph (plan-model.md).
-const DEFAULT_MAX_PLAN_DEPTH: usize = 5;
-
-fn default_max_group_children() -> usize {
-    DEFAULT_MAX_GROUP_CHILDREN
-}
-
-fn default_max_plan_depth() -> usize {
-    DEFAULT_MAX_PLAN_DEPTH
-}
-
-/// Default cap on concurrent implementation sessions (plan-model.md — M2.9).
-const DEFAULT_MAX_PARALLEL_IMPLS: usize = 4;
-
-fn default_max_parallel_impls() -> usize {
-    DEFAULT_MAX_PARALLEL_IMPLS
-}
+//!
+//! M4.1: `WorkspacePaths` replaced by `FoldersConfig` (2 fields: storage_path,
+//! workspace_path) loaded from `bin/folders-config.json`.
 
 /// Default batch size for FactFeed — max facts injected per system message.
 const DEFAULT_FACT_FEED_BATCH_SIZE: usize = 10;
@@ -56,42 +30,6 @@ fn default_max_context_tokens() -> usize {
 
 fn default_keep_recent_tokens() -> usize {
     DEFAULT_KEEP_RECENT_TOKENS
-}
-
-/// Workspace paths — process-wide infrastructure. Identical for every
-/// layer and every reasoning stream, immutable for the process lifetime.
-///
-/// Three-directory layout:
-/// - `config_dir` — where `config.user` and `prompts/` live.
-/// - `data_dir`   — runtime artifacts: log, memory/, cache/, sessions/.
-/// - `project_dir` — file operations target (read/write/run sandbox).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct WorkspacePaths {
-    /// Config directory — where config.user and prompts/ live.
-    pub config_dir: PathBuf,
-    /// Data directory — log file, memory/, cache/, sessions/.
-    pub data_dir: PathBuf,
-    /// Project directory — where file operations (read/write/run) happen.
-    pub project_dir: PathBuf,
-    /// Prompt templates directory (under config_dir).
-    pub prompts_dir: PathBuf,
-}
-
-impl Default for WorkspacePaths {
-    /// Default layout: `~/.iskin/{data,project,prompts}`.
-    fn default() -> Self {
-        // Falling back to the current directory keeps the default usable in
-        // environments without a home directory (e.g. bare containers); the
-        // fallback is visible in the resulting paths, not silently absorbed.
-        let home_directory = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let root = home_directory.join(DEFAULT_ROOT_DIR_NAME);
-        Self {
-            config_dir: root.clone(),
-            data_dir: root.join("data"),
-            project_dir: root.join("project"),
-            prompts_dir: root.join(PROMPTS_DIR_NAME),
-        }
-    }
 }
 
 /// Reasoning-effort level requested from the LLM provider.
@@ -138,20 +76,6 @@ pub struct Limits {
     /// WriteFile which is confined to the workspace root.
     #[serde(default)]
     pub allow_shell_commands: bool,
-    /// Hard width limit for a plan group: at most this many children per
-    /// group (plan-model.md). Enforced by `Plan::validate`, not by the LLM.
-    #[serde(default = "default_max_group_children")]
-    pub max_group_children: usize,
-    /// Hard depth limit for a plan graph: at most this many nesting levels,
-    /// root counted as level 1 (plan-model.md). At the bottom level no
-    /// further decomposition is allowed.
-    #[serde(default = "default_max_plan_depth")]
-    pub max_plan_depth: usize,
-    /// Maximum number of implementation sessions running concurrently (M2.9).
-    /// Independent plan leaves spawn in parallel up to this cap.
-    /// A value of 1 forces sequential fallback behaviour.
-    #[serde(default = "default_max_parallel_impls")]
-    pub max_parallel_impls: usize,
     /// FactFeed: max facts injected per system message (fact-feed.md).
     #[serde(default = "default_fact_feed_batch_size")]
     pub fact_feed_batch_size: usize,
@@ -176,9 +100,6 @@ impl Limits {
             max_context_facts: 50,
             max_response_tokens: 4096,
             allow_shell_commands: false,
-            max_group_children: DEFAULT_MAX_GROUP_CHILDREN,
-            max_plan_depth: DEFAULT_MAX_PLAN_DEPTH,
-            max_parallel_impls: DEFAULT_MAX_PARALLEL_IMPLS,
             fact_feed_batch_size: DEFAULT_FACT_FEED_BATCH_SIZE,
             fact_feed_tail_bytes: DEFAULT_FACT_FEED_TAIL_BYTES,
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
@@ -193,15 +114,6 @@ impl Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_plan_limits_parse_when_present() {
-        let json = r#"{ "max_context_facts": 1, "max_response_tokens": 1,
-                      "max_group_children": 3, "max_plan_depth": 2 }"#;
-        let limits: Limits = serde_json::from_str(json).expect("limits must parse");
-        assert_eq!(limits.max_group_children, 3);
-        assert_eq!(limits.max_plan_depth, 2);
-    }
 
     #[test]
     fn test_allow_shell_commands_parses_when_present() {
@@ -222,15 +134,6 @@ mod tests {
         let parsed: ThinkingLevel =
             serde_json::from_str(r#""high""#).expect("lowercase value must parse");
         assert_eq!(parsed, ThinkingLevel::High);
-    }
-
-    #[test]
-    fn test_workspace_paths_default_layout() {
-        let paths = WorkspacePaths::default();
-        assert!(paths.config_dir.ends_with(".iskin"));
-        assert_eq!(paths.data_dir, paths.config_dir.join("data"));
-        assert_eq!(paths.project_dir, paths.config_dir.join("project"));
-        assert_eq!(paths.prompts_dir, paths.config_dir.join("prompts"));
     }
 
     #[test]
