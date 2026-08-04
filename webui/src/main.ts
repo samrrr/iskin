@@ -53,6 +53,8 @@ let currentStage = 0;
 let activeTab: "stage" | "sessions" = "sessions";
 let activeSubTab: "live" | "transcript" = "live";
 let ws: WebSocket | null = null;
+let reconnectDelay = 1000;
+const MAX_RECONNECT_DELAY = 30000;
 
 // ── DOM ──────────────────────────────────────────────────────────────────────
 
@@ -242,6 +244,7 @@ function connect(): void {
   ws = new WebSocket(WS_URL);
 
   ws.addEventListener("open", () => {
+    reconnectDelay = 1000;
     statusLine.classList.remove("visible");
   });
 
@@ -256,8 +259,9 @@ function connect(): void {
 
   ws.addEventListener("close", () => {
     statusLine.classList.add("visible");
-    statusText.textContent = "Disconnected — reconnecting…";
-    setTimeout(connect, 2000);
+    statusText.textContent = `Disconnected — reconnecting in ${reconnectDelay / 1000}s…`;
+    setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
   });
 
   ws.addEventListener("error", () => {
@@ -284,7 +288,7 @@ function handleFrame(frame: ServerFrame): void {
       if (frame.variant) {
         appendEntry(frame.session_id, {
           index: frame.index || 0,
-          ts: "",
+          ts: (frame as { ts?: string }).ts || "",
           variant: frame.variant,
         });
       }
@@ -345,4 +349,8 @@ tabTranscript.addEventListener("click", () => setSubTab("transcript"));
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
-connect();
+try {
+  connect();
+} catch (e) {
+  document.body.innerHTML = `<div style="padding:20px;color:red;">Failed to start: ${e}</div>`;
+}
