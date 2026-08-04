@@ -137,7 +137,7 @@ async fn main() {
         data_dir.display(),
         project_dir.display(),
     );
-    println!("iskin log: file://{}", log_path_abs.display());
+    println!("iskin log: {}", log_path_abs.display());
 
     let components =
         match build_orchestrator_components(&user_config, &data_dir, &project_dir)
@@ -168,6 +168,7 @@ async fn main() {
         iskin_logger::Level::Info,
         "WebSocket API listening on ws://{bind_address}/ws"
     );
+    println!("Open: http://{bind_address}");
 
     let listener = match tokio::net::TcpListener::bind(&bind_address).await {
         Ok(listener) => listener,
