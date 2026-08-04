@@ -168,6 +168,7 @@ async fn main() {
         iskin_logger::Level::Info,
         "WebSocket API listening on ws://{bind_address}/ws"
     );
+    println!("Open: http://{bind_address}");
 
     let listener = match tokio::net::TcpListener::bind(&bind_address).await {
         Ok(listener) => listener,
