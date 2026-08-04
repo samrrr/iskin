@@ -109,16 +109,18 @@ The model sees this in its next `messages` and self-corrects.
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `kind` or `status: String (required)`, `text: String (required)` | Send a report to the main session. |
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id.. |
-| `create_plan` | `goal: String (required)` | Create a plan from an intent.. |
-| `spawn_impl` | `goal: String (required)`, `files: Vec<String> (optional)` | Spawn an implementation session.. |
-| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error.. |
-| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines.. |
-| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting.. |
-| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist.. |
-| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command.. |
-| `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance.. |
+| `report_to_main` | `status: String (required)`, `text: String (required)` | Send a report to the orchestrator session. `status` = `"solved"`, `"failed"`, or `"need_info"`. |
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id. |
+| `spawn_impl` | `item_id: String (required)`, `item_file: Path (required)`, `context_files: Vec<Path> (optional)` | Spawn an implementation session for a plan item. Injects the item file as pinned context. |
+| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error. |
+| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. |
+| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. |
+| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. For large files — avoids rewriting the whole thing. Fails if file doesn't exist. |
+| `apply_patch` | `input: String (required)` | Apply a unified-format patch to one or more files. Safer and more reliable than `edit` for multi-file or multi-hunk changes. |
+| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. |
+| `process` | `action: String (required) = "list" \| "poll" \| "log" \| "kill"`, `session_id: String (optional)`, `timeout: Integer (optional)` | Manage background commands started by `run_command`. `list` — show all running. `poll` — wait for completion. `log` — read output. `kill` — terminate. |
+| `sessions_list` | *(none)* | List all active sessions in the registry: session_id, kind, status (is_running). Returns JSON array. |
+| `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance. |
 
 ### 3.2 Tool Availability
 
@@ -128,9 +130,10 @@ The model sees this in its next `messages` and self-corrects.
 **Special tools are available only to sessions that need them:**
 - `advance_to_next_stage` — only for sessions that manage stage transitions
   (Stage 0 dialogue, Stage 4 orchestrator).
-- `spawn_impl` / `sleep` — only for the orchestrator session.
+- `spawn_impl` / `sleep` / `sessions_list` — only for the orchestrator session.
 - `send_message` — only for sessions that have a target to send to
-  (e.g., impl sesson sends to orchestrator, not the other way).
+  (e.g., impl session sends to orchestrator, not the other way).
+- `process` — only for sessions that spawn background commands (impl sessions).
 
 The stage code sets the tool set at session creation time.
 See [`session-structure.md` §4.4](../../concepts/session-structure.md#44-session-startup--system-prompt--tool-injection).
