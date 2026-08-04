@@ -97,6 +97,9 @@ pub enum ClientEnvelope {
     /// only way to recover state produced before the connection existed.
     #[serde(rename = "request_state")]
     RequestState,
+    /// Request the list of all sessions in the registry.
+    #[serde(rename = "sessions")]
+    Sessions,
 }
 
 /// Server → client envelope:
@@ -812,6 +815,18 @@ async fn handle_client_frame(
         ClientEnvelope::RequestState => {
             let streams = state.stream_registry.read().await.clone();
             send_or_break(socket, &ServerEnvelope::StateSnapshot { streams }).await
+        }
+        ClientEnvelope::Sessions => {
+            // Return the stream registry as session list.
+            let streams = state.stream_registry.read().await.clone();
+            let sessions: Vec<serde_json::Value> = streams
+                .into_iter()
+                .map(|(id, s)| {
+                    serde_json::json!({"id": id, "kind": s.stream_type, "label": s.label})
+                })
+                .collect();
+            let json = serde_json::json!({"type": "sessions", "sessions": sessions});
+            send_json_frame(socket, &serde_json::to_string(&json).unwrap()).await
         }
     }
 }

@@ -20,6 +20,16 @@ One persistent connection. No separate HTTP endpoints for transcript.
 
 ## Client → Server
 
+### `sessions`
+
+```
+{ "type": "sessions" }
+```
+
+Request list of all sessions in the registry.
+Server responds with `sessions` frame.
+
+
 ### `send`
 
 ```
