@@ -414,6 +414,7 @@ function renderTranscript(streamId: string, transcript: TranscriptJson): void {
     return;
   }
   const container = viewMode === "transcript" ? view.transcriptContent : view.content;
+  console.log("[renderTranscript] container:", container.className, "display:", getComputedStyle(container).display);
   container.innerHTML = "";
 
   // Pinned entries section.
