@@ -307,34 +307,34 @@ impl Orchestrator {
 
             // Tick the current stage
             match &mut machine {
-                StageMachine::Stage0(ref mut s) => match s.tick() {
+                StageMachine::Stage0(ref mut s) => match s.tick().await {
                     StageResult::Advance(_n) => {
                         machine = StageMachine::Stage1(Stage1);
                     }
                     StageResult::Running => {}
                 },
                 StageMachine::Stage1(ref mut s) => {
-                    if s.tick() == StageResult::Advance(2) {
+                    if s.tick().await == StageResult::Advance(2) {
                         machine = StageMachine::Stage2(Stage2);
                     }
                 }
                 StageMachine::Stage2(ref mut s) => {
-                    if s.tick() == StageResult::Advance(3) {
+                    if s.tick().await == StageResult::Advance(3) {
                         machine = StageMachine::Stage3(Stage3);
                     }
                 }
                 StageMachine::Stage3(ref mut s) => {
-                    if s.tick() == StageResult::Advance(4) {
+                    if s.tick().await == StageResult::Advance(4) {
                         machine = StageMachine::Stage4(Stage4);
                     }
                 }
                 StageMachine::Stage4(ref mut s) => {
-                    if s.tick() == StageResult::Advance(5) {
+                    if s.tick().await == StageResult::Advance(5) {
                         machine = StageMachine::Stage5(Stage5);
                     }
                 }
                 StageMachine::Stage5(ref mut s) => {
-                    if s.tick() == StageResult::Advance(6) {
+                    if s.tick().await == StageResult::Advance(6) {
                         machine = StageMachine::Done;
                     }
                 }

@@ -28,7 +28,8 @@ pub enum StageResult {
 }
 
 /// A stage in the pipeline.
+#[allow(async_fn_in_trait)]
 pub trait Stage {
     /// Advance one tick. Called by the orchestrator loop.
-    fn tick(&mut self) -> StageResult;
+    async fn tick(&mut self) -> StageResult;
 }

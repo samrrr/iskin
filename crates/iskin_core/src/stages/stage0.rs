@@ -176,7 +176,7 @@ impl Stage0 {
 }
 
 impl Stage for Stage0 {
-    fn tick(&mut self) -> StageResult {
+    async fn tick(&mut self) -> StageResult {
         // Check if worker signaled advance.
         if let Some(result) = self
             .advance_signal
@@ -245,7 +245,7 @@ impl Stage for Stage0 {
             Ok(msg) => {
                 // Enqueue the message into the session's pending queue.
                 {
-                    let session = session_ptr.blocking_read();
+                    let session = session_ptr.read().await;
                     session.enqueue_message(MessageVariant::User {
                         text: msg.text.clone(),
                     });
@@ -253,7 +253,7 @@ impl Stage for Stage0 {
 
                 // If worker is idle, spawn it.
                 let should_spawn = {
-                    let session = session_ptr.blocking_read();
+                    let session = session_ptr.read().await;
                     let rs = session.run_state.lock().expect("run_state poisoned");
                     !rs.is_running
                 };
@@ -265,7 +265,7 @@ impl Stage for Stage0 {
             Err(mpsc::error::TryRecvError::Empty) => {
                 // No message — check if we should spawn worker for queued messages.
                 let should_spawn = {
-                    let session = session_ptr.blocking_read();
+                    let session = session_ptr.read().await;
                     let rs = session.run_state.lock().expect("run_state poisoned");
                     !rs.is_running && !rs.pending_messages.is_empty()
                 };
@@ -358,8 +358,8 @@ mod tests {
             .path()
     }
 
-    #[test]
-    fn stage0_creates_one_dialogue_session() {
+    #[tokio::test]
+    async fn stage0_creates_one_dialogue_session() {
         ensure_storage_path();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
@@ -374,21 +374,21 @@ mod tests {
         );
 
         // Before tick: no session
-        assert_eq!(registry.blocking_read().len(), 0);
+        assert_eq!(registry.read().await.len(), 0);
 
         // Tick: creates session (and may try to spawn worker, but that's OK
         // — tokio::spawn will simply fail silently if no runtime, which is
         // fine for this test).
-        let _result = stage.tick();
-        assert_eq!(registry.blocking_read().len(), 1);
+        let _result = stage.tick().await;
+        assert_eq!(registry.read().await.len(), 1);
 
         // Second tick: no-op for creation
-        let _result = stage.tick();
-        assert_eq!(registry.blocking_read().len(), 1);
+        let _result = stage.tick().await;
+        assert_eq!(registry.read().await.len(), 1);
     }
 
-    #[test]
-    fn stage0_accepts_user_message() {
+    #[tokio::test]
+    async fn stage0_accepts_user_message() {
         ensure_storage_path();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
@@ -403,7 +403,7 @@ mod tests {
         );
 
         // First tick creates the session.
-        stage.tick();
+        stage.tick().await;
 
         // Send a user message.
         let msg = InboundUserMessage {
@@ -412,17 +412,17 @@ mod tests {
             text: "Hello, I want to fix a build error".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        inbound_tx.blocking_send(msg).unwrap();
+        inbound_tx.send(msg).await.unwrap();
 
         // Next tick should pick up the message and enqueue it.
-        stage.tick();
+        stage.tick().await;
 
         // Verify the message was enqueued.
-        let registry_read = registry.blocking_read();
+        let registry_read = registry.read().await;
         let session_ptr = registry_read
             .get(&SessionId("dialogue".to_string()))
             .unwrap();
-        let session = session_ptr.blocking_read();
+        let session = session_ptr.read().await;
         let rs = session.run_state.lock().unwrap();
         assert!(!rs.pending_messages.is_empty());
         let has_user_msg = rs.pending_messages.iter().any(|v| match v {
@@ -435,8 +435,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stage0_spawns_worker_on_message() {
+    #[tokio::test]
+    async fn stage0_spawns_worker_on_message() {
         ensure_storage_path();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
@@ -451,7 +451,7 @@ mod tests {
         );
 
         // First tick creates the session.
-        stage.tick();
+        stage.tick().await;
 
         // Send a user message.
         let msg = InboundUserMessage {
@@ -460,15 +460,15 @@ mod tests {
             text: "Please add more constraints".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        inbound_tx.blocking_send(msg).unwrap();
+        inbound_tx.send(msg).await.unwrap();
 
         // Tick to pick up the message.
-        stage.tick();
+        stage.tick().await;
 
         // The message should be enqueued.
-        let reg_read = registry.blocking_read();
+        let reg_read = registry.read().await;
         let session_ptr = reg_read.get(&SessionId("dialogue".to_string())).unwrap();
-        let session = session_ptr.blocking_read();
+        let session = session_ptr.read().await;
         let rs = session.run_state.lock().unwrap();
         assert!(
             !rs.pending_messages.is_empty() || rs.is_running,
@@ -517,8 +517,8 @@ mod tests {
         assert!(content.contains("What build error?"));
     }
 
-    #[test]
-    fn stage0_advance_signal_transitions_to_stage1() {
+    #[tokio::test]
+    async fn stage0_advance_signal_transitions_to_stage1() {
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
@@ -535,16 +535,16 @@ mod tests {
         *stage.advance_signal.lock().unwrap() = Some(StageResult::Advance(1));
 
         // Tick should return Advance.
-        let result = stage.tick();
+        let result = stage.tick().await;
         assert_eq!(result, StageResult::Advance(1));
 
         // After consuming, next tick returns Running.
-        let result = stage.tick();
+        let result = stage.tick().await;
         assert_eq!(result, StageResult::Running);
     }
 
-    #[test]
-    fn toolset_for_stage_0_includes_advance() {
+    #[tokio::test]
+    async fn toolset_for_stage_0_includes_advance() {
         let reg = ToolRegistry::toolset_for_stage(0);
         let names: Vec<&str> = reg.tool_names();
         assert!(names.contains(&"advance_to_next_stage"));
