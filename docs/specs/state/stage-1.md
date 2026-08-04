@@ -134,10 +134,13 @@ One LLM call. Takes all surviving plans and ranks them by quality:
 
 ### Step 5: User Decision
 
+The user selects one strategy by **clicking** — this is a UI choice, not
+a text message. No dialogue session is current.
+
 | User action | What happens |
 |------------|-------------|
-| **Accept plan** | → Stage 2 |
-| **Modify plan** | → Stage 2 with user's comment attached |
-| **Reject all** | All discarded → back to Conversation |
+| **Select plan** | → Stage 2 with chosen strategy |
+| **Modify then select** | → Stage 2 with user's comment attached |
+| **Reject all** | All discarded → abort to Stage 0 |
 
 **Zero plans survive:** user writes their own preliminary plan → directly to Stage 2.

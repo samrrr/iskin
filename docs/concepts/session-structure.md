@@ -377,20 +377,30 @@ that creates them:
 ### 4.2 Current Session
 
 At any moment, one session is designated as the **current session** — the
-one the WebUI displays to the user:
+one the WebUI displays and routes user input to:
 
 ```rust
 pub struct SessionRegistry {
     sessions: HashMap<SessionId, Arc<RwLock<Session>>>,
-    current: Option<SessionId>,  // ← the session talking to the user right now
+    current: Option<SessionId>,  // ← user input goes here
 }
 ```
 
-The active stage sets `current` to whichever session is handling user
-interaction. During Stage 0 (dialogue), this is the dialogue session.
-During Stage 4 (execution), this may be the orchestrator session if it
-needs user input. The WebUI subscribes to `current` and renders that
-session's transcript.
+**User input routing:**
+
+- User messages are delivered to `current` — added via the inbox
+  mechanism (§1.0a). If the session is idle (`is_running = false`),
+  the delivery itself spawns the worker.
+- The active stage sets `current` when it wants to interact with the user.
+- During Stage 0: `current` = the dialogue session.
+- During Stage 1: user selects a strategy by clicking, not by typing.
+  No session is `current` — the UI sends the choice as a structured
+  event, not a text message.
+- During Stage 4: `current` = the orchestrator session when the
+  orchestrator needs user input.
+
+**No session is current when the agent is working autonomously** —
+input is buffered by the UI until a session becomes current again.
 
 ### 4.3 Lifecycle
 
