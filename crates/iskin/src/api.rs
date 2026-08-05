@@ -239,81 +239,45 @@ async fn send_json(socket: &mut WebSocket, value: &JsonValue) -> ControlFlow<()>
 // ── Transcript loading ──────────────────────────────────────────────────────
 
 async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
-    let storage = match iskin_config::try_storage_path() {
-        Some(p) => p.clone(),
-        None => return Ok(vec![]),
-    };
-    let sessions_dir = storage.join("sessions");
-
-    // For now, scan for the session directory.
-    let session_dir = sessions_dir.join(session_id);
-    if !session_dir.is_dir() {
+    use iskin_session::SessionId;
+    let registry = iskin_session::SESSIONS.read().await;
+    let sid = SessionId(session_id.to_string());
+    let Some(session_ptr) = registry.get(&sid) else {
         return Ok(vec![]);
+    };
+    let session = session_ptr.read().await;
+
+    let mut entries: Vec<JsonValue> = Vec::new();
+
+    // System prompt as first entry.
+    if !session.system_prompt.is_empty() {
+        entries.push(serde_json::json!({
+            "variant": { "type": "system", "text": session.system_prompt },
+            "ts": null,
+        }));
     }
 
-    let index_path = session_dir.join("index.json");
-    let index_json = tokio::fs::read_to_string(&index_path)
-        .await
-        .map_err(|e| format!("index.json: {e}"))?;
-    let index: JsonValue = serde_json::from_str(&index_json).map_err(|e| format!("parse: {e}"))?;
-
-    let latest = index["latest"].as_str().ok_or("no latest")?;
-    let transcript_path = session_dir.join(latest);
-    let content = tokio::fs::read_to_string(&transcript_path)
-        .await
-        .map_err(|e| format!("read: {e}"))?;
-    let parsed: JsonValue =
-        serde_json::from_str(&content).map_err(|_| "invalid JSON".to_string())?;
-
-    let messages: Vec<JsonValue> = parsed["messages"].as_array().cloned().unwrap_or_default();
-
-    // Prepend system prompt as the first entry if present.
-    let mut entries = Vec::with_capacity(messages.len() + 1);
-    if let Some(sp) = index["system_prompt"].as_str() {
-        if !sp.is_empty() {
-            entries.push(serde_json::json!({
-                "variant": { "type": "system", "text": sp },
-                "ts": null,
-            }));
-        }
+    // Messages from the in-memory transcript.
+    for msg in &session.messages {
+        entries.push(serde_json::json!(msg));
     }
-    entries.extend(messages);
 
     Ok(entries)
 }
 
 async fn list_sessions() -> Vec<JsonValue> {
-    let storage = match iskin_config::try_storage_path() {
-        Some(p) => p.clone(),
-        None => return vec![],
-    };
-    let sessions_dir = storage.join("sessions");
-    let mut entries = match tokio::fs::read_dir(&sessions_dir).await {
-        Ok(e) => e,
-        Err(_) => return vec![],
-    };
-
+    let registry = iskin_session::SESSIONS.read().await;
     let mut sessions = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let name = entry.file_name();
-        let id = name.to_string_lossy().to_string();
-        if id.starts_with('.') {
-            continue;
+    for id in registry.ids() {
+        if let Some(ptr) = registry.get(id) {
+            let kind = ptr.try_read().map(|s| s.kind.as_str().to_string()).unwrap_or_default();
+            sessions.push(serde_json::json!({
+                "id": id.0,
+                "kind": kind,
+                "label": id.0,
+            }));
         }
-        // Try reading index.json for metadata.
-        let kind = if entry.path().join("index.json").exists() {
-            // Default label — UI will request transcript for details.
-            "session"
-        } else {
-            "unknown"
-        };
-        sessions.push(serde_json::json!({ "id": id, "kind": kind, "label": id }));
     }
-    iskin_logger::log!(
-        iskin_logger::Level::Info,
-        "[api] list_sessions: {}",
-        sessions.len()
-    );
     sessions
 }
 

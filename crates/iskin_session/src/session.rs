@@ -867,6 +867,11 @@ impl SessionRegistry {
         self.sessions.keys()
     }
 
+    /// Return all sessions currently in the registry.
+    pub fn list(&self) -> Vec<&Arc<RwLock<Session>>> {
+        self.sessions.values().collect()
+    }
+
     /// Atomically compact a session: replaces the inner Session value
     /// while keeping the `Arc<RwLock<Session>>` pointer unchanged.
     ///
