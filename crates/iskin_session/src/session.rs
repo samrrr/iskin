@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use iskin_types::tool::ToolRegistry;
-use iskin_types::traits::{LlmCaller, LlmRequest};
+use iskin_types::traits::{LlmCaller, LlmRequest, ToolCall};
 use iskin_types::SessionState;
 
 use crate::transcript::Transcript;
@@ -167,6 +167,11 @@ pub enum MessageVariant {
         /// Preserved across turns for thinking-mode streams.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_content: Option<String>,
+        /// Tool calls from the assistant's response (function calling format).
+        /// Must be preserved so that follow-up `ToolResult` messages
+        /// with matching `tool_call_id` are valid in the API message sequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_calls: Option<Vec<ToolCall>>,
     },
 
     /// Markdown or plain-text content rendered by a tool (action log, result record).
@@ -226,11 +231,22 @@ pub enum MessageVariant {
 }
 
 impl MessageVariant {
-    /// Convenience: Model variant without reasoning content.
+    /// Convenience: Model variant without reasoning content or tool calls.
     pub fn model(text: impl Into<String>) -> Self {
         MessageVariant::Model {
             text: text.into(),
             reasoning_content: None,
+            tool_calls: None,
+        }
+    }
+
+    /// Convenience: Model variant with tool calls (for assistant messages
+    /// that requested function calls).
+    pub fn model_with_tool_calls(text: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        MessageVariant::Model {
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: Some(tool_calls),
         }
     }
 
@@ -513,12 +529,13 @@ impl Session {
                 MessageVariant::Model {
                     text,
                     reasoning_content,
+                    tool_calls,
                 } => {
                     messages.push(LlmMessage {
                         role: LlmRole::Assistant,
                         content: text.clone(),
                         reasoning_content: reasoning_content.clone(),
-                        tool_calls: None,
+                        tool_calls: tool_calls.clone(),
                         tool_call_id: None,
                         name: None,
                     });
@@ -1762,10 +1779,16 @@ pub async fn run_one_step(
         {
             let mut session = session_ptr.write().await;
 
-            // Push model response (content may be empty if it's tool-call-only).
-            if !response.text.is_empty() {
-                session.push(MessageVariant::model(response.text.clone()));
-            }
+            // Push assistant message with tool_calls (required for valid
+            // function calling message sequence).
+            session.push(MessageVariant::model_with_tool_calls(
+                if response.text.is_empty() {
+                    "".to_string()
+                } else {
+                    response.text.clone()
+                },
+                response.tool_calls.clone(),
+            ));
 
             for tc in &response.tool_calls {
                 let tool_name = &tc.function.name;

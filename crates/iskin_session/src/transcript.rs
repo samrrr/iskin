@@ -60,6 +60,7 @@ impl Transcript {
                 MessageVariant::Model {
                     text,
                     reasoning_content,
+                    ..
                 } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
                 MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
                 MessageVariant::ToolCall { tool, arguments } => (

@@ -34,7 +34,9 @@ fn binary_starts_and_binds_port() {
         if let Ok(Some(status)) = child.try_wait() {
             child.kill().ok();
             child.wait().ok();
-            if !real_exists { fs::remove_file(&api_json).ok(); }
+            if !real_exists {
+                fs::remove_file(&api_json).ok();
+            }
             panic!("iskin exited with {status} before binding port");
         }
         bound = TcpStream::connect("127.0.0.1:19988").is_ok();
@@ -47,7 +49,9 @@ fn binary_starts_and_binds_port() {
     child.kill().ok();
     child.wait().ok();
 
-    if !real_exists { fs::remove_file(&api_json).ok(); }
+    if !real_exists {
+        fs::remove_file(&api_json).ok();
+    }
 
     assert!(bound, "port not open after {START_TIMEOUT:?}");
 }
