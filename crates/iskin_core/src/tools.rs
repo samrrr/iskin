@@ -14,7 +14,8 @@ pub fn conversation_toolset() -> ToolRegistry {
                 name: "kind_or_status".into(),
                 kind: ArgumentKind::String,
                 required: true,
-                description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
+                description: "The kind or status of the report (e.g. 'info', 'success', 'error')."
+                    .into(),
             },
             ToolArgument {
                 name: "text".into(),
@@ -164,7 +165,8 @@ pub fn impl_toolset() -> ToolRegistry {
                 name: "edits".into(),
                 kind: ArgumentKind::Json,
                 required: true,
-                description: "Array of edit operations, each with 'old_text' and 'new_text' fields.".into(),
+                description:
+                    "Array of edit operations, each with 'old_text' and 'new_text' fields.".into(),
             },
         ],
     });
@@ -204,7 +206,8 @@ pub fn impl_toolset() -> ToolRegistry {
                 name: "kind_or_status".into(),
                 kind: ArgumentKind::String,
                 required: true,
-                description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
+                description: "The kind or status of the report (e.g. 'info', 'success', 'error')."
+                    .into(),
             },
             ToolArgument {
                 name: "text".into(),

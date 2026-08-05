@@ -15,9 +15,7 @@ use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
-use iskin_types::tool::{Tool, ToolArgument, ArgumentKind};
 use tokio::sync::{broadcast, mpsc, RwLock};
-use iskin_types::ToolRegistry;
 
 use crate::stage_machine::{Stage, StageResult};
 use iskin_types::traits::{LlmCaller, LlmResponse};
@@ -88,30 +86,22 @@ impl Stage0 {
             return;
         }
 
-        // Terminal: advance_to_next_stage.
+        // Stop condition: advance_to_next_stage OR conversation needs user.
         let advance = advance_signal.clone();
         let advance_sp = session_ptr.clone();
-        let is_terminal: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(move |r| {
+        let should_stop: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(move |r| {
             if r.text.contains("advance_to_next_stage") {
                 write_plan_md_sync(&advance_sp);
                 *advance.lock().unwrap() = Some(StageResult::Advance(1));
                 return true;
             }
-            false
+            // Conversation: always stops after response.
+            true
         });
 
-        // Conversation: always waits for user after a response.
-        let needs_user: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(|_r| true);
-
         tokio::spawn(async move {
-            iskin_session::session::spawn_session_worker(
-                session_ptr,
-                prompt,
-                llm,
-                is_terminal,
-                needs_user,
-            )
-            .await;
+            iskin_session::session::spawn_session_worker(session_ptr, prompt, llm, should_stop)
+                .await;
         });
     }
 }
@@ -287,7 +277,6 @@ async fn write_plan_md(session_ptr: Arc<RwLock<Session>>) -> Result<(), String> 
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────
-
 
 #[cfg(test)]
 mod tests {

@@ -1550,39 +1550,23 @@ mod tests {
 
 // ── Step execution ───────────────────────────────────────────────────
 
-/// Outcome of one `run_one_step` call.
-#[derive(Debug, PartialEq)]
-pub enum StepResult {
-    /// Session should continue — more work to do (pending messages, tool results).
-    Continue,
-    /// Session stops — waiting for user input.
-    Stop,
-    /// Session reached a terminal state (advance_to_next_stage).
-    Terminal,
-}
-
 /// Run one reasoning step: LLM call → transcript update → continuation decision.
 ///
-/// The session continues automatically after tools and user messages.
-/// It stops only when:
-/// - `is_terminal(response)` returns true (advance_to_next_stage).
-/// - `needs_user(response)` returns true (conversation mode, waiting for reply).
-/// - No pending messages arrived during the step.
+/// Returns `true` if the session should continue (more work to do),
+/// `false` if it should stop (waiting for user, or terminal).
 ///
-/// Parameters:
-/// - `session_ptr` — the session to advance
-/// - `system_prompt` — injected as the first LLM message
-/// - `llm` — LLM transport
-/// - `is_terminal` — closure that checks if the session has reached its terminal condition
-/// - `needs_user` — closure that checks if the response asks for user input
+/// Continuation rules:
+/// - After tools: always continue.
+/// - If `should_stop(response)` returns true → stop.
+/// - If pending messages arrived during this step → continue.
+/// - Otherwise → stop.
 #[allow(unused_parens)]
 pub async fn run_one_step(
     session_ptr: &Arc<RwLock<Session>>,
     system_prompt: &str,
     llm: &Arc<dyn LlmCaller + Send + Sync>,
-    is_terminal: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
-    needs_user: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
-) -> StepResult {
+    should_stop: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
+) -> bool {
     // 1. Build prompt.
     let prompt = {
         let session = session_ptr.read().await;
@@ -1603,14 +1587,12 @@ pub async fn run_one_step(
             let mut s = session_ptr.write().await;
             let msg = format!("LLM error: {e}");
             s.push(MessageVariant::model(msg));
-            return StepResult::Stop;
+            return false;
         }
     };
 
-    // 3. Terminal check.
-    if is_terminal(&response) {
-        return StepResult::Terminal;
-    }
+    // 3. Check stop condition.
+    let user_wants_stop = should_stop(&response);
 
     // 4. Push result, drain pending, decide.
     let should_continue = {
@@ -1624,7 +1606,7 @@ pub async fn run_one_step(
             let mut rs = session.run_state.lock().expect("run_state poisoned");
             let had_pending = !rs.pending_messages.is_empty();
             let drained: Vec<_> = rs.pending_messages.drain(..).collect();
-            (drained, had_pending || !needs_user(&response))
+            (drained, had_pending || !user_wants_stop)
         };
 
         for variant in drained {
@@ -1639,41 +1621,25 @@ pub async fn run_one_step(
         cont
     };
 
-    if should_continue {
-        StepResult::Continue
-    } else {
-        StepResult::Stop
-    }
+    should_continue
 }
 
-/// Spawn a worker that calls `run_one_step` in a loop.
+/// Run the session in a loop until it stops.
 ///
-/// Continues until the session stops. After stopping, checks if new
-/// messages arrived — if so, continues the loop.
+/// Calls `run_one_step` repeatedly. After each stop, checks for
+/// newly arrived messages — continues if found.
 #[allow(unused_parens)]
 pub async fn spawn_session_worker(
     session_ptr: Arc<RwLock<Session>>,
     system_prompt: String,
     llm: Arc<dyn LlmCaller + Send + Sync>,
-    is_terminal: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
-    needs_user: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
+    should_stop: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
 ) {
     loop {
-        let result = run_one_step(
-            &session_ptr,
-            &system_prompt,
-            &llm,
-            &*is_terminal,
-            &*needs_user,
-        )
-        .await;
+        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &*should_stop).await;
 
-        if result == StepResult::Terminal {
-            break;
-        }
-
-        // After stopping, check for messages that arrived during the step.
-        {
+        if !cont {
+            // Check for messages that arrived during the step.
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().expect("run_state poisoned");
             if rs.pending_messages.is_empty() {

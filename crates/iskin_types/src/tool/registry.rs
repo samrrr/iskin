@@ -1,5 +1,6 @@
 // ── Tool Registry ────────────────────────────────────────────────────
-use super::types::{ArgumentKind, SessionKind, Tool, ToolArgument};
+#[allow(unused_imports)]
+use super::types::{ArgumentKind, Tool, ToolArgument};
 use super::validation::{ValidationError, ValidationStage};
 use std::collections::HashMap;
 

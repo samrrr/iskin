@@ -19,10 +19,10 @@ pub mod auto_save_transcript;
 pub mod fact_feed;
 pub mod intent;
 pub mod orchestrator;
-pub mod tools;
 pub mod session_registry;
 pub mod stage_machine;
 pub mod stages;
+pub mod tools;
 
 #[cfg(test)]
 pub(crate) mod test_support;

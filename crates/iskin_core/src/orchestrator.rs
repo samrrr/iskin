@@ -54,9 +54,7 @@ use iskin_types::stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent, StreamEventStatus,
 };
 use iskin_types::traits::{LlmCaller, LlmRequest, ToolExecutor};
-use iskin_types::{
-    Action, ActionResult, FactId, Goal, IskinError, StepResult, ToolRegistry, ToolSessionKind,
-};
+use iskin_types::{Action, ActionResult, FactId, Goal, IskinError, StepResult, ToolRegistry};
 
 use crate::fact_feed::FactFeed;
 use crate::parse_transition;
