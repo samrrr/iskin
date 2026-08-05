@@ -268,16 +268,6 @@ fn build_orchestrator_components(
     let api_key = &user_config.api_key;
 
     // Create required subdirectories.
-    let prompts_dir = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("prompts");
-
-    std::fs::create_dir_all(&prompts_dir).map_err(|error| {
-        IskinError::Env(format!(
-            "cannot create prompts dir '{}': {error}",
-            prompts_dir.display()
-        ))
-    })?;
     std::fs::create_dir_all(workspace_path).map_err(|error| {
         IskinError::Env(format!(
             "cannot create workspace dir '{}': {error}",
