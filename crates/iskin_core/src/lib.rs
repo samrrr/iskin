@@ -16,8 +16,6 @@
 //! sanitisation rules that keep raw LLM output out of error strings.
 
 pub mod auto_save_transcript;
-pub mod fact_feed;
-pub mod intent;
 pub mod orchestrator;
 pub mod session_registry;
 pub mod stage_machine;
