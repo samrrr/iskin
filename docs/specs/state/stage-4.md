@@ -162,7 +162,7 @@ When an impl session sets status to `need info`, the orchestrator:
 The plan is complete when:
 - All items are `✅ done`
 - The testing, review, and fix steps are also done
-- The orchestrator calls `advance_to_next_stage` → Transition to Stage 5
+- The orchestrator calls `advance_from_0_to_next_stage` → Transition to Stage 5
 
 ### Error Handling
 

@@ -2,7 +2,7 @@
 //!
 //! Starts the iskin binary, connects over WebSocket, sends messages
 //! through the dialogue session, and verifies that the LLM responds
-//! and writes plan.md when `advance_to_next_stage` is triggered.
+//! and writes plan.md when `advance_from_0_to_next_stage` is triggered.
 //!
 //! ⚠️ Requires a real LLM API key in `data/config/api.json`.
 //!    Run from `crates/iskin/` (CARGO_MANIFEST_DIR).
@@ -54,7 +54,7 @@ fn data_dir() -> PathBuf {
     manifest.join("data")
 }
 
-/// Where plan.md is written by Stage 0 when `advance_to_next_stage`
+/// Where plan.md is written by Stage 0 when `advance_from_0_to_next_stage`
 /// is called. Matches `write_plan_md` in `crates/iskin_core/src/stages/stage0.rs`.
 fn plan_md_path() -> PathBuf {
     data_dir()
@@ -468,7 +468,7 @@ fn stage0_full_dialogue_flow() {
     assert!(
         !plan_path.exists(),
         "plan.md exists at {} after message 2 but before advance signal! \
-         The LLM should only write plan.md after advance_to_next_stage.",
+         The LLM should only write plan.md after advance_from_0_to_next_stage.",
         plan_path.display()
     );
     eprintln!("✓ No plan.md yet (correct — plan formed but not advanced)");
@@ -478,7 +478,7 @@ fn stage0_full_dialogue_flow() {
     // "When the user sends the exact message 'Следующая стадия' (and
     //  nothing else), stop this conversation."
     // We test with "давай на следующую стадию" per the test spec.
-    // The LLM has the advance_to_next_stage tool and should interpret
+    // The LLM has the advance_from_0_to_next_stage tool and should interpret
     // this as intent to advance.
     let msg3 = json_send("давай на следующую стадию");
     eprintln!("=== Sending advance message: {msg3} ===");
@@ -501,7 +501,7 @@ fn stage0_full_dialogue_flow() {
         plan_md_found,
         "plan.md was NOT created at {} within {PLAN_MD_TIMEOUT:?} \
          after sending advance message.\n\
-         This means the LLM did NOT call advance_to_next_stage.\n\
+         This means the LLM did NOT call advance_from_0_to_next_stage.\n\
          Possible causes:\n\
          - The LLM did not interpret 'давай на следующую стадию' as a request to advance.\n\
          - Try sending 'Следующая стадия' (the exact trigger phrase from the prompt).\n\

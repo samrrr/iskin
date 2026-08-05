@@ -235,11 +235,11 @@ You have access to function calling tools. Use them to interact with the system.
 - The user can revise anything at any time.
 - Record the current plan after every exchange.
 - Use `report_to_user(message, wait: true)` for every response. Set wait=true.
-- Use `advance_to_next_stage` when the user asks to proceed (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию", "вперёд", "продолжить").
+- Use `advance_from_0_to_next_stage` when the user asks to proceed (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию", "вперёд", "продолжить").
 
 ## Transition
 
-When the user indicates they are ready to advance, call `advance_to_next_stage`.
+When the user indicates they are ready to advance, call `advance_from_0_to_next_stage`.
 Your final plan.md will be passed to Stage 1.
 
 ## Output format

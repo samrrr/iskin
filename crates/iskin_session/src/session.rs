@@ -1829,12 +1829,38 @@ pub async fn run_one_step(
                 };
 
                 // Validate the tool call.
-                let validation = tools.validate(tool_name, &args);
+                let validation = if tool_name == "advance_from_0_to_next_stage" {
+                    // Business validation: session must have real content
+                    // (more than just system prompt + one user message).
+                    let session = session_ptr.read().await;
+                    let user_msg_count = session
+                        .messages
+                        .iter()
+                        .filter(|m| matches!(m.variant, MessageVariant::User { .. }))
+                        .count();
+                    let model_msg_count = session
+                        .messages
+                        .iter()
+                        .filter(|m| matches!(m.variant, MessageVariant::Model { .. }))
+                        .count();
+                    if user_msg_count < 2 || model_msg_count < 1 {
+                        Err(iskin_types::tool::ValidationError::new(
+                            iskin_types::tool::ValidationStage::ToolExists,
+                            format!(
+                                "no plan formed yet — need at least 2 user messages and 1 model response before advancing (have {user_msg_count} user, {model_msg_count} model)"
+                            ),
+                        ))
+                    } else {
+                        tools.validate(tool_name, &args)
+                    }
+                } else {
+                    tools.validate(tool_name, &args)
+                };
                 let (ok, output) = match validation {
                     Ok(()) => {
                         // Determine should_stop from tool semantics.
                         let should_stop = match tool_name.as_str() {
-                            "advance_to_next_stage" | "implementation_complete" => true,
+                            "advance_from_0_to_next_stage" | "implementation_complete" => true,
                             "report_to_user" => {
                                 // Heuristic: if wait is true → stop; if false → continue.
                                 args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)

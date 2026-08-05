@@ -118,7 +118,7 @@ The model sees this in its next `messages` and self-corrects.
 | `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. If `old_text` is not unique — error tells the LLM which lines matched and how many, so it can add more context to disambiguate. If `old_text` is not found — error suggests checking the exact text. Fails if file doesn't exist. |
 | `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. |
 | `sessions_list` | *(none)* | List all active sessions in the registry: session_id, kind, status (is_running). Returns JSON array. |
-| `advance_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance. |
+| `advance_from_0_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance. |
 
 ### 3.2 Tool Availability
 
@@ -126,7 +126,7 @@ The model sees this in its next `messages` and self-corrects.
 `read`, `write`, `edit`, `run_command`.
 
 **Special tools are available only to sessions that need them:**
-- `advance_to_next_stage` — only for sessions that manage stage transitions
+- `advance_from_0_to_next_stage` — only for sessions that manage stage transitions
   (Stage 0 dialogue, Stage 4 orchestrator).
 - `spawn_impl` / `sleep` / `sessions_list` — only for the orchestrator session.
 - `send_message` — only for sessions that have a target to send to

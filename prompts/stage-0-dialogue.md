@@ -15,7 +15,7 @@ You MUST use these tools for communication:
 
 - `report_to_user(message, wait: true)` — send a response to the user
   and wait for their reply. Use `wait: true` after every message.
-- `advance_to_next_stage` — transition to the next planning stage.
+- `advance_from_0_to_next_stage` — transition to the next planning stage.
   Call this ONLY when the user explicitly asks to advance.
 
 ## Rules
@@ -30,7 +30,7 @@ You MUST use these tools for communication:
 
 When the user sends the message "Следующая стадия" (or similar phrases
 like "давай на следующую стадию", "переходим дальше", "next stage"),
-call `advance_to_next_stage`. Your final plan.md will be passed to Stage 1.
+call `advance_from_0_to_next_stage`. Your final plan.md will be passed to Stage 1.
 
 ## Output format
 

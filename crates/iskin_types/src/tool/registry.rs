@@ -177,7 +177,7 @@ impl ToolRegistry {
 
     /// Returns a [`ToolRegistry`] pre-populated with the tools for a given stage.
     ///
-    /// Stage 0: `advance_to_next_stage` + `report_to_main`
+    /// Stage 0: `advance_from_0_to_next_stage` + `report_to_main`
     /// Stage 1–5: same as `for_session(SessionKind::Impl)`
     /// Generate an LLM-facing description of all tools in this registry.
     ///

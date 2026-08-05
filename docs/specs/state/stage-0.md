@@ -39,7 +39,7 @@ User: "Следующая стадия"
 - The LLM asks clarifying questions at each step
 - The LLM records and adjusts the plan per user's wishes
 - The conversation continues until the user indicates they are satisfied
-- The LLM calls `advance_to_next_stage` to trigger the transition to Stage 1
+- The LLM calls `advance_from_0_to_next_stage` to trigger the transition to Stage 1
 - The LLM can suggest scope boundaries, constraints, and priorities
 - The user can add, remove, or modify anything at any point
 
@@ -69,7 +69,7 @@ Cause: Foo was renamed to Baz in commit abc123
 
 ## Transition
 
-LLM calls `advance_to_next_stage` → the free-form `plan.md` is passed to
+LLM calls `advance_from_0_to_next_stage` → the free-form `plan.md` is passed to
 Stage 1. The tool sets `StageMachine` to `Transition { from: 0, to: 1 }`.
 
 ## Validation

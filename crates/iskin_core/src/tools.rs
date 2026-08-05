@@ -27,7 +27,7 @@ pub fn conversation_toolset() -> ToolRegistry {
         ],
     });
     reg.register(Tool {
-        name: "advance_to_next_stage".into(),
+        name: "advance_from_0_to_next_stage".into(),
         description: "Transition from Stage 0 dialogue to Stage 1 strategy generation. \
                      Call this when the user indicates they are satisfied with the plan. \
                      The current plan.md will be saved and execution will proceed to the next stage.".into(),
@@ -242,7 +242,7 @@ mod tests {
         let names: Vec<&str> = reg.tool_names();
         assert_eq!(names.len(), 2);
         assert!(names.contains(&"report_to_user"));
-        assert!(names.contains(&"advance_to_next_stage"));
+        assert!(names.contains(&"advance_from_0_to_next_stage"));
     }
 
     #[test]

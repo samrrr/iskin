@@ -2,11 +2,11 @@
 //!
 //! The user forms a baseline plan through free-form conversation. The LLM
 //! asks clarifying questions, records the plan, and calls
-//! `advance_to_next_stage` when the user is satisfied.
+//! `advance_from_0_to_next_stage` when the user is satisfied.
 //!
 //! Flow:
 //!   user message → enqueue → spawn worker → LLM call → response → user
-//!   repeat until `advance_to_next_stage` → Stage 1
+//!   repeat until `advance_from_0_to_next_stage` → Stage 1
 
 use std::sync::{Arc, Mutex};
 
@@ -40,7 +40,7 @@ pub struct Stage0 {
     /// LLM caller — the dialogue LLM backend.
     llm: Arc<dyn LlmCaller + Send + Sync>,
     /// Shared result slot — the worker writes `Advance(1)` here when the
-    /// `advance_to_next_stage` tool is called. `tick()` reads it.
+    /// `advance_from_0_to_next_stage` tool is called. `tick()` reads it.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
 }
 
@@ -85,13 +85,13 @@ impl Stage0 {
             return;
         }
 
-        // on_tool callback: when advance_to_next_stage executes,
+        // on_tool callback: when advance_from_0_to_next_stage executes,
         // set the advance signal to transition to Stage 1.
         // plan.md is NOT written by the stage — it is the implementer's
         // responsibility in Stage 4 to persist the final plan if needed.
         let advance = advance_signal.clone();
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
-            if name == "advance_to_next_stage" {
+            if name == "advance_from_0_to_next_stage" {
                 *advance.lock().unwrap() = Some(StageResult::Advance(1));
             }
         });
@@ -382,12 +382,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stage0_advance_to_next_stage_sets_signal_without_plan_md() {
+    async fn stage0_advance_from_0_to_next_stage_sets_signal_without_plan_md() {
         ensure_storage_path();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let llm = Arc::new(crate::test_support::MockLlmCaller::with_tool_call(
-            "advance_to_next_stage",
+            "advance_from_0_to_next_stage",
         ));
 
         let advance_signal = Arc::new(Mutex::new(None));
@@ -408,7 +408,7 @@ mod tests {
         // First tick — spawn session.
         assert!(matches!(stage0.tick().await, StageResult::Running));
 
-        // plan.md must NOT exist (advance_to_next_stage does NOT write it).
+        // plan.md must NOT exist (advance_from_0_to_next_stage does NOT write it).
         let plan_path = storage_temp_path()
             .join("state")
             .join("plan")
@@ -416,7 +416,7 @@ mod tests {
             .join("plan.md");
         assert!(
             !plan_path.exists(),
-            "plan.md must NOT exist after advance_to_next_stage"
+            "plan.md must NOT exist after advance_from_0_to_next_stage"
         );
     }
 
@@ -451,7 +451,7 @@ mod tests {
     async fn toolset_for_stage_0_includes_advance() {
         let reg = crate::tools::conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
-        assert!(names.contains(&"advance_to_next_stage"));
+        assert!(names.contains(&"advance_from_0_to_next_stage"));
         assert!(names.contains(&"report_to_user"));
     }
 }
