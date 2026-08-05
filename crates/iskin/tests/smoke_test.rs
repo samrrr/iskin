@@ -95,10 +95,35 @@ async fn stage0_creates_dialogue_session() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
+    assert!(found, "dialogue session not found after 10 attempts");
+
+    // Request transcript — verify system prompt is present.
+    let req = serde_json::json!({"type":"transcript","session_id":"dialogue"});
+    ws.send(WsMsg::Text(req.to_string().into())).await.expect("transcript send");
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await.expect("timeout")
+        .expect("closed")
+        .expect("error");
+    let transcript: JsonValue = match frame {
+        WsMsg::Text(t) => serde_json::from_str(&t).expect("json"),
+        other => panic!("expected text, got: {other:?}"),
+    };
+
+    let entries = transcript["entries"]
+        .as_array()
+        .expect("entries must be array");
+    assert!(!entries.is_empty(), "transcript is empty");
+
+    let first = &entries[0];
+    let variant_type = first["variant"]["type"].as_str().unwrap();
+    assert_eq!(variant_type, "system", "first entry must be system prompt");
+
+    let system_text = first["variant"]["text"].as_str().unwrap();
+    assert!(!system_text.is_empty(), "system prompt must be non-empty");
+    assert!(system_text.contains("stage"), "system prompt must mention 'stage'");
 
     let _ = ws.close(None).await;
     child.kill().ok(); child.wait().ok();
     if !real_exists { fs::remove_file(&api_json).ok(); }
-
-    assert!(found, "dialogue session not found after 10 attempts");
 }
