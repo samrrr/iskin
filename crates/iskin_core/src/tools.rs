@@ -5,7 +5,7 @@
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolRegistry};
 
 pub fn conversation_toolset() -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
+    let mut reg = base_toolset();
     reg.register(Tool {
         name: "report_to_user".into(),
         description: "Send a message to the user. Set wait=true when you need an answer, \
@@ -36,6 +36,41 @@ pub fn conversation_toolset() -> ToolRegistry {
             kind: ArgumentKind::String,
             required: false,
             description: "Brief summary of the plan being advanced".to_string(),
+        }],
+    });
+    reg
+}
+
+pub fn impl_toolset() -> ToolRegistry {
+    let mut reg = base_toolset();
+    reg.register(Tool {
+        name: "report_to_user".into(),
+        description: "Send a message to the user. Set wait=true when you need an answer, \
+                     wait=false when you are just informing and will continue working."
+            .into(),
+        arguments: vec![
+            ToolArgument {
+                name: "message".into(),
+                kind: ArgumentKind::String,
+                required: true,
+                description: "The message to send to the user.".into(),
+            },
+            ToolArgument {
+                name: "wait".into(),
+                kind: ArgumentKind::Boolean,
+                required: true,
+                description: "true: wait for user reply. false: continue working.".into(),
+            },
+        ],
+    });
+    reg.register(Tool {
+        name: "implementation_complete".into(),
+        description: "Signal that the implementation is complete.".into(),
+        arguments: vec![ToolArgument {
+            name: "summary".into(),
+            kind: ArgumentKind::String,
+            required: false,
+            description: "Summary of what was done".to_string(),
         }],
     });
     reg
@@ -102,7 +137,8 @@ pub fn main_toolset() -> ToolRegistry {
     reg
 }
 
-pub fn impl_toolset() -> ToolRegistry {
+/// Basic tools available to EVERY session per docs/specs/tools/tools.md §3.2.
+pub fn base_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(Tool {
         name: "read".into(),
@@ -199,36 +235,6 @@ pub fn impl_toolset() -> ToolRegistry {
             },
         ],
     });
-    reg.register(Tool {
-        name: "report_to_user".into(),
-        description: "Send a message to the user. Set wait=true when you need an answer, \
-                     wait=false when you are just informing and will continue working."
-            .into(),
-        arguments: vec![
-            ToolArgument {
-                name: "message".into(),
-                kind: ArgumentKind::String,
-                required: true,
-                description: "The message to send to the user.".into(),
-            },
-            ToolArgument {
-                name: "wait".into(),
-                kind: ArgumentKind::Boolean,
-                required: true,
-                description: "true: wait for user reply. false: continue working.".into(),
-            },
-        ],
-    });
-    reg.register(Tool {
-        name: "implementation_complete".into(),
-        description: "Signal that the implementation is complete.".into(),
-        arguments: vec![ToolArgument {
-            name: "summary".into(),
-            kind: ArgumentKind::String,
-            required: false,
-            description: "Summary of what was implemented".to_string(),
-        }],
-    });
     reg
 }
 
@@ -240,7 +246,7 @@ mod tests {
     fn conversation_has_report_and_advance() {
         let reg = conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 2);
+        assert_eq!(names.len(), 7);
         assert!(names.contains(&"report_to_user"));
         assert!(names.contains(&"advance_from_0_to_next_stage"));
     }
