@@ -17,11 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_env::Env;
-use iskin_llm::cache::CacheLayer;
 use iskin_llm::DeepSeekClient;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
-use iskin_types::traits::{IskinError, LlmRequest, ToolExecutor};
+use iskin_types::traits::{IskinError, ToolExecutor};
 
 /// Log file name for the process-wide iskin_logger. Resolved against
 /// the data directory at init time, so later `set_current_dir` calls
@@ -239,48 +238,17 @@ fn deep_merge_json(base: &mut serde_json::Value, override_val: &serde_json::Valu
     }
 }
 
-// ── LLM cache wiring ─────────────────────────────────────────────────────
-/// Canonical cache-key parameters derived from layer settings. The prompt
-/// is empty — the actual prompt is supplied per call and hashed separately.
-fn cache_params_from_settings(settings: &LayerSettings) -> LlmRequest {
-    let mut params = LlmRequest::from_prompt(String::new());
-    params.model = settings.model.clone();
-    params.temperature = settings.temperature;
-    params.thinking = settings.thinking;
-    params
-}
-/// Build a DeepSeek client wrapped in the SQLite-backed [`CacheLayer`].
-/// All wrapped clients share one database file (SQLite handles multiple
-/// connections); each layer holds its own connection.
-fn make_cached_llm(
+// ── LLM client ─────────────────────────────────────────────────────────
+fn make_llm(
     api_key: &str,
     settings: &Arc<LayerSettings>,
-    cache_db: &std::path::Path,
     log_sender: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
-) -> Result<CacheLayer, IskinError> {
+) -> Result<DeepSeekClient, IskinError> {
     let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
     if let Some(sender) = log_sender {
         inner = inner.with_log_sender(sender.clone());
     }
-    CacheLayer::new(
-        Box::new(inner),
-        cache_params_from_settings(settings),
-        Some(cache_db.to_path_buf()),
-    )
-}
-/// Resolve the shared LLM cache database path inside the data directory,
-/// creating the `cache/` directory if needed.
-fn prepare_cache_db(data_dir: &std::path::Path) -> Result<std::path::PathBuf, IskinError> {
-    let cache_db = data_dir.join("cache").join("llm_cache.db");
-    if let Some(parent) = cache_db.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            IskinError::Env(format!(
-                "cannot create cache dir '{}': {error}",
-                parent.display()
-            ))
-        })?;
-    }
-    Ok(cache_db)
+    Ok(inner)
 }
 
 // ── Demo pipeline ────────────────────────────────────────────────────────
@@ -327,25 +295,8 @@ fn build_orchestrator_components(
     // Shared channel for API interaction logs → Web UI.
     let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
-    // Shared SQLite LLM cache — one database, one connection per caller.
-    let cache_db = prepare_cache_db(storage_path)?;
-
-    // implementation session LLM caller (the worker that drives AgentCore).
-    let impl_llm = make_cached_llm(api_key, &settings, &cache_db, Some(&log_tx))?;
-
-    match impl_llm.stats() {
-        Ok(stats) => iskin_logger::log!(
-            iskin_logger::Level::Info,
-            "LLM cache: {} entries, {} hits, {} estimated tokens saved",
-            stats.entries,
-            stats.hits,
-            stats.tokens_saved
-        ),
-        Err(error) => iskin_logger::log!(
-            iskin_logger::Level::Error,
-            "[cache] stats unavailable: {error}"
-        ),
-    }
+    // implementation session LLM caller.
+    let impl_llm = make_llm(api_key, &settings, Some(&log_tx))?;
 
     // Tool executor — all world-mutating code and its safety policy.
     std::env::set_current_dir(workspace_path).map_err(|error| {
