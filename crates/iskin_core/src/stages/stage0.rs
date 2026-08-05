@@ -92,103 +92,140 @@ impl Stage0 {
             return;
         }
         tokio::spawn(async move {
-            // ── 1. Collect pending messages (sync, no await) ──
-            let pending: Vec<MessageVariant> = {
-                let session = session_ptr.read().await;
-                let mut rs = session.run_state.lock().expect("run_state poisoned");
-                rs.is_running = true;
-                rs.pending_messages.drain(..).collect()
-            };
-
-            // Push each pending message into the transcript (async).
-            let storage = iskin_config::storage_path().clone();
-            for variant in pending {
-                let mut s = session_ptr.write().await;
-                let _ = s.push_and_persist(variant, &storage);
-            }
-
-            // ── 2. Build prompt from system prompt + transcript ──
-            let llm_input = {
-                let session = session_ptr.read().await;
-                let transcript_text: String = session
-                    .messages
-                    .iter()
-                    .map(|m| m.render())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("{}\n\n{}", prompt, transcript_text)
-            };
-
-            // ── 3. Call the real LLM ──
-            let request = LlmRequest::from_prompt(llm_input);
-            let response = match llm.call(request) {
-                Ok(resp) => resp.text,
-                Err(e) => {
-                    iskin_logger::log!(iskin_logger::Level::Error, "[stage0] LLM call failed: {e}");
-                    "I'm sorry, I encountered an error. Could you try again?".to_string()
-                }
-            };
-
-            // ── 4. Parse for advance_to_next_stage ──
-            if response.contains("advance_to_next_stage") {
-                // Write plan.md
-                if let Err(e) = write_plan_md(session_ptr.clone()).await {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Error,
-                        "[stage0] failed to write plan.md: {e}"
-                    );
-                }
-                // Signal advance.
-                *advance_signal.lock().expect("advance_signal poisoned") =
-                    Some(StageResult::Advance(1));
-                // Mark worker as done.
-                {
-                    let session = session_ptr.read().await;
-                    let mut rs = session.run_state.lock().expect("run_state poisoned");
-                    rs.is_running = false;
-                }
-                return;
-            }
-
-            // ── 5. Normal response → push to transcript, send to user ──
-            {
-                let mut session = session_ptr.write().await;
-                let _ = session.push_and_persist(MessageVariant::model(response.clone()), &storage);
-            }
-
-            // Send response to outbound channel.
-            let _ = outbound
-                .send(OutboundAgentMessage {
-                    id: format!("resp_{}", uuid::Uuid::new_v4()),
-                    text: response.clone(),
-                    timestamp: chrono::Utc::now(),
-                })
+            loop {
+                let should_continue = run_worker_step(
+                    &session_ptr,
+                    &prompt,
+                    &llm,
+                    &outbound,
+                    &event_tx,
+                    &advance_signal,
+                    &stream_id,
+                )
                 .await;
-
-            // Emit thinking to Web UI.
-            if let Some(ref tx) = event_tx {
-                let _ = tx.send(StreamEvent::Thinking {
-                    stream_id: stream_id.clone(),
-                    content: response,
-                    step: None,
-                    state: SessionState::Active,
-                });
-            }
-
-            // ── 6. Check for more pending messages → spawn again ──
-            {
-                let session = session_ptr.read().await;
-                let mut rs = session.run_state.lock().expect("run_state poisoned");
-                if !rs.pending_messages.is_empty() {
-                    rs.is_running = false;
-                    // Let the orchestrator's next tick detect pending messages
-                    // and spawn again.
-                    return;
+                if !should_continue {
+                    break;
                 }
-                rs.is_running = false;
             }
         });
     }
+}
+
+/// Run one worker step: drain pending → LLM call → push result → check continuation.
+///
+/// Returns `true` if the worker should continue (more pending messages arrived
+/// during this step), `false` if the session should go idle.
+///
+/// Protocol (from docs/specs/state/architecture.md §1.0a):
+/// 1. Lock run_state
+/// 2. transcript.push(result) — own work first
+/// 3. had_pending = !pending_messages.is_empty() — capture BEFORE drain
+/// 4. transcript.extend(pending_messages.drain()) — then foreign messages
+/// 5. stop = terminal && !had_pending
+/// 6. if stop → is_running = false
+/// 7. Unlock, spawn next worker if !stop
+async fn run_worker_step(
+    session_ptr: &Arc<RwLock<Session>>,
+    prompt: &str,
+    llm: &Arc<dyn LlmCaller + Send + Sync>,
+    outbound: &mpsc::Sender<OutboundAgentMessage>,
+    event_tx: &Option<broadcast::Sender<StreamEvent>>,
+    advance_signal: &Arc<Mutex<Option<StageResult>>>,
+    stream_id: &str,
+) -> bool {
+    let storage = iskin_config::storage_path().clone();
+
+    // ── 1. Build prompt from system prompt + transcript ──
+    let llm_input = {
+        let session = session_ptr.read().await;
+        let transcript_text: String = session
+            .messages
+            .iter()
+            .map(|m| m.render())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}\n\n{}", prompt, transcript_text)
+    };
+
+    // ── 2. Call LLM ──
+    let request = LlmRequest::from_prompt(llm_input);
+    let (response, is_terminal) = match llm.call(request) {
+        Ok(resp) => {
+            let terminal = resp.text.contains("advance_to_next_stage");
+            (resp.text, terminal)
+        }
+        Err(e) => {
+            iskin_logger::log!(iskin_logger::Level::Error, "[stage0] LLM call failed: {e}");
+            ("I'm sorry, I encountered an error.".to_string(), false)
+        }
+    };
+
+    // ── 3. Handle advance_to_next_stage ──
+    if is_terminal {
+        if let Err(e) = write_plan_md(session_ptr.clone()).await {
+            iskin_logger::log!(iskin_logger::Level::Error, "[stage0] failed plan.md: {e}");
+        }
+        *advance_signal.lock().expect("advance_signal poisoned") = Some(StageResult::Advance(1));
+        let session = session_ptr.read().await;
+        let mut rs = session.run_state.lock().expect("run_state poisoned");
+        rs.is_running = false;
+        return false;
+    }
+
+    // ── 4. Push result, drain pending, decide continuation ──
+    let should_continue = {
+        let mut session = session_ptr.write().await;
+
+        // Push own result first.
+        session.push(MessageVariant::model(response.clone()));
+
+        // Collect pending messages, then drop the Mutex guard so we can
+        // push them without borrow-conflict.
+        let (pending, cont) = {
+            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            let had_pending = !rs.pending_messages.is_empty();
+            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
+            let stop = !had_pending;
+            if stop {
+                rs.is_running = false;
+            }
+            (drained, !stop)
+        };
+
+        // Push foreign messages into transcript AFTER own result.
+        for variant in pending {
+            session.push(variant);
+        }
+
+        cont
+    };
+
+    // Persist after all transcript mutations.
+    {
+        let session = session_ptr.read().await;
+        let _ = persist_session_to_disk(&session, &storage);
+    }
+
+    // ── 5. Send response to outbound channel ──
+    let _ = outbound
+        .send(OutboundAgentMessage {
+            id: format!("resp_{}", uuid::Uuid::new_v4()),
+            text: response.clone(),
+            timestamp: chrono::Utc::now(),
+        })
+        .await;
+
+    // Emit thinking to Web UI.
+    if let Some(ref tx) = event_tx {
+        let _ = tx.send(StreamEvent::Thinking {
+            stream_id: stream_id.to_string(),
+            content: response,
+            step: None,
+            state: SessionState::Active,
+        });
+    }
+
+    should_continue
 }
 
 impl Stage for Stage0 {
