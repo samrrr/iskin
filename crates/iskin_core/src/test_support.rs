@@ -26,8 +26,9 @@ impl MockLlmCaller {
     }
 }
 
+#[async_trait::async_trait]
 impl LlmCaller for MockLlmCaller {
-    fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
         Ok(LlmResponse {
             text: self.response.clone(),
             thinking: None,
@@ -38,8 +39,9 @@ impl LlmCaller for MockLlmCaller {
 /// LLM caller that always produces an error.
 pub(crate) struct MockLlmCallerError;
 
+#[async_trait::async_trait]
 impl LlmCaller for MockLlmCallerError {
-    fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
         Err(IskinError::Llm("mock LLM failure".to_string()))
     }
 }
