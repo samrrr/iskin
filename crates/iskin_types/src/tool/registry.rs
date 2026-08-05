@@ -375,47 +375,6 @@ impl ToolRegistry {
     ///
     /// Stage 0: `advance_to_next_stage` + `report_to_main`
     /// Stage 1–5: same as `for_session(SessionKind::Impl)`
-    pub fn toolset_for_stage(stage: u8) -> Self {
-        match stage {
-            0 => {
-                let mut reg = Self::new();
-                // Stage 0 dialogue tools.
-                reg.register(Tool {
-                    name: "advance_to_next_stage".into(),
-                    description: "Transition from Stage 0 dialogue to Stage 1 strategy generation. \
-                                 Call this when the user indicates they are satisfied with the plan. \
-                                 The current plan.md will be saved and execution will proceed to the next stage.".into(),
-                    arguments: vec![ToolArgument {
-                        name: "summary".into(),
-                        kind: ArgumentKind::String,
-                        required: false,
-                        description: "Brief summary of the plan being advanced".to_string(),
-                    }],
-                });
-                reg.register(Tool {
-                    name: "report_to_main".into(),
-                    description: "Report findings or results back to the main session.".into(),
-                    arguments: vec![
-                        ToolArgument {
-                            name: "kind_or_status".into(),
-                            kind: ArgumentKind::String,
-                            required: true,
-                            description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
-                        },
-                        ToolArgument {
-                            name: "text".into(),
-                            kind: ArgumentKind::String,
-                            required: true,
-                            description: "The report body.".into(),
-                        },
-                    ],
-                });
-                reg
-            }
-            _ => Self::for_session(SessionKind::Impl),
-        }
-    }
-
     /// Generate an LLM-facing description of all tools in this registry.
     ///
     /// One line per tool in the format:
@@ -987,24 +946,5 @@ mod tests {
         let formatted = reg.format_for_llm();
         assert!(formatted.contains("report_to_main"));
         assert!(!formatted.contains("read"));
-    }
-
-    #[test]
-    fn test_toolset_for_stage_0_has_advance() {
-        let reg = ToolRegistry::toolset_for_stage(0);
-        let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 2);
-        assert!(names.contains(&"advance_to_next_stage"));
-        assert!(names.contains(&"report_to_main"));
-    }
-
-    #[test]
-    fn test_toolset_for_stage_1_has_impl_tools() {
-        let reg = ToolRegistry::toolset_for_stage(1);
-        let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 6);
-        assert!(names.contains(&"read"));
-        assert!(names.contains(&"write"));
-        assert!(!names.contains(&"advance_to_next_stage"));
     }
 }
