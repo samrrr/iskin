@@ -397,6 +397,9 @@ fn build_orchestrator_components(
         conv_llm_caller: None,
         tool_executor,
         limits,
+        max_impl_steps: MAX_STEPS,
+        stream_event_tx: None,
+        session_registry: Some(session_registry),
         data_dir: storage_path.to_path_buf(),
     })
 }

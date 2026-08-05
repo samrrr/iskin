@@ -98,8 +98,12 @@ pub(crate) fn is_integer(value: &serde_json::Value) -> bool {
 pub struct SessionKind(String);
 
 impl SessionKind {
-    pub fn new(kind: impl Into<String>) -> Self { Self(kind.into()) }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self(kind.into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Display for SessionKind {
@@ -109,5 +113,7 @@ impl std::fmt::Display for SessionKind {
 }
 
 impl From<&str> for SessionKind {
-    fn from(s: &str) -> Self { Self(s.to_string()) }
+    fn from(s: &str) -> Self {
+        Self(s.to_string())
+    }
 }

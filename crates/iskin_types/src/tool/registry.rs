@@ -50,6 +50,11 @@ impl ToolRegistry {
         self.tools.keys().map(|s| s.as_str()).collect()
     }
 
+    /// Iterate over all registered tools.
+    pub fn iter(&self) -> impl Iterator<Item = &Tool> {
+        self.tools.values()
+    }
+
     /// Validate a tool call through all 5 stages.
     ///
     /// Returns `Ok(())` if the call is valid through stage 4.

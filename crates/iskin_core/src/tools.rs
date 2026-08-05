@@ -7,21 +7,22 @@ use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolRegistry};
 pub fn conversation_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(Tool {
-        name: "report_to_main".into(),
-        description: "Report findings or results back to the main session.".into(),
+        name: "report_to_user".into(),
+        description: "Send a message to the user. Set wait=true when you need an answer, \
+                     wait=false when you are just informing and will continue working."
+            .into(),
         arguments: vec![
             ToolArgument {
-                name: "kind_or_status".into(),
+                name: "message".into(),
                 kind: ArgumentKind::String,
                 required: true,
-                description: "The kind or status of the report (e.g. 'info', 'success', 'error')."
-                    .into(),
+                description: "The message to send to the user.".into(),
             },
             ToolArgument {
-                name: "text".into(),
-                kind: ArgumentKind::String,
+                name: "wait".into(),
+                kind: ArgumentKind::Boolean,
                 required: true,
-                description: "The report body.".into(),
+                description: "true: wait for user reply. false: continue working.".into(),
             },
         ],
     });
@@ -199,23 +200,34 @@ pub fn impl_toolset() -> ToolRegistry {
         ],
     });
     reg.register(Tool {
-        name: "report_to_main".into(),
-        description: "Report findings or results back to the main session.".into(),
+        name: "report_to_user".into(),
+        description: "Send a message to the user. Set wait=true when you need an answer, \
+                     wait=false when you are just informing and will continue working."
+            .into(),
         arguments: vec![
             ToolArgument {
-                name: "kind_or_status".into(),
+                name: "message".into(),
                 kind: ArgumentKind::String,
                 required: true,
-                description: "The kind or status of the report (e.g. 'info', 'success', 'error')."
-                    .into(),
+                description: "The message to send to the user.".into(),
             },
             ToolArgument {
-                name: "text".into(),
-                kind: ArgumentKind::String,
+                name: "wait".into(),
+                kind: ArgumentKind::Boolean,
                 required: true,
-                description: "The report body.".into(),
+                description: "true: wait for user reply. false: continue working.".into(),
             },
         ],
+    });
+    reg.register(Tool {
+        name: "implementation_complete".into(),
+        description: "Signal that the implementation is complete.".into(),
+        arguments: vec![ToolArgument {
+            name: "summary".into(),
+            kind: ArgumentKind::String,
+            required: false,
+            description: "Summary of what was implemented".to_string(),
+        }],
     });
     reg
 }
@@ -229,7 +241,7 @@ mod tests {
         let reg = conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
         assert_eq!(names.len(), 2);
-        assert!(names.contains(&"report_to_main"));
+        assert!(names.contains(&"report_to_user"));
         assert!(names.contains(&"advance_to_next_stage"));
     }
 
@@ -245,15 +257,16 @@ mod tests {
     }
 
     #[test]
-    fn impl_has_six_tools() {
+    fn impl_has_seven_tools() {
         let reg = impl_toolset();
         let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(names.contains(&"read"));
         assert!(names.contains(&"write"));
         assert!(names.contains(&"edit"));
         assert!(names.contains(&"delete"));
         assert!(names.contains(&"run_command"));
-        assert!(names.contains(&"report_to_main"));
+        assert!(names.contains(&"report_to_user"));
+        assert!(names.contains(&"implementation_complete"));
     }
 }

@@ -12,7 +12,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse};
+use iskin_types::tool::ToolRegistry;
+use iskin_types::traits::{LlmCaller, LlmRequest};
 use iskin_types::SessionState;
 
 use crate::transcript::Transcript;
@@ -38,8 +39,12 @@ impl SessionKind {
     pub const MAIN: &'static str = "main";
     pub const IMPLEMENTATION: &'static str = "implementation";
 
-    pub fn new(kind: impl Into<String>) -> Self { Self(kind.into()) }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self(kind.into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Display for SessionKind {
@@ -49,7 +54,9 @@ impl std::fmt::Display for SessionKind {
 }
 
 impl From<&str> for SessionKind {
-    fn from(s: &str) -> Self { Self(s.to_string()) }
+    fn from(s: &str) -> Self {
+        Self(s.to_string())
+    }
 }
 
 // ── SessionConfig ───────────────────────────────────────────────────
@@ -206,6 +213,10 @@ pub enum MessageVariant {
         /// of why the tool call was rejected.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// Runtime flag — set by tool logic, NOT serialised into transcript.
+        /// Only the LAST tool in a batch is checked.
+        #[serde(skip, default)]
+        should_stop: bool,
     },
 }
 
@@ -215,6 +226,21 @@ impl MessageVariant {
         MessageVariant::Model {
             text: text.into(),
             reasoning_content: None,
+        }
+    }
+
+    /// Convenience: ToolResult with should_stop.
+    pub fn tool_result(tool: &str, ok: bool, output: &str, should_stop: bool) -> Self {
+        MessageVariant::ToolResult {
+            tool: tool.to_string(),
+            ok,
+            output: output.to_string(),
+            error: if ok {
+                None
+            } else {
+                Some("tool execution failed".to_string())
+            },
+            should_stop,
         }
     }
 
@@ -257,6 +283,7 @@ impl MessageVariant {
                 ok,
                 output,
                 error,
+                ..
             } => {
                 if *ok {
                     format!("Action {}: {}", tool, output)
@@ -440,6 +467,7 @@ impl Session {
                     ok,
                     output,
                     error,
+                    ..
                 } => {
                     let body = if *ok {
                         format!("Action {}: {}", tool, output)
@@ -1562,24 +1590,51 @@ mod tests {
 
 // ── Step execution ───────────────────────────────────────────────────
 
-/// Run one reasoning step: LLM call → transcript update → continuation decision.
+/// Expand `{TOOLS}` placeholder in a prompt template with tool descriptions.
+pub fn expand_tools(template: &str, tools: &ToolRegistry) -> String {
+    let descriptions: Vec<String> = tools
+        .iter()
+        .map(|t| {
+            let args: Vec<String> = t
+                .arguments
+                .iter()
+                .map(|a| {
+                    format!(
+                        "    - {} ({}, {}): {}",
+                        a.name,
+                        a.kind.type_name(),
+                        if a.required { "required" } else { "optional" },
+                        a.description
+                    )
+                })
+                .collect();
+            if args.is_empty() {
+                format!("- {}: {}", t.name, t.description)
+            } else {
+                format!("- {}: {}\n{}", t.name, t.description, args.join("\n"))
+            }
+        })
+        .collect();
+    template.replace("{TOOLS}", &descriptions.join("\n"))
+}
+
+/// Run one reasoning step: LLM call → tool execution → continuation decision.
 ///
-/// Returns `true` if the session should continue (more work to do),
-/// `false` if it should stop (waiting for user, or terminal).
+/// Returns `true` if the session should continue, `false` if it should stop.
 ///
-/// Continuation rules:
-/// - After tools: always continue.
-/// - If `should_stop(response)` returns true → stop.
-/// - If pending messages arrived during this step → continue.
-/// - Otherwise → stop.
-#[allow(unused_parens)]
+/// Rules:
+/// - LLM response with no tool calls → stop.
+/// - Tools executed in order. Only the LAST tool decides stop/continue.
+/// - `should_stop` is a runtime field on ToolResult (NOT in transcript).
+/// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
 pub async fn run_one_step(
     session_ptr: &Arc<RwLock<Session>>,
-    system_prompt: &str,
+    system_prompt_template: &str,
     llm: &Arc<dyn LlmCaller + Send + Sync>,
-    should_stop: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
+    tools: &ToolRegistry,
+    on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> bool {
-    // 1. Build prompt.
+    // 1. Build prompt: expand {TOOLS} + transcript.
     let prompt = {
         let session = session_ptr.read().await;
         let transcript: String = session
@@ -1588,7 +1643,8 @@ pub async fn run_one_step(
             .map(|m| m.render())
             .collect::<Vec<_>>()
             .join("\n");
-        format!("{}\n\n{}", system_prompt, transcript)
+        let full_prompt = expand_tools(system_prompt_template, tools);
+        format!("{}\n\nTranscript:\n{}", full_prompt, transcript)
     };
 
     // 2. LLM call.
@@ -1603,26 +1659,86 @@ pub async fn run_one_step(
         }
     };
 
-    // 3. Check stop condition.
-    let user_wants_stop = should_stop(&response);
+    // 3. Detect tool calls in the response text (text-based MVP).
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .filter(|t| response.text.contains(&t.name))
+        .map(|t| &*t.name)
+        .collect();
 
-    // 4. Push result, drain pending, decide.
+    if tool_names.is_empty() {
+        // No tool calls — just push the response and stop.
+        let mut session = session_ptr.write().await;
+        session.push(MessageVariant::model(response.text.clone()));
+
+        let (drained, had_pending) = {
+            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            let had = !rs.pending_messages.is_empty();
+            let d: Vec<_> = rs.pending_messages.drain(..).collect();
+            if !had {
+                rs.is_running = false;
+            }
+            (d, had)
+        };
+
+        for v in drained {
+            session.push(v);
+        }
+        return had_pending;
+    }
+
+    // 4. Execute each detected tool (simulated for MVP).
+    let mut last_should_stop = false;
+    let mut tool_outputs = Vec::new();
+
+    for name in &tool_names {
+        if let Some(cb) = on_tool {
+            cb(name);
+        }
+
+        // Determine should_stop based on tool name + heuristic args.
+        let should_stop = match *name {
+            "advance_to_next_stage" | "implementation_complete" => true,
+            "report_to_user" => {
+                // Heuristic: if response contains "wait" near the tool → true
+                // Default for conversation: true (always wait for user)
+                !response.text.to_lowercase().contains("wait: false")
+                    && !response.text.to_lowercase().contains("wait=false")
+            }
+            _ => false,
+        };
+
+        last_should_stop = should_stop;
+        tool_outputs.push((name, should_stop));
+    }
+
+    // 5. Update transcript: push model response + tool results.
     let should_continue = {
         let mut session = session_ptr.write().await;
 
-        // Own result first (spec §1.0a step 2).
+        // Push own response.
         session.push(MessageVariant::model(response.text.clone()));
 
-        // Drain pending after own result (spec §1.0a steps 3-4).
+        // Push tool results (with should_stop — NOT in transcript).
+        for (name, stop) in tool_outputs {
+            session.push(MessageVariant::tool_result(
+                name,
+                true,
+                &format!("Executed {name}"),
+                stop,
+            ));
+        }
+
+        // Drain pending.
         let (drained, cont) = {
             let mut rs = session.run_state.lock().expect("run_state poisoned");
             let had_pending = !rs.pending_messages.is_empty();
             let drained: Vec<_> = rs.pending_messages.drain(..).collect();
-            (drained, had_pending || !user_wants_stop)
+            (drained, had_pending || !last_should_stop)
         };
 
-        for variant in drained {
-            session.push(variant);
+        for v in drained {
+            session.push(v);
         }
 
         if !cont {
@@ -1640,25 +1756,26 @@ pub async fn run_one_step(
 ///
 /// Calls `run_one_step` repeatedly. After each stop, checks for
 /// newly arrived messages — continues if found.
-#[allow(unused_parens)]
+#[allow(clippy::type_complexity)]
 pub async fn spawn_session_worker(
     session_ptr: Arc<RwLock<Session>>,
     system_prompt: String,
     llm: Arc<dyn LlmCaller + Send + Sync>,
-    should_stop: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
+    tools: Arc<ToolRegistry>,
+    on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 ) {
     loop {
-        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &*should_stop).await;
+        let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
+
+        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &tools, on_tool_ref).await;
 
         if !cont {
-            // Check for messages that arrived during the step.
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().expect("run_state poisoned");
             if rs.pending_messages.is_empty() {
                 rs.is_running = false;
                 break;
             }
-            // Messages arrived — loop again.
         }
     }
 }

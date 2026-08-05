@@ -18,7 +18,7 @@ use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 use crate::stage_machine::{Stage, StageResult};
-use iskin_types::traits::{LlmCaller, LlmResponse};
+use iskin_types::traits::LlmCaller;
 
 /// Stage 0: initial user-LLM dialogue for plan formation.
 pub struct Stage0 {
@@ -66,7 +66,7 @@ impl Stage0 {
         }
     }
 
-    /// Helper: spawn a worker that runs one LLM step and handles the result.
+    /// Helper: spawn the session worker loop.
     fn spawn_worker(
         &self,
         session_ptr: Arc<RwLock<Session>>,
@@ -74,9 +74,8 @@ impl Stage0 {
     ) {
         let prompt = self.prompt.clone();
         let llm = Arc::clone(&self.llm);
+        let tools = Arc::new(crate::tools::conversation_toolset());
 
-        // Spawn without holding the run_state lock.
-        // In tests without a tokio runtime, tokio::spawn panics — skip gracefully.
         if tokio::runtime::Handle::try_current().is_err() {
             if let Ok(session) = session_ptr.try_read() {
                 if let Ok(mut rs) = session.run_state.lock() {
@@ -86,22 +85,26 @@ impl Stage0 {
             return;
         }
 
-        // Stop condition: advance_to_next_stage OR conversation needs user.
+        // on_tool callback: when advance_to_next_stage executes,
+        // write plan.md and set advance signal.
         let advance = advance_signal.clone();
         let advance_sp = session_ptr.clone();
-        let should_stop: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(move |r| {
-            if r.text.contains("advance_to_next_stage") {
+        let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
+            if name == "advance_to_next_stage" {
                 write_plan_md_sync(&advance_sp);
                 *advance.lock().unwrap() = Some(StageResult::Advance(1));
-                return true;
             }
-            // Conversation: always stops after response.
-            true
         });
 
         tokio::spawn(async move {
-            iskin_session::session::spawn_session_worker(session_ptr, prompt, llm, should_stop)
-                .await;
+            iskin_session::session::spawn_session_worker(
+                session_ptr,
+                prompt,
+                llm,
+                tools,
+                Some(on_tool),
+            )
+            .await;
         });
     }
 }
@@ -121,8 +124,11 @@ impl Stage for Stage0 {
         // First tick: create the dialogue session.
         if !self.spawned {
             let id = SessionId("dialogue".to_string());
-            let mut session =
-                Session::new(id.clone(), SessionKind::new(SessionKind::CONVERSATION), SessionState::Passive);
+            let mut session = Session::new(
+                id.clone(),
+                SessionKind::new(SessionKind::CONVERSATION),
+                SessionState::Passive,
+            );
             session.system_prompt = self.prompt.clone();
 
             let session_ptr = {
@@ -499,6 +505,6 @@ mod tests {
         let reg = crate::tools::conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
         assert!(names.contains(&"advance_to_next_stage"));
-        assert!(names.contains(&"report_to_main"));
+        assert!(names.contains(&"report_to_user"));
     }
 }

@@ -69,6 +69,7 @@ impl Transcript {
                     ok,
                     output,
                     error,
+                    ..
                 } => {
                     let body = if *ok {
                         format!("Action {}: {}", tool, output)
