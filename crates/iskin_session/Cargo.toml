@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 iskin_logger = { path = "../iskin_logger" }
+iskin_config = { path = "../iskin_config" }
 async-trait = "0.1"
 iskin_types.workspace = true
 chrono.workspace = true

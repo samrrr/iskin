@@ -1830,24 +1830,18 @@ pub async fn run_one_step(
 
                 // Validate the tool call.
                 let validation = if tool_name == "advance_from_0_to_next_stage" {
-                    // Business validation: session must have real content
-                    // (more than just system prompt + one user message).
-                    let session = session_ptr.read().await;
-                    let user_msg_count = session
-                        .messages
-                        .iter()
-                        .filter(|m| matches!(m.variant, MessageVariant::User { .. }))
-                        .count();
-                    let model_msg_count = session
-                        .messages
-                        .iter()
-                        .filter(|m| matches!(m.variant, MessageVariant::Model { .. }))
-                        .count();
-                    if user_msg_count < 2 || model_msg_count < 1 {
+                    // Validate: plan.md must exist at storage_path/state/plan/stage_0/plan.md.
+                    let plan_path = iskin_config::storage_path()
+                        .join("state")
+                        .join("plan")
+                        .join("stage_0")
+                        .join("plan.md");
+                    if !plan_path.exists() {
                         Err(iskin_types::tool::ValidationError::new(
                             iskin_types::tool::ValidationStage::ToolExists,
                             format!(
-                                "no plan formed yet — need at least 2 user messages and 1 model response before advancing (have {user_msg_count} user, {model_msg_count} model)"
+                                "plan.md not found at {} — no plan to advance",
+                                plan_path.display()
                             ),
                         ))
                     } else {

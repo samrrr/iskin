@@ -999,6 +999,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "iskin_config",
  "iskin_logger",
  "iskin_types",
  "serde",
