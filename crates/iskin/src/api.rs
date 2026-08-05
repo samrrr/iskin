@@ -58,12 +58,11 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let llm = components.llm_caller.clone();
 
         let mut machine = StageMachine::Stage0(Stage0::new(
             iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
-            registry,
+            iskin_session::SESSIONS.clone(),
             None,
             inbound_rx,
             tokio::sync::mpsc::channel::<iskin_types::OutboundAgentMessage>(1).0,

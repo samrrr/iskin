@@ -14,3 +14,11 @@ pub use session::{
     SessionKind, SessionRegistry,
 };
 pub use transcript::Transcript;
+
+use std::sync::{Arc, LazyLock};
+use tokio::sync::RwLock;
+
+/// Global session registry — all active sessions live here.
+/// Initialised on first access. Thread-safe via tokio::sync::RwLock.
+pub static SESSIONS: LazyLock<Arc<RwLock<SessionRegistry>>> =
+    LazyLock::new(|| Arc::new(RwLock::new(SessionRegistry::new())));
