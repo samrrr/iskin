@@ -54,9 +54,9 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
     tokio::spawn(async move {
         use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
         use iskin_core::stages::Stage0;
-        use iskin_session::SessionRegistry;
-        use std::sync::Arc;
-        use tokio::sync::RwLock;
+        
+        
+        
 
         let llm = components.llm_caller.clone();
 
@@ -270,7 +270,10 @@ async fn list_sessions() -> Vec<JsonValue> {
     let mut sessions = Vec::new();
     for id in registry.ids() {
         if let Some(ptr) = registry.get(id) {
-            let kind = ptr.try_read().map(|s| s.kind.as_str().to_string()).unwrap_or_default();
+            let kind = ptr
+                .try_read()
+                .map(|s| s.kind.as_str().to_string())
+                .unwrap_or_default();
             sessions.push(serde_json::json!({
                 "id": id.0,
                 "kind": kind,
