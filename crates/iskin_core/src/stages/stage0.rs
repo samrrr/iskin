@@ -18,6 +18,7 @@ use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 use crate::stage_machine::{Stage, StageResult};
+use iskin_types::traits::{LlmCaller, LlmRequest};
 
 /// Stage 0: initial user-LLM dialogue for plan formation.
 pub struct Stage0 {
@@ -35,6 +36,8 @@ pub struct Stage0 {
     inbound: mpsc::Receiver<InboundUserMessage>,
     /// Outbound channel — agent responses leave here.
     outbound: mpsc::Sender<OutboundAgentMessage>,
+    /// LLM caller — the dialogue LLM backend.
+    llm: Arc<dyn LlmCaller + Send + Sync>,
     /// Shared result slot — the worker writes `Advance(1)` here when the
     /// `advance_to_next_stage` tool is called. `tick()` reads it.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
@@ -47,6 +50,7 @@ impl Stage0 {
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: mpsc::Receiver<InboundUserMessage>,
         outbound: mpsc::Sender<OutboundAgentMessage>,
+        llm: Arc<dyn LlmCaller + Send + Sync>,
     ) -> Self {
         Self {
             prompt,
@@ -56,6 +60,7 @@ impl Stage0 {
             spawned: false,
             inbound,
             outbound,
+            llm,
             advance_signal: Arc::new(Mutex::new(None)),
         }
     }
@@ -69,6 +74,7 @@ impl Stage0 {
         let outbound = self.outbound.clone();
         let prompt = self.prompt.clone();
         let event_tx = self.event_tx.clone();
+        let llm = Arc::clone(&self.llm);
         let stream_id = self
             .session_id
             .as_ref()
@@ -113,8 +119,15 @@ impl Stage0 {
                 format!("{}\n\n{}", prompt, transcript_text)
             };
 
-            // ── 3. Stub LLM call ──
-            let response = stub_llm_call(&llm_input);
+            // ── 3. Call the real LLM ──
+            let request = LlmRequest::from_prompt(llm_input);
+            let response = match llm.call(request) {
+                Ok(resp) => resp.text,
+                Err(e) => {
+                    iskin_logger::log!(iskin_logger::Level::Error, "[stage0] LLM call failed: {e}");
+                    "I'm sorry, I encountered an error. Could you try again?".to_string()
+                }
+            };
 
             // ── 4. Parse for advance_to_next_stage ──
             if response.contains("advance_to_next_stage") {
@@ -299,12 +312,6 @@ impl Stage for Stage0 {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
-/// Stub LLM call — echoes back. Real LLM integration comes later.
-fn stub_llm_call(prompt: &str) -> String {
-    let _ = prompt; // silent for now
-    "Understood. Here is a plan based on your request. Is there anything you would like to add or change?".to_string()
-}
-
 /// Write plan.md from the session transcript.
 ///
 /// Extracts the conversation into a free-form markdown document and writes
@@ -347,6 +354,7 @@ async fn write_plan_md(session_ptr: Arc<RwLock<Session>>) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::MockLlmCaller;
     use iskin_types::SessionState as StreamSessionState;
     use iskin_types::ToolRegistry;
     use std::sync::OnceLock;
@@ -379,13 +387,13 @@ mod tests {
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
-
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             inbound_rx,
             outbound_tx,
+            Arc::new(MockLlmCaller::new("stub")),
         );
 
         // Before tick: no session
@@ -408,13 +416,13 @@ mod tests {
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
-
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             inbound_rx,
             outbound_tx,
+            Arc::new(MockLlmCaller::new("stub")),
         );
 
         // First tick creates the session.
@@ -456,13 +464,13 @@ mod tests {
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
-
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             inbound_rx,
             outbound_tx,
+            Arc::new(MockLlmCaller::new("stub")),
         );
 
         // First tick creates the session.
@@ -538,13 +546,13 @@ mod tests {
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
-
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             inbound_rx,
             outbound_tx,
+            Arc::new(MockLlmCaller::new("stub")),
         );
 
         // Manually set the advance signal.

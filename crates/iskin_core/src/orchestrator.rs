@@ -276,6 +276,7 @@ impl Orchestrator {
             stream_event_tx.clone(),
             internal_rx,
             outbound.clone(),
+            self.components.llm_caller.clone(),
         );
         let mut machine = StageMachine::Stage0(stage0);
 
