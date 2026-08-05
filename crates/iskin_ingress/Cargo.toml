@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 async-trait = "0.1"
+tokio = { workspace = true, features = ["rt"] }
 iskin_logger.workspace = true
 iskin_prompts.workspace = true
 iskin_types.workspace = true

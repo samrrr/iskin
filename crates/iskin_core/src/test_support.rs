@@ -32,6 +32,7 @@ impl LlmCaller for MockLlmCaller {
         Ok(LlmResponse {
             text: self.response.clone(),
             thinking: None,
+            tool_calls: Vec::new(),
         })
     }
 }

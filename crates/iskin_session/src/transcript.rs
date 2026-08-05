@@ -34,6 +34,9 @@ impl Transcript {
                 role: LlmRole::System,
                 content: msg.render(),
                 reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
             });
         }
 
@@ -87,6 +90,9 @@ impl Transcript {
                 role,
                 content,
                 reasoning_content: reasoning,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
             });
         }
 

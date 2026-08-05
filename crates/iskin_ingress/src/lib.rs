@@ -116,8 +116,8 @@ fn current_unix_timestamp() -> Timestamp {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+
+    use std::sync::Arc;
 
     use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse};
     use iskin_types::{FactKind, FactSource};
@@ -127,21 +127,22 @@ mod tests {
     /// Test double that returns a fixed response and records the prompt.
     struct FixedResponseLlmCaller {
         response_text: String,
-        last_prompt: Rc<RefCell<Option<String>>>,
+        last_prompt: Arc<std::sync::Mutex<Option<String>>>,
     }
 
     impl FixedResponseLlmCaller {
         fn new(response_text: &str) -> Self {
             Self {
                 response_text: response_text.to_string(),
-                last_prompt: Rc::new(RefCell::new(None)),
+                last_prompt: Arc::new(std::sync::Mutex::new(None)),
             }
         }
     }
 
+    #[async_trait::async_trait]
     impl LlmCaller for FixedResponseLlmCaller {
-        fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-            *self.last_prompt.borrow_mut() = Some(
+        async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            *self.last_prompt.lock().unwrap() = Some(
                 request
                     .messages
                     .iter()
@@ -152,6 +153,7 @@ mod tests {
             Ok(LlmResponse {
                 text: self.response_text.clone(),
                 thinking: None,
+                tool_calls: vec![],
             })
         }
     }
@@ -160,8 +162,9 @@ mod tests {
     /// called (or not) by whether the error surfaces.
     struct FailingLlmCaller;
 
+    #[async_trait::async_trait]
     impl LlmCaller for FailingLlmCaller {
-        fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
             Err(IskinError::Llm("connection refused".to_string()))
         }
     }
@@ -169,8 +172,8 @@ mod tests {
     const USER_ENTITY: EntityId = EntityId(1);
     const SESSION_ENTITY: EntityId = EntityId(2);
 
-    #[test]
-    fn test_ingest_builds_facts_with_default_entities() {
+    #[tokio::test]
+    async fn test_ingest_builds_facts_with_default_entities() {
         let llm_response = r#"[
             {"statement": "Nikita lives in Saint Petersburg", "kind": "World", "source": "UserSaid", "confidence": 1.0},
             {"statement": "Nikita probably works in IT", "kind": "Belief", "source": "LlmInferred", "confidence": 0.6}
@@ -182,6 +185,7 @@ mod tests {
 
         let facts = engine
             .ingest("I live in Saint Petersburg")
+            .await
             .expect("valid response must ingest");
 
         assert_eq!(facts.len(), 2);
@@ -201,18 +205,20 @@ mod tests {
         assert_eq!(facts[1].entities, vec![USER_ENTITY, SESSION_ENTITY]);
     }
 
-    #[test]
-    fn test_ingest_prompt_contains_message_and_instructions() {
+    #[tokio::test]
+    async fn test_ingest_prompt_contains_message_and_instructions() {
         let caller = FixedResponseLlmCaller::new("[]");
-        let last_prompt_handle = Rc::clone(&caller.last_prompt);
+        let last_prompt_handle = Arc::clone(&caller.last_prompt);
         let engine = IngressEngine::new(Box::new(caller), vec![USER_ENTITY]);
 
         engine
             .ingest("I live in Saint Petersburg")
+            .await
             .expect("empty extraction must succeed");
 
         let prompt = last_prompt_handle
-            .borrow()
+            .lock()
+            .unwrap()
             .clone()
             .expect("LLM must have been called");
         assert!(prompt.contains("I live in Saint Petersburg"));
@@ -221,42 +227,43 @@ mod tests {
         assert!(prompt.contains("\"UserSaid\""));
     }
 
-    #[test]
-    fn test_ingest_empty_message_returns_empty_without_llm_call() {
+    #[tokio::test]
+    async fn test_ingest_empty_message_returns_empty_without_llm_call() {
         // FailingLlmCaller errors on any call, so Ok proves no call happened.
         let engine = IngressEngine::new(Box::new(FailingLlmCaller), vec![USER_ENTITY]);
 
         let facts = engine
             .ingest("   \n\t  ")
+            .await
             .expect("empty message must not touch the LLM");
 
         assert!(facts.is_empty());
     }
 
-    #[test]
-    fn test_ingest_propagates_llm_error() {
+    #[tokio::test]
+    async fn test_ingest_propagates_llm_error() {
         let engine = IngressEngine::new(Box::new(FailingLlmCaller), vec![USER_ENTITY]);
 
-        let ingest_result = engine.ingest("some message");
+        let ingest_result = engine.ingest("some message").await;
 
         assert!(matches!(ingest_result, Err(IskinError::Llm(_))));
     }
 
-    #[test]
-    fn test_ingest_invalid_json_response_is_llm_error() {
+    #[tokio::test]
+    async fn test_ingest_invalid_json_response_is_llm_error() {
         let engine = IngressEngine::new(
             Box::new(FixedResponseLlmCaller::new("Sure! Here are the facts:")),
             vec![USER_ENTITY],
         );
 
-        let ingest_result = engine.ingest("some message");
+        let ingest_result = engine.ingest("some message").await;
 
         let error_message = ingest_result.expect_err("must be an error").to_string();
         assert!(error_message.contains("failed to parse extraction response"));
     }
 
-    #[test]
-    fn test_ingest_skips_invalid_facts_keeps_valid() {
+    #[tokio::test]
+    async fn test_ingest_skips_invalid_facts_keeps_valid() {
         let llm_response = r#"[
             {"statement": "", "kind": "World", "source": "UserSaid", "confidence": 1.0},
             {"statement": "Overconfident", "kind": "World", "source": "UserSaid", "confidence": 2.0},
@@ -267,7 +274,7 @@ mod tests {
             vec![USER_ENTITY],
         );
 
-        let facts = engine.ingest("some message").expect("must ingest");
+        let facts = engine.ingest("some message").await.expect("must ingest");
 
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].statement, "A valid fact");

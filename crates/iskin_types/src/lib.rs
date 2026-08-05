@@ -31,7 +31,9 @@ pub use stream::{
     InboundUserMessage, OutboundAgentMessage, SessionState, StepResult, StreamEvent,
     StreamEventStatus, StreamKind, StreamMessage,
 };
-pub use traits::{IskinError, LlmCaller, LlmMessage, LlmRequest, LlmResponse, LlmRole};
+pub use traits::{
+    IskinError, LlmCaller, LlmMessage, LlmRequest, LlmResponse, LlmRole, ToolCall, ToolCallFunction,
+};
 
 /// Unix timestamp, seconds. Facts keep this compact integer form; richer
 /// `chrono` timestamps are reserved for the stream model (`stream.rs`).

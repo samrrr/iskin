@@ -242,6 +242,7 @@ impl LlmCaller for CacheLayer {
                 text: cached,
                 // Reasoning tokens are not cached; replay has none.
                 thinking: None,
+                tool_calls: Vec::new(),
             });
         }
 
@@ -292,6 +293,7 @@ mod tests {
             Ok(LlmResponse {
                 text: self.response.clone(),
                 thinking: None,
+                tool_calls: Vec::new(),
             })
         }
     }

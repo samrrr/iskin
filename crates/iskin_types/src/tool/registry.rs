@@ -55,6 +55,16 @@ impl ToolRegistry {
         self.tools.values()
     }
 
+    /// Convert all registered tools to OpenAI-compatible function descriptors.
+    /// Returns a `Vec<serde_json::Value>` suitable for the `tools` field
+    /// in a chat completion request.
+    pub fn to_openai_tools(&self) -> Vec<serde_json::Value> {
+        self.tools
+            .values()
+            .map(|t| t.to_openai_function())
+            .collect()
+    }
+
     /// Validate a tool call through all 5 stages.
     ///
     /// Returns `Ok(())` if the call is valid through stage 4.

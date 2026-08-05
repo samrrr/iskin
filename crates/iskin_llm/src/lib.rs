@@ -21,7 +21,9 @@ use std::time::Duration;
 pub mod cache;
 
 use iskin_types::config::LayerSettings;
-use iskin_types::traits::{IskinError, LlmCaller, LlmMessage, LlmRequest, LlmResponse};
+#[cfg(test)]
+use iskin_types::traits::LlmMessage;
+use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -54,11 +56,21 @@ struct RawHttpResponse {
 #[derive(Debug, Serialize)]
 struct RequestChatMessage {
     role: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     content: String,
     /// Reasoning/thinking tokens. Serialized unconditionally — DeepSeek
     /// requires this field on every assistant message in thinking mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
+    /// Tool calls (function calling). Only present on assistant messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<serde_json::Value>>,
+    /// Tool call ID — required for `role: "tool"` messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    /// Tool name — optional for `role: "tool"` messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 /// One message in the chat-completions response format (deserialized from API).
@@ -67,10 +79,14 @@ struct ResponseChatMessage {
     /// Role is present in API responses but we only need content + reasoning.
     #[allow(dead_code)]
     role: String,
+    #[serde(default)]
     content: String,
     /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only.
     #[serde(default)]
     reasoning_content: Option<String>,
+    /// Tool calls (function calling). Present when the model requests a tool.
+    #[serde(default)]
+    tool_calls: Option<Vec<iskin_types::ToolCall>>,
 }
 
 /// Request body for the DeepSeek `/v1/chat/completions` endpoint.
@@ -92,6 +108,9 @@ struct ChatCompletionRequestBody {
     reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<ThinkingToggle>,
+    /// Tool definitions for function calling (OpenAI-compatible).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<serde_json::Value>,
 }
 
 /// Response body from the DeepSeek `/v1/chat/completions` endpoint.
@@ -170,7 +189,7 @@ impl DeepSeekClient {
         }
 
         let request_body =
-            build_chat_completion_request_body(&self.settings, &request.messages, self.max_tokens);
+            build_chat_completion_request_body(&self.settings, &request, self.max_tokens);
 
         let mut last_error = None;
 
@@ -372,7 +391,7 @@ impl LlmCaller for DeepSeekClient {
 /// [`LayerSettings`].
 fn build_chat_completion_request_body(
     settings: &LayerSettings,
-    messages: &[LlmMessage],
+    request: &LlmRequest,
     max_tokens: u32,
 ) -> ChatCompletionRequestBody {
     use iskin_types::traits::LlmRole;
@@ -392,7 +411,8 @@ fn build_chat_completion_request_body(
         None
     };
 
-    let wire_messages: Vec<RequestChatMessage> = messages
+    let wire_messages: Vec<RequestChatMessage> = request
+        .messages
         .iter()
         .map(|msg| {
             let role_str = match msg.role {
@@ -401,10 +421,25 @@ fn build_chat_completion_request_body(
                 LlmRole::Assistant => "assistant",
                 LlmRole::Tool => "tool",
             };
+            // Serialize tool_calls if present (from LlmMessage ToolCall → serde_json::Value)
+            let wire_tool_calls: Option<Vec<serde_json::Value>> =
+                msg.tool_calls.as_ref().map(|tc| {
+                    tc.iter()
+                        .map(|t| serde_json::to_value(t).unwrap_or_default())
+                        .collect()
+                });
             RequestChatMessage {
                 role: role_str.to_string(),
-                content: msg.content.clone(),
+                content: if msg.content.is_empty() && wire_tool_calls.is_some() {
+                    // Tool-call-only messages may have empty content.
+                    String::new()
+                } else {
+                    msg.content.clone()
+                },
                 reasoning_content: msg.reasoning_content.clone(),
+                tool_calls: wire_tool_calls,
+                tool_call_id: msg.tool_call_id.clone(),
+                name: msg.name.clone(),
             }
         })
         .collect();
@@ -416,6 +451,10 @@ fn build_chat_completion_request_body(
         temperature: settings.temperature,
         reasoning_effort,
         thinking,
+        tools: request
+            .tools
+            .as_ref()
+            .map(|t| serde_json::Value::Array(t.clone())),
     }
 }
 
@@ -451,7 +490,7 @@ fn truncate_chars_for_log(text: &str, max_chars: usize) -> String {
 }
 
 /// Parses a successful chat-completions response body and extracts
-/// `choices[0].message.content`.
+/// `choices[0].message.content` and `choices[0].message.tool_calls`.
 fn parse_chat_completion_response_body(
     response_body_text: &str,
 ) -> Result<LlmResponse, IskinError> {
@@ -464,6 +503,7 @@ fn parse_chat_completion_response_body(
     Ok(LlmResponse {
         text: first_choice.message.content,
         thinking: first_choice.message.reasoning_content,
+        tool_calls: first_choice.message.tool_calls.unwrap_or_default(),
     })
 }
 
@@ -502,13 +542,19 @@ mod tests {
     #[tokio::test]
     async fn test_build_request_body_with_default_settings() {
         let settings = LayerSettings::test_default();
-        let messages = [LlmMessage {
-            role: iskin_types::traits::LlmRole::User,
-            content: "hello world".to_string(),
-            reasoning_content: None,
-        }];
+        let request = LlmRequest {
+            messages: vec![LlmMessage {
+                role: iskin_types::traits::LlmRole::User,
+                content: "hello world".to_string(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            ..LlmRequest::from_prompt(String::new())
+        };
         let request_body =
-            build_chat_completion_request_body(&settings, &messages, DEFAULT_MAX_TOKENS);
+            build_chat_completion_request_body(&settings, &request, DEFAULT_MAX_TOKENS);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -529,12 +575,18 @@ mod tests {
             thinking: iskin_types::config::ThinkingLevel::High,
             temperature: 0.7,
         };
-        let messages = [LlmMessage {
-            role: iskin_types::traits::LlmRole::User,
-            content: "test".to_string(),
-            reasoning_content: None,
-        }];
-        let request_body = build_chat_completion_request_body(&settings, &messages, 4096);
+        let request = LlmRequest {
+            messages: vec![LlmMessage {
+                role: iskin_types::traits::LlmRole::User,
+                content: "test".to_string(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            ..LlmRequest::from_prompt(String::new())
+        };
+        let request_body = build_chat_completion_request_body(&settings, &request, 4096);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -862,7 +914,9 @@ mod tests {
             .expect("client construction must succeed");
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest::from_prompt("test".to_string()));
+        let result = client
+            .call(LlmRequest::from_prompt("test".to_string()))
+            .await;
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
@@ -900,12 +954,18 @@ mod tests {
             model: "deepseek-v4-pro".to_string(),
             temperature: 0.0,
         };
-        let messages = [LlmMessage {
-            role: iskin_types::traits::LlmRole::User,
-            content: "test prompt".to_string(),
-            reasoning_content: None,
-        }];
-        let body = build_chat_completion_request_body(&settings, &messages, 100);
+        let request = LlmRequest {
+            messages: vec![LlmMessage {
+                role: iskin_types::traits::LlmRole::User,
+                content: "test prompt".to_string(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            ..LlmRequest::from_prompt(String::new())
+        };
+        let body = build_chat_completion_request_body(&settings, &request, 100);
         let json = serde_json::to_string(&body).unwrap();
         assert!(
             json.contains("\"reasoning_effort\":\"max\""),
@@ -953,5 +1013,149 @@ mod tests {
         let response = parse_chat_completion_response_body(json).unwrap();
         assert_eq!(response.text, "Hello, world!");
         assert!(response.thinking.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Tool calling tests
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_parse_response_with_tool_calls() {
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_abc123",
+                        "type": "function",
+                        "function": {
+                            "name": "report_to_user",
+                            "arguments": "{\"message\":\"Hello!\",\"wait\":true}"
+                        }
+                    }]
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert!(response.text.is_empty());
+        assert!(response.thinking.is_none());
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].id, "call_abc123");
+        assert_eq!(response.tool_calls[0].call_type, "function");
+        assert_eq!(response.tool_calls[0].function.name, "report_to_user");
+        assert_eq!(
+            response.tool_calls[0].function.arguments,
+            "{\"message\":\"Hello!\",\"wait\":true}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_parse_response_with_multiple_tool_calls() {
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": "{\"path\":\"/tmp/a.txt\"}"
+                            }
+                        },
+                        {
+                            "id": "call_2",
+                            "type": "function",
+                            "function": {
+                                "name": "write",
+                                "arguments": "{\"path\":\"/tmp/b.txt\",\"content\":\"done\"}"
+                            }
+                        }
+                    ]
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert_eq!(response.tool_calls.len(), 2);
+        assert_eq!(response.tool_calls[1].function.name, "write");
+    }
+
+    #[tokio::test]
+    async fn test_parse_response_with_content_and_tool_calls() {
+        // Some models emit content alongside tool calls.
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Let me read that file for you.",
+                    "tool_calls": [{
+                        "id": "call_read",
+                        "type": "function",
+                        "function": {
+                            "name": "read",
+                            "arguments": "{\"path\":\"src/main.rs\"}"
+                        }
+                    }]
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert_eq!(response.text, "Let me read that file for you.");
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].function.name, "read");
+    }
+
+    #[tokio::test]
+    async fn test_parse_response_without_tool_calls() {
+        let json = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Plain text response."
+                }
+            }]
+        }"#;
+        let response = parse_chat_completion_response_body(json).unwrap();
+        assert_eq!(response.text, "Plain text response.");
+        assert!(response.tool_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_build_request_with_tools() {
+        let settings = LayerSettings::test_default();
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "report_to_user",
+                "description": "Send a message to the user.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "message": {"type": "string", "description": "The message"},
+                        "wait": {"type": "boolean", "description": "Wait for reply"}
+                    },
+                    "required": ["message", "wait"]
+                }
+            }
+        }]);
+        let tools_vec: Vec<serde_json::Value> = serde_json::from_value(tools.clone()).unwrap();
+        let request = LlmRequest {
+            messages: vec![LlmMessage::system("You are helpful.")],
+            tools: Some(tools_vec),
+            ..LlmRequest::from_prompt(String::new())
+        };
+        let body = build_chat_completion_request_body(&settings, &request, 100);
+        let json = serde_json::to_string(&body).unwrap();
+        assert!(
+            json.contains("\"tools\""),
+            "request should include tools field"
+        );
+        assert!(
+            json.contains("\"report_to_user\""),
+            "tools should include report_to_user"
+        );
     }
 }

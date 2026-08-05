@@ -90,6 +90,63 @@ pub(crate) fn is_integer(value: &serde_json::Value) -> bool {
     }
 }
 
+// ── OpenAI function calling helpers ────────────────────────────────────
+
+impl Tool {
+    /// Convert this tool definition to an OpenAI-compatible function
+    /// descriptor for the `tools` array in a chat completion request.
+    pub fn to_openai_function(&self) -> serde_json::Value {
+        let mut properties = serde_json::Map::new();
+        let mut required = Vec::new();
+
+        for arg in &self.arguments {
+            let type_name = match arg.kind {
+                ArgumentKind::String | ArgumentKind::Path => "string",
+                ArgumentKind::Integer => "integer",
+                ArgumentKind::Float => "number",
+                ArgumentKind::Boolean => "boolean",
+                ArgumentKind::Json => "object",
+            };
+            let mut prop = serde_json::Map::new();
+            prop.insert(
+                "type".to_string(),
+                serde_json::Value::String(type_name.to_string()),
+            );
+            prop.insert(
+                "description".to_string(),
+                serde_json::Value::String(arg.description.clone()),
+            );
+            properties.insert(arg.name.clone(), serde_json::Value::Object(prop));
+
+            if arg.required {
+                required.push(serde_json::Value::String(arg.name.clone()));
+            }
+        }
+
+        let mut parameters = serde_json::Map::new();
+        parameters.insert(
+            "type".to_string(),
+            serde_json::Value::String("object".to_string()),
+        );
+        parameters.insert(
+            "properties".to_string(),
+            serde_json::Value::Object(properties),
+        );
+        if !required.is_empty() {
+            parameters.insert("required".to_string(), serde_json::Value::Array(required));
+        }
+
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": parameters,
+            }
+        })
+    }
+}
+
 // ── Session kind & availability matrix ────────────────────────────────
 
 /// Opaque session type tag — defined by the creating stage.

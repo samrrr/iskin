@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -102,7 +102,7 @@ pub struct Session {
     pub compaction_count: u64,
 
     // ── Runtime state ──
-    pub run_state: Mutex<RunState>,
+    pub run_state: tokio::sync::Mutex<RunState>,
 }
 
 // Manual Clone: creates a fresh RunState for the clone.
@@ -118,7 +118,7 @@ impl Clone for Session {
             next_message_index: self.next_message_index,
             transcript_file_index: self.transcript_file_index,
             compaction_count: self.compaction_count,
-            run_state: Mutex::new(RunState::default()),
+            run_state: tokio::sync::Mutex::new(RunState::default()),
         }
     }
 }
@@ -217,6 +217,11 @@ pub enum MessageVariant {
         /// Only the LAST tool in a batch is checked.
         #[serde(skip, default)]
         should_stop: bool,
+        /// Tool call ID from the LLM's tool_calls response.
+        /// Used to link tool results back to the assistant's tool call
+        /// in multi-turn function calling.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
     },
 }
 
@@ -241,6 +246,29 @@ impl MessageVariant {
                 Some("tool execution failed".to_string())
             },
             should_stop,
+            tool_call_id: None,
+        }
+    }
+
+    /// Convenience: ToolResult with tool_call_id and should_stop.
+    pub fn tool_result_with_id(
+        tool: &str,
+        ok: bool,
+        output: &str,
+        should_stop: bool,
+        tool_call_id: Option<String>,
+    ) -> Self {
+        MessageVariant::ToolResult {
+            tool: tool.to_string(),
+            ok,
+            output: output.to_string(),
+            error: if ok {
+                None
+            } else {
+                Some("tool execution failed".to_string())
+            },
+            should_stop,
+            tool_call_id,
         }
     }
 
@@ -339,7 +367,7 @@ impl Session {
             next_message_index: 0,
             transcript_file_index: 0,
             compaction_count: 0,
-            run_state: Mutex::new(RunState {
+            run_state: tokio::sync::Mutex::new(RunState {
                 pending_messages: Vec::new(),
                 is_running: false,
             }),
@@ -402,7 +430,9 @@ impl Session {
     /// Enqueue a message variant into the pending messages queue.
     /// Used to deliver inbound user messages to the session's inbox.
     pub fn enqueue_message(&self, variant: MessageVariant) {
-        let mut state = self.run_state.lock().expect("run_state poisoned");
+        // Use try_lock — in practice the RunState mutex is never
+        // contended because it's only locked briefly for push/drain.
+        let mut state = self.run_state.try_lock().expect("run_state contended");
         state.pending_messages.push(variant);
     }
 
@@ -412,7 +442,8 @@ impl Session {
     /// - System/Compaction/Facts/Thinking → System
     /// - User → User
     /// - Model → Assistant (with `reasoning_content` preserved)
-    /// - Tool/ToolCall/ToolResult → User
+    /// - Tool/ToolCall → User (legacy text-based format)
+    /// - ToolResult → Tool (function calling format with tool_call_id + name)
     pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
         use iskin_types::traits::{LlmMessage, LlmRole};
         let mut messages: Vec<LlmMessage> = Vec::new();
@@ -423,6 +454,9 @@ impl Session {
                 role: LlmRole::System,
                 content: self.system_prompt.clone(),
                 reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
             });
         }
 
@@ -432,41 +466,90 @@ impl Session {
                 role: LlmRole::System,
                 content: pinned.content.clone(),
                 reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
             });
         }
 
         for msg in &self.messages {
-            let (role, content, reasoning) = match &msg.variant {
+            match &msg.variant {
                 MessageVariant::System { text }
                 | MessageVariant::Compaction { text }
-                | MessageVariant::Thinking { text } => (LlmRole::System, text.clone(), None),
+                | MessageVariant::Thinking { text } => {
+                    messages.push(LlmMessage {
+                        role: LlmRole::System,
+                        content: text.clone(),
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
                 MessageVariant::Facts { items } => {
                     let lines: Vec<String> = items
                         .iter()
                         .map(|item| format!("- {}", item.content))
                         .collect();
-                    (
-                        LlmRole::System,
-                        format!("RELEVANT FACTS:\n{}", lines.join("\n")),
-                        None,
-                    )
+                    messages.push(LlmMessage {
+                        role: LlmRole::System,
+                        content: format!("RELEVANT FACTS:\n{}", lines.join("\n")),
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
                 }
-                MessageVariant::User { text } => (LlmRole::User, text.clone(), None),
+                MessageVariant::User { text } => {
+                    messages.push(LlmMessage {
+                        role: LlmRole::User,
+                        content: text.clone(),
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
                 MessageVariant::Model {
                     text,
                     reasoning_content,
-                } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
-                MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
-                MessageVariant::ToolCall { tool, arguments } => (
-                    LlmRole::User,
-                    format!("Action: {} with arguments: {}", tool, arguments),
-                    None,
-                ),
+                } => {
+                    messages.push(LlmMessage {
+                        role: LlmRole::Assistant,
+                        content: text.clone(),
+                        reasoning_content: reasoning_content.clone(),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
+                MessageVariant::Tool { text: tool_text } => {
+                    // Legacy text-based format — send as user message.
+                    messages.push(LlmMessage {
+                        role: LlmRole::User,
+                        content: tool_text.clone(),
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
+                MessageVariant::ToolCall { tool, arguments } => {
+                    messages.push(LlmMessage {
+                        role: LlmRole::User,
+                        content: format!("Action: {} with arguments: {}", tool, arguments),
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
                 MessageVariant::ToolResult {
                     tool,
                     ok,
                     output,
                     error,
+                    tool_call_id,
                     ..
                 } => {
                     let body = if *ok {
@@ -478,14 +561,16 @@ impl Session {
                             error.as_deref().unwrap_or("unknown")
                         )
                     };
-                    (LlmRole::User, body, None)
+                    messages.push(LlmMessage {
+                        role: LlmRole::Tool,
+                        content: body,
+                        reasoning_content: None,
+                        tool_calls: None,
+                        tool_call_id: tool_call_id.clone(),
+                        name: Some(tool.clone()),
+                    });
                 }
-            };
-            messages.push(LlmMessage {
-                role,
-                content,
-                reasoning_content: reasoning,
-            });
+            }
         }
 
         messages
@@ -640,7 +725,7 @@ fn build_compacted_session(
         next_message_index: new_next_index,
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
-        run_state: Mutex::new(RunState::default()),
+        run_state: tokio::sync::Mutex::new(RunState::default()),
     }
 }
 
@@ -803,7 +888,7 @@ impl SessionRegistry {
                 next_message_index,
                 transcript_file_index,
                 compaction_count: index.compaction_count,
-                run_state: Mutex::new(RunState::default()),
+                run_state: tokio::sync::Mutex::new(RunState::default()),
             };
 
             registry.insert(session);
@@ -1595,65 +1680,55 @@ mod tests {
 
 // ── Step execution ───────────────────────────────────────────────────
 
-/// Expand `{TOOLS}` placeholder in a prompt template with tool descriptions.
-pub fn expand_tools(template: &str, tools: &ToolRegistry) -> String {
-    let descriptions: Vec<String> = tools
-        .iter()
-        .map(|t| {
-            let args: Vec<String> = t
-                .arguments
-                .iter()
-                .map(|a| {
-                    format!(
-                        "    - {} ({}, {}): {}",
-                        a.name,
-                        a.kind.type_name(),
-                        if a.required { "required" } else { "optional" },
-                        a.description
-                    )
-                })
-                .collect();
-            if args.is_empty() {
-                format!("- {}: {}", t.name, t.description)
-            } else {
-                format!("- {}: {}\n{}", t.name, t.description, args.join("\n"))
-            }
-        })
-        .collect();
-    template.replace("{TOOLS}", &descriptions.join("\n"))
+/// Expand `{TOOLS}` placeholder in a prompt template by removing it.
+/// With function calling, tools are sent through the API `tools` array,
+/// so the prompt only needs the placeholder removed.
+pub fn expand_tools(template: &str) -> String {
+    template.replace("{TOOLS}", "")
 }
 
-/// Run one reasoning step: LLM call → tool execution → continuation decision.
+/// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.
 ///
 /// Returns `true` if the session should continue, `false` if it should stop.
 ///
 /// Rules:
-/// - LLM response with no tool calls → stop.
-/// - Tools executed in order. Only the LAST tool decides stop/continue.
-/// - `should_stop` is a runtime field on ToolResult (NOT in transcript).
+/// - LLM response with tool_calls → execute each tool.
+/// - Only the LAST tool decides stop/continue (via should_stop).
+/// - LLM response with no tool_calls → treat as implicit report_to_user, stop.
 /// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
 pub async fn run_one_step(
     session_ptr: &Arc<RwLock<Session>>,
-    system_prompt_template: &str,
+    _system_prompt_template: &str,
     llm: &Arc<dyn LlmCaller + Send + Sync>,
     tools: &ToolRegistry,
     on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> bool {
-    // 1. Build prompt: expand {TOOLS} + transcript.
-    let prompt = {
+    // 1. Build structured messages from session transcript.
+    let messages = {
         let session = session_ptr.read().await;
-        let transcript: String = session
-            .messages
-            .iter()
-            .map(|m| m.render())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let full_prompt = expand_tools(system_prompt_template, tools);
-        format!("{}\n\nTranscript:\n{}", full_prompt, transcript)
+        let mut msgs = session.to_llm_messages();
+        // Replace {TOOLS} in the system prompt (first message).
+        if let Some(first) = msgs.first_mut() {
+            if first.role == iskin_types::traits::LlmRole::System {
+                first.content = first.content.replace("{TOOLS}", "");
+            }
+        }
+        msgs
     };
 
-    // 2. LLM call.
-    let request = LlmRequest::from_prompt(prompt);
+    // 2. Build LLM request with tools array.
+    let openai_tools = tools.to_openai_tools();
+    let request = LlmRequest {
+        messages,
+        tools: if openai_tools.is_empty() {
+            None
+        } else {
+            Some(openai_tools)
+        },
+        ..LlmRequest::from_prompt(String::new())
+    };
+
+    // 3. Call LLM.
     let response = match llm.call(request).await {
         Ok(r) => r,
         Err(e) => {
@@ -1664,14 +1739,100 @@ pub async fn run_one_step(
         }
     };
 
-    // 3. Detect tool calls in the response text (text-based MVP).
-    let tool_names: Vec<&str> = tools
-        .iter()
-        .filter(|t| response.text.contains(&t.name))
-        .map(|t| &*t.name)
-        .collect();
+    // 4. Process tool_calls or implicit report_to_user.
+    if !response.tool_calls.is_empty() {
+        // LLM called tools — execute each one.
+        let mut last_should_stop = false;
 
-    if tool_names.is_empty() {
+        {
+            let mut session = session_ptr.write().await;
+
+            // Push model response (content may be empty if it's tool-call-only).
+            if !response.text.is_empty() {
+                session.push(MessageVariant::model(response.text.clone()));
+            }
+
+            for tc in &response.tool_calls {
+                let tool_name = &tc.function.name;
+
+                // Notify the callback for side effects (like advance signals).
+                if let Some(cb) = on_tool {
+                    cb(tool_name);
+                }
+
+                // Parse arguments as JSON.
+                let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        session.push(MessageVariant::tool_result_with_id(
+                            tool_name,
+                            false,
+                            &format!("Failed to parse arguments: {e}"),
+                            false,
+                            Some(tc.id.clone()),
+                        ));
+                        continue;
+                    }
+                };
+
+                // Validate the tool call.
+                let validation = tools.validate(tool_name, &args);
+                let (ok, output) = match validation {
+                    Ok(()) => {
+                        // Determine should_stop from tool semantics.
+                        let should_stop = match tool_name.as_str() {
+                            "advance_to_next_stage" | "implementation_complete" => true,
+                            "report_to_user" => {
+                                // Heuristic: if wait is true → stop; if false → continue.
+                                args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)
+                            }
+                            _ => false,
+                        };
+                        // Set last_should_stop — only the last tool matters.
+                        last_should_stop = should_stop;
+                        (true, format!("Executed {tool_name}"))
+                    }
+                    Err(e) => (false, e.to_string()),
+                };
+
+                session.push(MessageVariant::tool_result_with_id(
+                    tool_name,
+                    ok,
+                    &output,
+                    false, // should_stop only from last tool
+                    Some(tc.id.clone()),
+                ));
+            }
+        }
+
+        // 5. Drain pending messages and decide continuation.
+        let should_continue = {
+            let session = session_ptr.read().await;
+            let mut rs = session.run_state.lock().await;
+            let had_pending = !rs.pending_messages.is_empty();
+            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
+            drop(rs);
+            drop(session);
+
+            // Push drained messages.
+            if !drained.is_empty() {
+                let mut session = session_ptr.write().await;
+                for v in drained {
+                    session.push(v);
+                }
+            }
+
+            let cont = had_pending || !last_should_stop;
+            if !cont {
+                let session = session_ptr.read().await;
+                let mut rs = session.run_state.lock().await;
+                rs.is_running = false;
+            }
+            cont
+        };
+
+        should_continue
+    } else {
         // No explicit tool calls — treat as implicit report_to_user(wait: true).
         // LLM response goes to the user, session stops to wait for next input.
         let mut session = session_ptr.write().await;
@@ -1684,7 +1845,7 @@ pub async fn run_one_step(
         ));
 
         let (drained, had_pending) = {
-            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            let mut rs = session.run_state.lock().await;
             let had = !rs.pending_messages.is_empty();
             let d: Vec<_> = rs.pending_messages.drain(..).collect();
             if !had {
@@ -1696,72 +1857,8 @@ pub async fn run_one_step(
         for v in drained {
             session.push(v);
         }
-        return had_pending;
+        had_pending
     }
-
-    // 4. Execute each detected tool (simulated for MVP).
-    let mut last_should_stop = false;
-    let mut tool_outputs = Vec::new();
-
-    for name in &tool_names {
-        if let Some(cb) = on_tool {
-            cb(name);
-        }
-
-        // Determine should_stop based on tool name + heuristic args.
-        let should_stop = match *name {
-            "advance_to_next_stage" | "implementation_complete" => true,
-            "report_to_user" => {
-                // Heuristic: if response contains "wait" near the tool → true
-                // Default for conversation: true (always wait for user)
-                !response.text.to_lowercase().contains("wait: false")
-                    && !response.text.to_lowercase().contains("wait=false")
-            }
-            _ => false,
-        };
-
-        last_should_stop = should_stop;
-        tool_outputs.push((name, should_stop));
-    }
-
-    // 5. Update transcript: push model response + tool results.
-    let should_continue = {
-        let mut session = session_ptr.write().await;
-
-        // Push own response.
-        session.push(MessageVariant::model(response.text.clone()));
-
-        // Push tool results (with should_stop — NOT in transcript).
-        for (name, stop) in tool_outputs {
-            session.push(MessageVariant::tool_result(
-                name,
-                true,
-                &format!("Executed {name}"),
-                stop,
-            ));
-        }
-
-        // Drain pending.
-        let (drained, cont) = {
-            let mut rs = session.run_state.lock().expect("run_state poisoned");
-            let had_pending = !rs.pending_messages.is_empty();
-            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
-            (drained, had_pending || !last_should_stop)
-        };
-
-        for v in drained {
-            session.push(v);
-        }
-
-        if !cont {
-            let mut rs = session.run_state.lock().expect("run_state poisoned");
-            rs.is_running = false;
-        }
-
-        cont
-    };
-
-    should_continue
 }
 
 /// Run the session in a loop until it stops.
@@ -1776,6 +1873,16 @@ pub async fn spawn_session_worker(
     tools: Arc<ToolRegistry>,
     on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 ) {
+    // Runtime guard: verify the system prompt contains {TOOLS} before the loop.
+    // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
+    if !system_prompt.contains("{TOOLS}") {
+        iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM"
+        );
+        return;
+    }
+
     loop {
         let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
 
@@ -1783,7 +1890,7 @@ pub async fn spawn_session_worker(
 
         if !cont {
             let session = session_ptr.read().await;
-            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            let mut rs = session.run_state.lock().await;
             if rs.pending_messages.is_empty() {
                 rs.is_running = false;
                 break;

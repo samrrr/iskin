@@ -52,6 +52,72 @@ pub struct LlmMessage {
     /// MUST be sent back for every assistant message in thinking mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// Tool calls made by the assistant (function calling).
+    /// Populated from the LLM response and preserved for multi-turn context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    /// Tool call ID for `role: "tool"` messages — links a tool result
+    /// back to the assistant's tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Tool name for `role: "tool"` messages — identifies which tool
+    /// produced this result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl LlmMessage {
+    /// Construct a `system`-role message.
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: LlmRole::System,
+            content: content.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    /// Construct a `user`-role message.
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: LlmRole::User,
+            content: content.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    /// Construct an `assistant`-role message with optional tool calls.
+    pub fn assistant(content: impl Into<String>, tool_calls: Option<Vec<ToolCall>>) -> Self {
+        Self {
+            role: LlmRole::Assistant,
+            content: content.into(),
+            reasoning_content: None,
+            tool_calls,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    /// Construct a `tool`-role message (tool execution result).
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: LlmRole::Tool,
+            content: content.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
+            name: Some(name.into()),
+        }
+    }
 }
 
 // ── LlmRequest / LlmResponse ─────────────────────────────────────────────
@@ -82,6 +148,11 @@ pub struct LlmRequest {
     pub presence_penalty: Option<f64>,
     /// Stop sequences. Empty = provider default.
     pub stop_tokens: Vec<String>,
+    /// Tool definitions for function calling (OpenAI-compatible format).
+    /// When `Some`, the LLM may respond with `tool_calls` instead of text.
+    /// When `None`, the LLM responds with plain text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<serde_json::Value>>,
 }
 
 impl LlmRequest {
@@ -94,6 +165,9 @@ impl LlmRequest {
                 role: LlmRole::User,
                 content: prompt,
                 reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
             }],
             model: String::new(),
             temperature: 0.0,
@@ -103,6 +177,7 @@ impl LlmRequest {
             frequency_penalty: None,
             presence_penalty: None,
             stop_tokens: Vec::new(),
+            tools: None,
         }
     }
 }
@@ -115,6 +190,34 @@ pub struct LlmResponse {
     /// (DeepSeek `reasoning_content`). `None` when the model or transport
     /// does not expose reasoning output.
     pub thinking: Option<String>,
+    /// Tool calls the model requested (function calling).
+    /// When present, these should be executed and results fed back
+    /// to the LLM as `role: "tool"` messages.
+    pub tool_calls: Vec<ToolCall>,
+}
+
+// ── Function calling types ───────────────────────────────────────────────
+
+/// A tool call requested by the LLM (OpenAI/DeepSeek function calling format).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ToolCall {
+    /// Unique identifier for this tool call (e.g. "call_abc123").
+    pub id: String,
+    /// Always "function" in the OpenAI-compatible format.
+    #[serde(rename = "type")]
+    pub call_type: String,
+    /// The function being called.
+    pub function: ToolCallFunction,
+}
+
+/// The function details within a [`ToolCall`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ToolCallFunction {
+    /// Name of the tool/function to call.
+    pub name: String,
+    /// JSON-encoded arguments string (e.g. `{"path": "src/main.rs"}`).
+    /// Must be parsed as JSON separately.
+    pub arguments: String,
 }
 
 /// LLM transport. Implemented by `iskin_llm`.
