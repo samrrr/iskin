@@ -1808,11 +1808,6 @@ pub async fn run_one_step(
             for tc in &response.tool_calls {
                 let tool_name = &tc.function.name;
 
-                // Notify the callback for side effects (like advance signals).
-                if let Some(cb) = on_tool {
-                    cb(tool_name);
-                }
-
                 // Parse arguments as JSON.
                 let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
                     Ok(v) => v,
@@ -1863,6 +1858,12 @@ pub async fn run_one_step(
                         };
                         // Set last_should_stop — only the last tool matters.
                         last_should_stop = should_stop;
+
+                        // Notify the callback AFTER successful validation.
+                        if let Some(cb) = on_tool {
+                            cb(tool_name);
+                        }
+
                         (true, format!("Executed {tool_name}"))
                     }
                     Err(e) => (false, e.to_string()),
