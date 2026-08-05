@@ -13,6 +13,8 @@
 //! fails immediately. After 3 exhausted attempts, returns
 //! [`IskinError::Unavailable`] — a signal to halt and wait for manual retry.
 
+use async_trait::async_trait;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -111,7 +113,7 @@ pub struct DeepSeekClient {
     /// Injected layer settings (model, temperature, thinking level).
     /// Arc so the caller holds a single copy across many streams.
     settings: Arc<LayerSettings>,
-    http_client: reqwest::blocking::Client,
+    http_client: reqwest::Client,
     /// Maximum tokens in the LLM response. Defaults to 65536.
     /// Override with [`with_max_tokens`](Self::with_max_tokens).
     max_tokens: u32,
@@ -127,7 +129,7 @@ impl DeepSeekClient {
     ///
     /// `settings` come from the caller's config — injected, not global (D5).
     pub fn new(api_key: String, settings: Arc<LayerSettings>) -> Result<Self, IskinError> {
-        let http_client = reqwest::blocking::Client::builder()
+        let http_client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|build_error| {
@@ -161,7 +163,7 @@ impl DeepSeekClient {
     /// Retryable: 5xx, 429, network errors. Non-retryable: 4xx (except 429).
     /// After 3 failed attempts returns [`IskinError::Unavailable`] — a signal
     /// that IskIn should halt and wait for manual retry.
-    fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    async fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         if request.messages.is_empty() {
             return Err(IskinError::Llm("messages array is empty".to_string()));
         }
@@ -178,7 +180,7 @@ impl DeepSeekClient {
         let mut last_error = None;
 
         for attempt in 1..=MAX_RETRIES {
-            match self.send_raw_request(&request_body) {
+            match self.send_raw_request(&request_body).await {
                 Ok(raw) => match interpret_http_response(raw.status_code, &raw.body_text) {
                     Ok(response) => return Ok(response),
                     Err(error) if (200..300).contains(&raw.status_code) => {
@@ -257,7 +259,7 @@ fn interpret_http_response(
 impl DeepSeekClient {
     /// Performs a single raw HTTP request: serialises the body, sends the
     /// POST, reads the status and response text. Does not interpret the body.
-    fn send_raw_request(
+    async fn send_raw_request(
         &self,
         request_body: &ChatCompletionRequestBody,
     ) -> Result<RawHttpResponse, IskinError> {
@@ -287,11 +289,12 @@ impl DeepSeekClient {
             .bearer_auth(&self.api_key)
             .json(request_body)
             .send()
+            .await
             .map_err(|send_error| IskinError::Llm(format!("request failed: {send_error}")))?;
 
         let elapsed_ms = start.elapsed().as_millis();
         let status_code = http_response.status().as_u16();
-        let response_body_text = http_response.text().map_err(|read_error| {
+        let response_body_text = http_response.text().await.map_err(|read_error| {
             IskinError::Llm(format!("failed to read response body: {read_error}"))
         })?;
 
@@ -348,9 +351,10 @@ pub fn make_llm_caller(
     DeepSeekClient::new(api_key, settings).map(|c| Box::new(c) as Box<dyn LlmCaller>)
 }
 
+#[async_trait]
 impl LlmCaller for DeepSeekClient {
-    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        self.call_with_retry(request)
+    async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        self.call_with_retry(request).await
     }
 }
 
@@ -486,8 +490,8 @@ mod tests {
     // Existing tests (adapted to new internals where needed)
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_build_request_body_with_default_settings() {
+    #[tokio::test]
+    async fn test_build_request_body_with_default_settings() {
         let settings = LayerSettings::test_default();
         let messages = [LlmMessage {
             role: iskin_types::traits::LlmRole::User,
@@ -509,8 +513,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_build_request_body_uses_injected_model_and_temperature() {
+    #[tokio::test]
+    async fn test_build_request_body_uses_injected_model_and_temperature() {
         let settings = LayerSettings {
             model: "deepseek-reasoner".to_string(),
             thinking: iskin_types::config::ThinkingLevel::High,
@@ -537,8 +541,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_parse_success_response() {
+    #[tokio::test]
+    async fn test_parse_success_response() {
         let response_body_text = r#"{
             "id": "chatcmpl-123",
             "object": "chat.completion",
@@ -556,8 +560,8 @@ mod tests {
         assert_eq!(llm_response.text, "The answer is 42.");
     }
 
-    #[test]
-    fn test_parse_malformed_response() {
+    #[tokio::test]
+    async fn test_parse_malformed_response() {
         let malformed_body_text = "not json at all";
         let parse_error = parse_chat_completion_response_body(malformed_body_text)
             .expect_err("malformed JSON must be an error");
@@ -572,8 +576,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_parse_response_with_no_choices() {
+    #[tokio::test]
+    async fn test_parse_response_with_no_choices() {
         let empty_choices_body_text = r#"{"choices": []}"#;
         let parse_error = parse_chat_completion_response_body(empty_choices_body_text)
             .expect_err("response without choices must be an error");
@@ -585,13 +589,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_call_rejects_empty_prompt() {
+    #[tokio::test]
+    async fn test_call_rejects_empty_prompt() {
         let settings = Arc::new(LayerSettings::test_default());
         let client = DeepSeekClient::new("test-key".to_string(), settings)
             .expect("client construction must succeed");
         let call_error = client
-            .call(LlmRequest::from_prompt("   ".to_string()))
+            .call(LlmRequest::from_prompt("   ".to_string().await))
             .expect_err("empty prompt must be rejected before any HTTP call");
         match call_error {
             IskinError::Llm(error_message) => {
@@ -605,8 +609,8 @@ mod tests {
     // Clean error body tests
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_truncate_chars_for_log_multibyte_safe() {
+    #[tokio::test]
+    async fn test_truncate_chars_for_log_multibyte_safe() {
         // Must not panic on multi-byte UTF-8 (byte slicing would).
         let text = "\u{044d}\u{044f}".repeat(300);
         let truncated = truncate_chars_for_log(&text, 200);
@@ -627,8 +631,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_parse_error_response_is_clean() {
+    #[tokio::test]
+    async fn test_parse_error_response_is_clean() {
         // 401 with a JSON error body: the error string must name the status
         // but must NOT contain any part of the raw body.
         let body = r#"{"error": {"message": "Invalid API key sk-secret-123", "type": "auth"}}"#;
@@ -649,8 +653,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_html_error_body_does_not_leak() {
+    #[tokio::test]
+    async fn test_html_error_body_does_not_leak() {
         // 503 with an HTML body: the error string must be exactly the clean
         // message — no HTML fragments anywhere.
         let body = "<html><head><title>503 Service Unavailable</title></head>\
@@ -664,15 +668,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_interpret_http_response_2xx_parses_body() {
+    #[tokio::test]
+    async fn test_interpret_http_response_2xx_parses_body() {
         let body = r#"{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}"#;
         let response = interpret_http_response(200, body).expect("2xx with valid body must parse");
         assert_eq!(response.text, "ok");
     }
 
-    #[test]
-    fn test_non_retryable_error_body_does_not_leak() {
+    #[tokio::test]
+    async fn test_non_retryable_error_body_does_not_leak() {
         // 4xx via interpret_http_response — error string must be clean.
         let body = r#"{"error": {"message": "Invalid API key"}}"#;
         let error = interpret_http_response(401, body).expect_err("401 must be an error");
@@ -688,8 +692,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_retryable_error_body_does_not_leak() {
+    #[tokio::test]
+    async fn test_retryable_error_body_does_not_leak() {
         // 5xx via interpret_http_response — the error string must be clean.
         let html_body = "<html><head><title>503 Service Unavailable</title></head>\
                         <body><h1>Service Unavailable</h1></body></html>";
@@ -707,8 +711,8 @@ mod tests {
     // Retry classification & jitter
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_classify_http_status_2xx_is_success() {
+    #[tokio::test]
+    async fn test_classify_http_status_2xx_is_success() {
         assert_eq!(
             classify_http_status_for_retry(200),
             HttpRetryDecision::Success
@@ -723,8 +727,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_classify_http_status_5xx_is_retryable() {
+    #[tokio::test]
+    async fn test_classify_http_status_5xx_is_retryable() {
         assert_eq!(
             classify_http_status_for_retry(500),
             HttpRetryDecision::Retryable
@@ -747,16 +751,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_classify_http_status_429_is_retryable() {
+    #[tokio::test]
+    async fn test_classify_http_status_429_is_retryable() {
         assert_eq!(
             classify_http_status_for_retry(429),
             HttpRetryDecision::Retryable
         );
     }
 
-    #[test]
-    fn test_classify_http_status_4xx_non_429_is_non_retryable() {
+    #[tokio::test]
+    async fn test_classify_http_status_4xx_non_429_is_non_retryable() {
         assert_eq!(
             classify_http_status_for_retry(400),
             HttpRetryDecision::NonRetryable
@@ -779,8 +783,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_classify_http_status_3xx_is_retryable() {
+    #[tokio::test]
+    async fn test_classify_http_status_3xx_is_retryable() {
         // 3xx (redirection) — unexpected from LLM API, treat as retryable
         assert_eq!(
             classify_http_status_for_retry(301),
@@ -792,8 +796,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_jitter_is_within_range() {
+    #[tokio::test]
+    async fn test_jitter_is_within_range() {
         // Call the delay calculation 100 times with random jitter values.
         // All results must be in [BASE_DELAY_SECS, BASE_DELAY_SECS + 1.0) seconds.
         let min_secs = BASE_DELAY_SECS as f64;
@@ -812,8 +816,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_retry_exhausted_returns_unavailable() {
+    #[tokio::test]
+    async fn test_retry_exhausted_returns_unavailable() {
         // Uses an unreachable endpoint to simulate a network error.
         // The client will try 3 times and then return IskinError::Unavailable.
         // In test mode BASE_DELAY_SECS = 0, so delays are 0–1 ms jitter only.
@@ -823,7 +827,7 @@ mod tests {
         // Point to a non-existent address — connection will fail immediately.
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest::from_prompt("hello".to_string()));
+        let result = client.call(LlmRequest::from_prompt("hello".to_string().await));
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
@@ -836,8 +840,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_retry_makes_exactly_three_attempts() {
+    #[tokio::test]
+    async fn test_retry_makes_exactly_three_attempts() {
         // Same unreachable endpoint — verify exactly 3 attempts before Unavailable.
         // We can't observe the attempt count directly, but the error message
         // mentions "3 attempts", and classification is tested separately.
@@ -846,7 +850,7 @@ mod tests {
             .expect("client construction must succeed");
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest::from_prompt("test".to_string()));
+        let result = client.call(LlmRequest::from_prompt("test".to_string().await));
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
@@ -861,8 +865,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_non_retryable_error_in_unavailable_message() {
+    #[tokio::test]
+    async fn test_non_retryable_error_in_unavailable_message() {
         // 401 is non-retryable, but we check the error type returned from the API.
         // Since we can't easily trigger a real 401 from DeepSeek without a key,
         // we verify the classification logic instead.
@@ -877,8 +881,8 @@ mod tests {
     // Thinking level tests
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_build_request_body_with_max_thinking_effort() {
+    #[tokio::test]
+    async fn test_build_request_body_with_max_thinking_effort() {
         let settings = LayerSettings {
             thinking: iskin_types::config::ThinkingLevel::Max,
             model: "deepseek-v4-pro".to_string(),
@@ -905,8 +909,8 @@ mod tests {
     // reasoning_content parsing tests
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_parse_response_with_reasoning_content() {
+    #[tokio::test]
+    async fn test_parse_response_with_reasoning_content() {
         let json = r#"{
             "choices": [{
                 "message": {
@@ -924,8 +928,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_parse_response_without_reasoning_content() {
+    #[tokio::test]
+    async fn test_parse_response_without_reasoning_content() {
         let json = r#"{
             "choices": [{
                 "message": {

@@ -1649,7 +1649,7 @@ pub async fn run_one_step(
 
     // 2. LLM call.
     let request = LlmRequest::from_prompt(prompt);
-    let response = match llm.call(request) {
+    let response = match llm.call(request).await {
         Ok(r) => r,
         Err(e) => {
             let mut s = session_ptr.write().await;

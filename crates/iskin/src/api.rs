@@ -82,7 +82,9 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
             };
 
             match result {
-                StageResult::Running => { tokio::task::yield_now().await; }
+                StageResult::Running => {
+                    tokio::task::yield_now().await;
+                }
                 StageResult::Advance(n) => {
                     iskin_logger::log!(iskin_logger::Level::Info, "Stage advancing to {n}");
                     break;

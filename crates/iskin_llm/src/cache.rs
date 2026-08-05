@@ -16,6 +16,8 @@
 //! one database. Lookups are indexed by primary key — no full-file parsing
 //! regardless of cache size.
 
+use async_trait::async_trait;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -226,8 +228,9 @@ impl CacheLayer {
     }
 }
 
+#[async_trait]
 impl LlmCaller for CacheLayer {
-    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         // Use serialized messages as cache key — captures the full prompt content.
         let messages_json =
             serde_json::to_string(&request.messages).unwrap_or_else(|_| String::new());
@@ -243,7 +246,7 @@ impl LlmCaller for CacheLayer {
         }
 
         // Cache miss — call inner, then persist.
-        let response = self.inner.call(request)?;
+        let response = self.inner.call(request).await?;
         self.insert(&key, &messages_json, &response.text);
 
         Ok(response)
@@ -282,8 +285,9 @@ mod tests {
         }
     }
 
+    #[async_trait]
     impl LlmCaller for CountingMock {
-        fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+        async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
             self.call_count.fetch_add(1, Ordering::SeqCst);
             Ok(LlmResponse {
                 text: self.response.clone(),
@@ -311,8 +315,8 @@ mod tests {
 
     // ── basic cache behaviour ──────────────────────────────────────────
 
-    #[test]
-    fn same_call_twice_second_is_cached() {
+    #[tokio::test]
+    async fn same_call_twice_second_is_cached() {
         let count = Arc::new(AtomicUsize::new(0));
         let layer = in_memory_layer(&count, "the answer");
 
@@ -327,8 +331,8 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn different_prompts_are_separate_calls() {
+    #[tokio::test]
+    async fn different_prompts_are_separate_calls() {
         let count = Arc::new(AtomicUsize::new(0));
         let layer = in_memory_layer(&count, "response");
 
@@ -346,8 +350,8 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
-    #[test]
-    fn different_temperature_are_separate_calls() {
+    #[tokio::test]
+    async fn different_temperature_are_separate_calls() {
         // Both layers share ONE database file — only the params differ.
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
@@ -375,8 +379,8 @@ mod tests {
         assert_eq!(count2.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn different_model_are_separate_calls() {
+    #[tokio::test]
+    async fn different_model_are_separate_calls() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
 
@@ -403,8 +407,8 @@ mod tests {
 
     // ── database persistence ───────────────────────────────────────────
 
-    #[test]
-    fn save_to_db_and_load_back() {
+    #[tokio::test]
+    async fn save_to_db_and_load_back() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
 
@@ -430,8 +434,8 @@ mod tests {
         assert_eq!(count2.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn load_from_existing_db_hit_without_inner_call() {
+    #[tokio::test]
+    async fn load_from_existing_db_hit_without_inner_call() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
 
@@ -486,8 +490,8 @@ mod tests {
 
     // ── hit counting & stats ───────────────────────────────────────────
 
-    #[test]
-    fn hit_count_increments_on_repeated_access() {
+    #[tokio::test]
+    async fn hit_count_increments_on_repeated_access() {
         let count = Arc::new(AtomicUsize::new(0));
         let layer = in_memory_layer(&count, "counted");
 
@@ -502,8 +506,8 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn stats_on_empty_cache_are_zero() {
+    #[tokio::test]
+    async fn stats_on_empty_cache_are_zero() {
         let count = Arc::new(AtomicUsize::new(0));
         let layer = in_memory_layer(&count, "unused");
 
@@ -518,8 +522,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stats_estimate_tokens_saved() {
+    #[tokio::test]
+    async fn stats_estimate_tokens_saved() {
         let count = Arc::new(AtomicUsize::new(0));
         // 40 chars → ~10 estimated tokens per hit.
         let layer = in_memory_layer(&count, &"x".repeat(40));
@@ -537,8 +541,8 @@ mod tests {
 
     // ── edge cases ─────────────────────────────────────────────────────
 
-    #[test]
-    fn no_db_path_still_caches_in_memory() {
+    #[tokio::test]
+    async fn no_db_path_still_caches_in_memory() {
         let count = Arc::new(AtomicUsize::new(0));
         let layer = in_memory_layer(&count, "in-memory only");
 
@@ -550,11 +554,12 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn returns_inner_error_on_cache_miss() {
+    #[tokio::test]
+    async fn returns_inner_error_on_cache_miss() {
         struct FailingMock;
+        #[async_trait]
         impl LlmCaller for FailingMock {
-            fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
                 Err(IskinError::Llm("simulated failure".to_string()))
             }
         }
@@ -568,8 +573,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_on_invalid_path_returns_storage_error() {
+    #[tokio::test]
+    async fn open_on_invalid_path_returns_storage_error() {
         // A directory is not a valid SQLite database path.
         let dir = tempfile::tempdir().expect("temp dir");
         let count = Arc::new(AtomicUsize::new(0));
@@ -589,8 +594,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn key_changes_when_params_change() {
+    #[tokio::test]
+    async fn key_changes_when_params_change() {
         let mut params_a = test_params();
         params_a.temperature = 0.0;
         params_a.model = "m1".to_string();
@@ -608,16 +613,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn key_changes_when_prompt_changes() {
+    #[tokio::test]
+    async fn key_changes_when_prompt_changes() {
         let params = test_params_with_model();
         let key_hello = CacheLayer::make_key(&params, "hello");
         let key_world = CacheLayer::make_key(&params, "world");
         assert_ne!(key_hello, key_world);
     }
 
-    #[test]
-    fn key_is_stable_across_calls() {
+    #[tokio::test]
+    async fn key_is_stable_across_calls() {
         let params = test_params_with_model();
         let key1 = CacheLayer::make_key(&params, "stable prompt");
         let key2 = CacheLayer::make_key(&params, "stable prompt");

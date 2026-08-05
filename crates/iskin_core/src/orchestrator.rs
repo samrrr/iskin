@@ -79,7 +79,10 @@ pub(crate) fn persist_transcript(
     }
 
     if let Err(e) = persist_session_to_disk(&session, data_dir) {
-        iskin_logger::log!(LogLevel::Warning, "cannot persist session '{stream_id}': {e}");
+        iskin_logger::log!(
+            LogLevel::Warning,
+            "cannot persist session '{stream_id}': {e}"
+        );
         return;
     }
 

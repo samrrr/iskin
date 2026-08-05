@@ -118,9 +118,9 @@ pub struct LlmResponse {
 }
 
 /// LLM transport. Implemented by `iskin_llm`.
+#[async_trait::async_trait]
 pub trait LlmCaller {
-    fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError>;
-    // TODO: async (tokio) once the vertical slice works end to end.
+    async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError>;
 }
 
 /// Environment observer. Implemented by `iskin_env`. Read-only.

@@ -55,14 +55,14 @@ impl IngressEngine {
     /// calling the LLM. LLM failures and unparseable responses are returned
     /// as [`IskinError::Llm`]. Individual invalid facts (empty statement,
     /// confidence outside `0.0..=1.0`) are skipped with a logged warning.
-    pub fn ingest(&self, message: &str) -> Result<Vec<Fact>, IskinError> {
+    pub async fn ingest(&self, message: &str) -> Result<Vec<Fact>, IskinError> {
         let trimmed_message = message.trim();
         if trimmed_message.is_empty() {
             return Ok(Vec::new());
         }
 
         let request = LlmRequest::from_prompt(render_ingress_prompt(trimmed_message));
-        let response = self.llm_caller.call(request)?;
+        let response = self.llm_caller.call(request).await?;
 
         let extraction = parse_fact_extraction_response(&response.text).map_err(|parse_error| {
             IskinError::Llm(format!(
