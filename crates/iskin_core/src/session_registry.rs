@@ -46,7 +46,7 @@ pub async fn create_impl_session(
     let id = SessionId(session_id.to_string());
     let mut session = Session::new(
         id.clone(),
-        SessionKind::Implementation,
+        SessionKind::new(SessionKind::IMPLEMENTATION),
         SessionState::Passive,
     );
     session.system_prompt = prompts.impl_template.clone();
@@ -100,7 +100,7 @@ mod tests {
         // Check in memory.
         let s = ptr.read().await;
         assert_eq!(s.id, SessionId("impl_test_1".into()));
-        assert_eq!(s.kind, SessionKind::Implementation);
+        assert_eq!(s.kind, SessionKind::new(SessionKind::IMPLEMENTATION));
         assert_eq!(s.system_prompt, "impl system prompt");
         assert_eq!(s.messages.len(), 1);
     }

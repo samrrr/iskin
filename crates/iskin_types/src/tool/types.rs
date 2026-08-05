@@ -92,15 +92,22 @@ pub(crate) fn is_integer(value: &serde_json::Value) -> bool {
 
 // ── Session kind & availability matrix ────────────────────────────────
 
-/// Session kind determines which tools a session is permitted to use.
-///
-/// See `tools.md` §3.2 for the full availability matrix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionKind {
-    /// Leaf session — can only report back to main.
-    Conversation,
-    /// Orchestrator session — can send messages, create plans, spawn impls, sleep.
-    Main,
-    /// Worker session — filesystem access + reporting.
-    Impl,
+/// Opaque session type tag — defined by the creating stage.
+/// The registry does not know its meaning.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionKind(String);
+
+impl SessionKind {
+    pub fn new(kind: impl Into<String>) -> Self { Self(kind.into()) }
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Display for SessionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for SessionKind {
+    fn from(s: &str) -> Self { Self(s.to_string()) }
 }

@@ -122,7 +122,7 @@ impl Stage for Stage0 {
         if !self.spawned {
             let id = SessionId("dialogue".to_string());
             let mut session =
-                Session::new(id.clone(), SessionKind::Conversation, SessionState::Passive);
+                Session::new(id.clone(), SessionKind::new(SessionKind::CONVERSATION), SessionState::Passive);
             session.system_prompt = self.prompt.clone();
 
             let session_ptr = {
@@ -435,7 +435,7 @@ mod tests {
         let id = SessionId("dialogue".to_string());
         let mut session = Session::new(
             id.clone(),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             StreamSessionState::Passive,
         );
         session.push(MessageVariant::User {

@@ -28,16 +28,28 @@ pub struct SessionId(pub String);
 
 // ── SessionKind ─────────────────────────────────────────────────────
 
-/// The role of a session — counterpart to `StreamKind` in the old model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionKind {
-    /// User conversation — receives messages, responds.
-    Conversation,
-    /// Orchestrator — plans, delegates, never acts.
-    Main,
-    /// Worker — executes a single plan step with pinned context.
-    Implementation,
+/// Opaque session type tag — defined by the creating stage.
+/// The registry does not know its meaning.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionKind(String);
+
+impl SessionKind {
+    pub const CONVERSATION: &'static str = "conversation";
+    pub const MAIN: &'static str = "main";
+    pub const IMPLEMENTATION: &'static str = "implementation";
+
+    pub fn new(kind: impl Into<String>) -> Self { Self(kind.into()) }
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Display for SessionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for SessionKind {
+    fn from(s: &str) -> Self { Self(s.to_string()) }
 }
 
 // ── SessionConfig ───────────────────────────────────────────────────
@@ -91,7 +103,7 @@ impl Clone for Session {
     fn clone(&self) -> Self {
         Self {
             id: self.id.clone(),
-            kind: self.kind,
+            kind: self.kind.clone(),
             state: self.state,
             system_prompt: self.system_prompt.clone(),
             pinned_data: self.pinned_data.clone(),
@@ -311,11 +323,11 @@ impl Session {
     /// from the stream id prefix.
     pub fn from_transcript(stream_id: &str, transcript: &Transcript) -> Self {
         let kind = if stream_id == "conversation" {
-            SessionKind::Conversation
+            SessionKind::new(SessionKind::CONVERSATION)
         } else if stream_id == "main" {
-            SessionKind::Main
+            SessionKind::new(SessionKind::MAIN)
         } else {
-            SessionKind::Implementation
+            SessionKind::new(SessionKind::IMPLEMENTATION)
         };
 
         let mut session = Self::new(
@@ -592,7 +604,7 @@ fn build_compacted_session(
 
     Session {
         id: session.id.clone(),
-        kind: session.kind,
+        kind: session.kind.clone(),
         state: session.state,
         system_prompt: session.system_prompt.clone(),
         pinned_data: session.pinned_data.clone(),
@@ -986,7 +998,7 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
 
     // Write index.json.
     let index = SessionIndex {
-        kind: session.kind,
+        kind: session.kind.clone(),
         state: session.state,
         system_prompt: session.system_prompt.clone(),
         latest: format!("transcript-{:03}.json", session.transcript_file_index),
@@ -1052,9 +1064,9 @@ mod tests {
     #[test]
     fn session_kind_serde() {
         for kind in [
-            SessionKind::Conversation,
-            SessionKind::Main,
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::CONVERSATION),
+            SessionKind::new(SessionKind::MAIN),
+            SessionKind::new(SessionKind::IMPLEMENTATION),
         ] {
             let json = serde_json::to_string(&kind).unwrap();
             let back: SessionKind = serde_json::from_str(&json).unwrap();
@@ -1066,11 +1078,11 @@ mod tests {
     fn session_new_constructor() {
         let session = Session::new(
             SessionId("s1".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         );
         assert_eq!(session.id, SessionId("s1".into()));
-        assert_eq!(session.kind, SessionKind::Conversation);
+        assert_eq!(session.kind, SessionKind::new(SessionKind::CONVERSATION));
         assert_eq!(session.state, SessionState::Active);
         assert!(session.system_prompt.is_empty());
         assert!(session.pinned_data.is_empty());
@@ -1083,7 +1095,7 @@ mod tests {
     fn session_push_increments_index() {
         let mut session = Session::new(
             SessionId("test".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
 
@@ -1104,7 +1116,7 @@ mod tests {
         let mut reg = SessionRegistry::new();
         let session = Session::new(
             SessionId("s1".into()),
-            SessionKind::Main,
+            SessionKind::new(SessionKind::MAIN),
             SessionState::Passive,
         );
         let ptr = reg.insert(session);
@@ -1127,7 +1139,7 @@ mod tests {
 
         reg.insert(Session::new(
             SessionId("a".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         ));
         assert!(!reg.is_empty());
@@ -1135,7 +1147,7 @@ mod tests {
 
         reg.insert(Session::new(
             SessionId("b".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Passive,
         ));
         assert_eq!(reg.len(), 2);
@@ -1153,7 +1165,7 @@ mod tests {
 
         let mut session = Session::new(
             SessionId("test-session".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         );
         session.system_prompt = "You are helpful.".to_string();
@@ -1176,7 +1188,7 @@ mod tests {
             .expect("get");
         let loaded = loaded.blocking_read();
         assert_eq!(loaded.id, SessionId("test-session".into()));
-        assert_eq!(loaded.kind, SessionKind::Conversation);
+        assert_eq!(loaded.kind, SessionKind::new(SessionKind::CONVERSATION));
         assert_eq!(loaded.state, SessionState::Active);
         assert_eq!(loaded.system_prompt, "You are helpful.");
         assert_eq!(loaded.messages.len(), 3);
@@ -1206,7 +1218,7 @@ mod tests {
         // Create a valid session.
         let mut session = Session::new(
             SessionId("good".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         );
         session.push(MessageVariant::System {
@@ -1238,7 +1250,7 @@ mod tests {
         // Persist a session.
         let mut session = Session::new(
             SessionId("to-archive".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Passive,
         );
         session.push(MessageVariant::System {
@@ -1288,7 +1300,7 @@ mod tests {
     fn compact_session_creates_new_file_index() {
         let mut session = Session::new(
             SessionId("test".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         // Add many messages to exceed any reasonable token budget.
@@ -1330,7 +1342,7 @@ mod tests {
     fn compact_session_idempotent_preserves_fields() {
         let mut session = Session::new(
             SessionId("keep-me".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Passive,
         );
         session.system_prompt = "You are a helpful assistant.".to_string();
@@ -1346,7 +1358,7 @@ mod tests {
 
         // Identity fields preserved.
         assert_eq!(compacted.id, SessionId("keep-me".into()));
-        assert_eq!(compacted.kind, SessionKind::Conversation);
+        assert_eq!(compacted.kind, SessionKind::new(SessionKind::CONVERSATION));
         assert_eq!(compacted.state, SessionState::Passive);
         assert_eq!(compacted.system_prompt, "You are a helpful assistant.");
         assert_eq!(compacted.pinned_data.len(), 1);
@@ -1358,7 +1370,7 @@ mod tests {
     fn compact_session_preserves_message_indices_for_kept_messages() {
         let mut session = Session::new(
             SessionId("idx-test".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         for i in 0..10 {
@@ -1384,7 +1396,7 @@ mod tests {
     fn session_needs_compaction_detects_exceeded_budget() {
         let mut session = Session::new(
             SessionId("big".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         // Add many verbose messages.
@@ -1404,7 +1416,7 @@ mod tests {
     fn session_needs_compaction_returns_false_for_empty() {
         let session = Session::new(
             SessionId("empty".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         );
         assert!(!session_needs_compaction(&session, 1));
@@ -1414,7 +1426,7 @@ mod tests {
     fn compact_session_with_single_message_does_not_lose_it() {
         let mut session = Session::new(
             SessionId("single".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         session.push(MessageVariant::Compaction {
@@ -1445,7 +1457,7 @@ mod tests {
 
         let mut session = Session::new(
             SessionId("roundtrip".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         session.push(MessageVariant::Compaction {
@@ -1497,7 +1509,7 @@ mod tests {
     fn messages_token_estimate_is_nonzero_for_populated_session() {
         let mut session = Session::new(
             SessionId("count".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         for _ in 0..10 {
@@ -1510,7 +1522,7 @@ mod tests {
     fn messages_token_estimate_is_zero_for_empty_session() {
         let session = Session::new(
             SessionId("empty".into()),
-            SessionKind::Conversation,
+            SessionKind::new(SessionKind::CONVERSATION),
             SessionState::Active,
         );
         assert_eq!(session.messages_token_estimate(), 0);
@@ -1523,7 +1535,7 @@ mod tests {
         let mut registry = SessionRegistry::new();
         let mut session = Session::new(
             SessionId("big".into()),
-            SessionKind::Implementation,
+            SessionKind::new(SessionKind::IMPLEMENTATION),
             SessionState::Active,
         );
         // Fill with many messages to ensure it exceeds any token budget.
