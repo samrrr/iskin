@@ -502,7 +502,7 @@ fn build_impl_loop_state(
         );
     }
 
-    let tool_registry = ToolRegistry::for_session(ToolSessionKind::Impl);
+    let tool_registry = crate::tools::impl_toolset();
 
     ImplLoopState {
         transcript,

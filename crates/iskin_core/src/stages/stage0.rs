@@ -287,38 +287,6 @@ async fn write_plan_md(session_ptr: Arc<RwLock<Session>>) -> Result<(), String> 
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────
-pub(crate) fn stage0_toolset() -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
-    reg.register(Tool {
-        name: "advance_to_next_stage".into(),
-        description: "Transition from Stage 0 dialogue to Stage 1 strategy generation. Call this when the user indicates they are satisfied with the plan. The current plan.md will be saved and execution will proceed to the next stage.".into(),
-        arguments: vec![ToolArgument {
-            name: "summary".into(),
-            kind: ArgumentKind::String,
-            required: false,
-            description: "Brief summary of the plan being advanced".to_string(),
-        }],
-    });
-    reg.register(Tool {
-        name: "report_to_main".into(),
-        description: "Report findings or results back to the main session.".into(),
-        arguments: vec![
-            ToolArgument {
-                name: "kind_or_status".into(),
-                kind: ArgumentKind::String,
-                required: true,
-                description: "The kind or status of the report (e.g. 'info', 'success', 'error').".into(),
-            },
-            ToolArgument {
-                name: "text".into(),
-                kind: ArgumentKind::String,
-                required: true,
-                description: "The report body.".into(),
-            },
-        ],
-    });
-    reg
-}
 
 
 #[cfg(test)]
@@ -539,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn toolset_for_stage_0_includes_advance() {
-        let reg = stage0_toolset();
+        let reg = crate::tools::conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
         assert!(names.contains(&"advance_to_next_stage"));
         assert!(names.contains(&"report_to_main"));
