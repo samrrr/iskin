@@ -1729,6 +1729,21 @@ pub async fn run_one_step(
     tools: &ToolRegistry,
     on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> bool {
+    // 0. Drain pending messages into the transcript BEFORE the LLM call.
+    {
+        let session = session_ptr.read().await;
+        let mut rs = session.run_state.lock().await;
+        let drained: Vec<_> = rs.pending_messages.drain(..).collect();
+        drop(rs);
+        if !drained.is_empty() {
+            drop(session);
+            let mut session = session_ptr.write().await;
+            for v in drained {
+                session.push(v);
+            }
+        }
+    }
+
     // 1. Build structured messages from session transcript.
     let messages = {
         let session = session_ptr.read().await;
