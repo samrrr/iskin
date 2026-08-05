@@ -114,6 +114,7 @@ async fn stage0_creates_dialogue_session() {
         .as_array()
         .expect("entries must be array");
     assert!(!entries.is_empty(), "transcript is empty");
+    assert!(entries.len() >= 1, "expected at least system prompt, got {} entries", entries.len());
 
     let first = &entries[0];
     let variant_type = first["variant"]["type"].as_str().unwrap();
@@ -122,6 +123,16 @@ async fn stage0_creates_dialogue_session() {
     let system_text = first["variant"]["text"].as_str().unwrap();
     assert!(!system_text.is_empty(), "system prompt must be non-empty");
     assert!(system_text.contains("stage"), "system prompt must mention 'stage'");
+
+    // Second entry (if present) should be the LLM error message
+    // — worker fires immediately, dummy API key fails.
+    if entries.len() >= 2 {
+        let second = &entries[1];
+        assert!(
+            matches!(second["variant"]["type"].as_str(), Some("model") | Some("error")),
+            "second entry should be model/error response, got: {second:?}"
+        );
+    }
 
     let _ = ws.close(None).await;
     child.kill().ok(); child.wait().ok();
