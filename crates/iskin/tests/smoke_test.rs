@@ -1,13 +1,28 @@
-//! Smoke test: binary starts, binds port, responds to HTTP.
+//! Smoke test: binary starts → Stage 0 creates dialogue session.
+//!
+//! Starts the binary, connects via WebSocket, and verifies
+//! the dialogue session appears in the global list.
+//! No LLM calls — fast (<5 seconds).
+//!
+//! Run: `cargo test --test smoke_test`
+
 use std::fs;
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value as JsonValue;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[test]
-fn binary_starts_and_binds_port() {
+fn find_free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+#[tokio::test]
+async fn stage0_creates_dialogue_session() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let config_dir = manifest.join("data").join("config");
     let api_json = config_dir.join("api.json");
@@ -18,40 +33,72 @@ fn binary_starts_and_binds_port() {
         fs::write(&api_json, r#"{"api_key":"sk-test"}"#).unwrap();
     }
 
-    // With Stdio::null(), the binary won't block on pipe buffers.
+    let port = find_free_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_iskin"))
         .arg("--port")
-        .arg("19988")
+        .arg(port.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn iskin");
 
+    // Wait for port.
     let start = Instant::now();
     let mut bound = false;
-    while !bound && start.elapsed() < START_TIMEOUT {
-        // Check if process died.
+    while start.elapsed() < START_TIMEOUT {
         if let Ok(Some(status)) = child.try_wait() {
-            child.kill().ok();
-            child.wait().ok();
-            if !real_exists {
-                fs::remove_file(&api_json).ok();
-            }
+            child.kill().ok(); child.wait().ok();
+            if !real_exists { fs::remove_file(&api_json).ok(); }
             panic!("iskin exited with {status} before binding port");
         }
-        bound = TcpStream::connect("127.0.0.1:19988").is_ok();
-        if !bound {
-            std::thread::sleep(Duration::from_millis(100));
+        if TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
+            bound = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !bound {
+        child.kill().ok(); child.wait().ok();
+        if !real_exists { fs::remove_file(&api_json).ok(); }
+        panic!("port not open after {START_TIMEOUT:?}");
+    }
+
+    // Give Stage 0 time to create the dialogue session.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Connect via WebSocket.
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("ws connect");
+
+    // Poll sessions until dialogue appears.
+    let mut found = false;
+    for attempt in 0..10 {
+        ws.send(WsMsg::Text(r#"{"type":"sessions"}"#.into())).await.expect("ws send");
+
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await.expect("recv timeout")
+            .expect("ws closed")
+            .expect("ws error");
+        if let WsMsg::Text(text) = frame {
+            let v: JsonValue = serde_json::from_str(&text).expect("json");
+            let has_dialogue = v["sessions"].as_array().map_or(false, |arr| {
+                arr.iter().any(|s| s["id"] == "dialogue")
+            });
+            if has_dialogue {
+                found = true;
+                break;
+            }
+        }
+        if attempt < 9 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 
-    // Kill — we only needed to verify startup.
-    child.kill().ok();
-    child.wait().ok();
+    let _ = ws.close(None).await;
+    child.kill().ok(); child.wait().ok();
+    if !real_exists { fs::remove_file(&api_json).ok(); }
 
-    if !real_exists {
-        fs::remove_file(&api_json).ok();
-    }
-
-    assert!(bound, "port not open after {START_TIMEOUT:?}");
+    assert!(found, "dialogue session not found after 10 attempts");
 }
