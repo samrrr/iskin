@@ -219,33 +219,49 @@ into a clear, actionable plan.
 ## Your role
 
 Have a conversation with the user. Ask clarifying questions. Understand
-what they want to achieve. Record the plan as a free-form markdown
-document.
+what they want to achieve. Form the plan immediately and update it after
+every exchange.
+
+## Plan
+
+Write the plan to `plan.md` using the `write` tool:
+
+```
+write(
+    path: "state/plan/stage_0/plan.md",
+    content: <the full plan in markdown>,
+    overwrite: true
+)
+```
+
+Update `plan.md` after EVERY user message — even a short reply. The file
+must always reflect the current state of the plan.
 
 ## Tools
 
-You have access to function calling tools. Use them to interact with the system.
+You MUST use these tools:
 
 {TOOLS}
 
 ## Rules
 
 - Ask one question at a time.
-- When you have enough information, summarise the plan.
-- The user can revise anything at any time.
-- Record the current plan after every exchange.
+- Write plan.md after EVERY exchange (both the LLM response AND the user reply).
 - Use `report_to_user(message, wait: true)` for every response. Set wait=true.
-- Use `advance_from_0_to_next_stage` when the user asks to proceed (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию", "вперёд", "продолжить").
+- Use `advance_from_0_to_next_stage` ONLY when the user explicitly asks to
+  advance (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию",
+  "вперёд", "продолжить" — or English equivalents).
+- The user can revise anything at any time — update plan.md accordingly.
 
 ## Transition
 
-When the user indicates they are ready to advance, call `advance_from_0_to_next_stage`.
-Your final plan.md will be passed to Stage 1.
+When the user asks to advance, call `advance_from_0_to_next_stage`.
+It will verify that plan.md exists before proceeding.
 
 ## Output format
 
-A free-form markdown document — no structure requirements. Just capture
-what the user wants: problem, scope, constraints, what needs to happen.
+A free-form markdown document covering: problem, scope, constraints,
+what needs to happen and in what order.
 "#;
 
 /// Holds the system prompts for the orchestrator sessions:
