@@ -552,6 +552,15 @@ impl Session {
                     tool_call_id,
                     ..
                 } => {
+                    // Only emit role: "tool" when tool_call_id links back to
+                    // a preceding assistant message with tool_calls (real
+                    // function calling).  Metadata-only ToolResult entries
+                    // (tool_call_id: None, e.g. implicit report_to_user)
+                    // are skipped here — they stay in the in-memory transcript
+                    // but don't break the API message structure.
+                    let Some(ref tcid) = tool_call_id else {
+                        continue;
+                    };
                     let body = if *ok {
                         format!("Action {}: {}", tool, output)
                     } else {
@@ -566,7 +575,7 @@ impl Session {
                         content: body,
                         reasoning_content: None,
                         tool_calls: None,
-                        tool_call_id: tool_call_id.clone(),
+                        tool_call_id: Some(tcid.clone()),
                         name: Some(tool.clone()),
                     });
                 }
@@ -1710,7 +1719,13 @@ pub async fn run_one_step(
         // Replace {TOOLS} in the system prompt (first message).
         if let Some(first) = msgs.first_mut() {
             if first.role == iskin_types::traits::LlmRole::System {
-                first.content = first.content.replace("{TOOLS}", "");
+                let tool_list: String = tools
+                    .tool_names()
+                    .iter()
+                    .map(|n| format!("- {}", n))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                first.content = first.content.replace("{TOOLS}", &tool_list);
             }
         }
         msgs
@@ -1833,16 +1848,11 @@ pub async fn run_one_step(
 
         should_continue
     } else {
-        // No explicit tool calls — treat as implicit report_to_user(wait: true).
-        // LLM response goes to the user, session stops to wait for next input.
+        // No explicit tool calls — LLM responded with text only.
+        // Push the response and stop — no ToolResult marker needed
+        // (ToolResult was a text-detection hack; function calling obsoletes it).
         let mut session = session_ptr.write().await;
         session.push(MessageVariant::model(response.text.clone()));
-        session.push(MessageVariant::tool_result(
-            "report_to_user",
-            true,
-            "response sent",
-            true, // should_stop — wait for user input
-        ));
 
         let (drained, had_pending) = {
             let mut rs = session.run_state.lock().await;
