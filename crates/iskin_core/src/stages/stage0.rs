@@ -169,8 +169,6 @@ impl Stage for Stage0 {
             self.session_id = Some(id);
             self.spawned = true;
 
-            // Spawn the initial worker so the LLM sends the first message.
-            self.spawn_worker(session_ptr, Arc::clone(&self.advance_signal));
             return StageResult::Running;
         }
 
