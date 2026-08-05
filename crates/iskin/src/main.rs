@@ -29,7 +29,6 @@ use iskin_types::traits::{IskinError, LlmRequest, ToolExecutor};
 /// (project-directory entry) cannot displace it.
 const LOG_FILE_NAME: &str = "iskin.log";
 /// Maximum pipeline iterations before giving up on the goal.
-const MAX_STEPS: usize = 8;
 
 // ── CLI ──────────────────────────────────────────────────────────────────
 
