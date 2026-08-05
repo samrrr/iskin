@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use iskin_types::ToolRegistry;
 
 use crate::stage_machine::{Stage, StageResult};
-use iskin_types::traits::{LlmCaller, LlmRequest};
+use iskin_types::traits::{LlmCaller, LlmResponse};
 
 /// Stage 0: initial user-LLM dialogue for plan formation.
 pub struct Stage0 {
@@ -37,6 +37,7 @@ pub struct Stage0 {
     /// Inbound channel — user messages arrive here.
     inbound: mpsc::Receiver<InboundUserMessage>,
     /// Outbound channel — agent responses leave here.
+    #[allow(dead_code)]
     outbound: mpsc::Sender<OutboundAgentMessage>,
     /// LLM caller — the dialogue LLM backend.
     llm: Arc<dyn LlmCaller + Send + Sync>,
@@ -51,7 +52,7 @@ impl Stage0 {
         registry: Arc<RwLock<SessionRegistry>>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: mpsc::Receiver<InboundUserMessage>,
-        outbound: mpsc::Sender<OutboundAgentMessage>,
+        #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
         llm: Arc<dyn LlmCaller + Send + Sync>,
     ) -> Self {
         Self {
@@ -73,15 +74,8 @@ impl Stage0 {
         session_ptr: Arc<RwLock<Session>>,
         advance_signal: Arc<Mutex<Option<StageResult>>>,
     ) {
-        let outbound = self.outbound.clone();
         let prompt = self.prompt.clone();
-        let event_tx = self.event_tx.clone();
         let llm = Arc::clone(&self.llm);
-        let stream_id = self
-            .session_id
-            .as_ref()
-            .map(|id| id.0.clone())
-            .unwrap_or_default();
 
         // Spawn without holding the run_state lock.
         // In tests without a tokio runtime, tokio::spawn panics — skip gracefully.
@@ -93,141 +87,33 @@ impl Stage0 {
             }
             return;
         }
+
+        // Terminal: advance_to_next_stage.
+        let advance = advance_signal.clone();
+        let advance_sp = session_ptr.clone();
+        let is_terminal: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(move |r| {
+            if r.text.contains("advance_to_next_stage") {
+                write_plan_md_sync(&advance_sp);
+                *advance.lock().unwrap() = Some(StageResult::Advance(1));
+                return true;
+            }
+            false
+        });
+
+        // Conversation: always waits for user after a response.
+        let needs_user: Arc<dyn Fn(&LlmResponse) -> bool + Send + Sync> = Arc::new(|_r| true);
+
         tokio::spawn(async move {
-            loop {
-                let should_continue = run_worker_step(
-                    &session_ptr,
-                    &prompt,
-                    &llm,
-                    &outbound,
-                    &event_tx,
-                    &advance_signal,
-                    &stream_id,
-                )
-                .await;
-                if !should_continue {
-                    break;
-                }
-            }
+            iskin_session::session::spawn_session_worker(
+                session_ptr,
+                prompt,
+                llm,
+                is_terminal,
+                needs_user,
+            )
+            .await;
         });
     }
-}
-
-/// Run one worker step: drain pending → LLM call → push result → check continuation.
-///
-/// Returns `true` if the worker should continue (more pending messages arrived
-/// during this step), `false` if the session should go idle.
-///
-/// Protocol (from docs/specs/state/architecture.md §1.0a):
-/// 1. Lock run_state
-/// 2. transcript.push(result) — own work first
-/// 3. had_pending = !pending_messages.is_empty() — capture BEFORE drain
-/// 4. transcript.extend(pending_messages.drain()) — then foreign messages
-/// 5. stop = terminal && !had_pending
-/// 6. if stop → is_running = false
-/// 7. Unlock, spawn next worker if !stop
-async fn run_worker_step(
-    session_ptr: &Arc<RwLock<Session>>,
-    prompt: &str,
-    llm: &Arc<dyn LlmCaller + Send + Sync>,
-    outbound: &mpsc::Sender<OutboundAgentMessage>,
-    event_tx: &Option<broadcast::Sender<StreamEvent>>,
-    advance_signal: &Arc<Mutex<Option<StageResult>>>,
-    stream_id: &str,
-) -> bool {
-    let storage = iskin_config::storage_path().clone();
-
-    // ── 1. Build prompt from system prompt + transcript ──
-    let llm_input = {
-        let session = session_ptr.read().await;
-        let transcript_text: String = session
-            .messages
-            .iter()
-            .map(|m| m.render())
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("{}\n\n{}", prompt, transcript_text)
-    };
-
-    // ── 2. Call LLM ──
-    let request = LlmRequest::from_prompt(llm_input);
-    let (response, is_terminal) = match llm.call(request) {
-        Ok(resp) => {
-            let terminal = resp.text.contains("advance_to_next_stage");
-            (resp.text, terminal)
-        }
-        Err(e) => {
-            iskin_logger::log!(iskin_logger::Level::Error, "[stage0] LLM call failed: {e}");
-            ("I'm sorry, I encountered an error.".to_string(), false)
-        }
-    };
-
-    // ── 3. Handle advance_to_next_stage ──
-    if is_terminal {
-        if let Err(e) = write_plan_md(session_ptr.clone()).await {
-            iskin_logger::log!(iskin_logger::Level::Error, "[stage0] failed plan.md: {e}");
-        }
-        *advance_signal.lock().expect("advance_signal poisoned") = Some(StageResult::Advance(1));
-        let session = session_ptr.read().await;
-        let mut rs = session.run_state.lock().expect("run_state poisoned");
-        rs.is_running = false;
-        return false;
-    }
-
-    // ── 4. Push result, drain pending, decide continuation ──
-    let should_continue = {
-        let mut session = session_ptr.write().await;
-
-        // Push own result first.
-        session.push(MessageVariant::model(response.clone()));
-
-        // Collect pending messages, then drop the Mutex guard so we can
-        // push them without borrow-conflict.
-        let (pending, cont) = {
-            let mut rs = session.run_state.lock().expect("run_state poisoned");
-            let had_pending = !rs.pending_messages.is_empty();
-            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
-            let stop = !had_pending;
-            if stop {
-                rs.is_running = false;
-            }
-            (drained, !stop)
-        };
-
-        // Push foreign messages into transcript AFTER own result.
-        for variant in pending {
-            session.push(variant);
-        }
-
-        cont
-    };
-
-    // Persist after all transcript mutations.
-    {
-        let session = session_ptr.read().await;
-        let _ = persist_session_to_disk(&session, &storage);
-    }
-
-    // ── 5. Send response to outbound channel ──
-    let _ = outbound
-        .send(OutboundAgentMessage {
-            id: format!("resp_{}", uuid::Uuid::new_v4()),
-            text: response.clone(),
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-
-    // Emit thinking to Web UI.
-    if let Some(ref tx) = event_tx {
-        let _ = tx.send(StreamEvent::Thinking {
-            stream_id: stream_id.to_string(),
-            content: response,
-            step: None,
-            state: SessionState::Active,
-        });
-    }
-
-    should_continue
 }
 
 impl Stage for Stage0 {
@@ -350,6 +236,18 @@ impl Stage for Stage0 {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────
+
+/// Sync wrapper for write_plan_md — called from non-async is_terminal closure.
+fn write_plan_md_sync(session_ptr: &Arc<RwLock<Session>>) {
+    let sp = session_ptr.clone();
+    let rt = match tokio::runtime::Handle::try_current() {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+    rt.block_on(async {
+        let _ = write_plan_md(sp).await;
+    });
+}
 
 /// Write plan.md from the session transcript.
 ///

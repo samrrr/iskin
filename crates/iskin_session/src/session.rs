@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
+use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse};
 use iskin_types::SessionState;
 
 use crate::transcript::Transcript;
@@ -1544,5 +1545,142 @@ mod tests {
             compacted.messages.len() < 200,
             "session should be compacted"
         );
+    }
+}
+
+// ── Step execution ───────────────────────────────────────────────────
+
+/// Outcome of one `run_one_step` call.
+#[derive(Debug, PartialEq)]
+pub enum StepResult {
+    /// Session should continue — more work to do (pending messages, tool results).
+    Continue,
+    /// Session stops — waiting for user input.
+    Stop,
+    /// Session reached a terminal state (advance_to_next_stage).
+    Terminal,
+}
+
+/// Run one reasoning step: LLM call → transcript update → continuation decision.
+///
+/// The session continues automatically after tools and user messages.
+/// It stops only when:
+/// - `is_terminal(response)` returns true (advance_to_next_stage).
+/// - `needs_user(response)` returns true (conversation mode, waiting for reply).
+/// - No pending messages arrived during the step.
+///
+/// Parameters:
+/// - `session_ptr` — the session to advance
+/// - `system_prompt` — injected as the first LLM message
+/// - `llm` — LLM transport
+/// - `is_terminal` — closure that checks if the session has reached its terminal condition
+/// - `needs_user` — closure that checks if the response asks for user input
+#[allow(unused_parens)]
+pub async fn run_one_step(
+    session_ptr: &Arc<RwLock<Session>>,
+    system_prompt: &str,
+    llm: &Arc<dyn LlmCaller + Send + Sync>,
+    is_terminal: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
+    needs_user: &(dyn Fn(&LlmResponse) -> bool + Send + Sync),
+) -> StepResult {
+    // 1. Build prompt.
+    let prompt = {
+        let session = session_ptr.read().await;
+        let transcript: String = session
+            .messages
+            .iter()
+            .map(|m| m.render())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}\n\n{}", system_prompt, transcript)
+    };
+
+    // 2. LLM call.
+    let request = LlmRequest::from_prompt(prompt);
+    let response = match llm.call(request) {
+        Ok(r) => r,
+        Err(e) => {
+            let mut s = session_ptr.write().await;
+            let msg = format!("LLM error: {e}");
+            s.push(MessageVariant::model(msg));
+            return StepResult::Stop;
+        }
+    };
+
+    // 3. Terminal check.
+    if is_terminal(&response) {
+        return StepResult::Terminal;
+    }
+
+    // 4. Push result, drain pending, decide.
+    let should_continue = {
+        let mut session = session_ptr.write().await;
+
+        // Own result first (spec §1.0a step 2).
+        session.push(MessageVariant::model(response.text.clone()));
+
+        // Drain pending after own result (spec §1.0a steps 3-4).
+        let (drained, cont) = {
+            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            let had_pending = !rs.pending_messages.is_empty();
+            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
+            (drained, had_pending || !needs_user(&response))
+        };
+
+        for variant in drained {
+            session.push(variant);
+        }
+
+        if !cont {
+            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            rs.is_running = false;
+        }
+
+        cont
+    };
+
+    if should_continue {
+        StepResult::Continue
+    } else {
+        StepResult::Stop
+    }
+}
+
+/// Spawn a worker that calls `run_one_step` in a loop.
+///
+/// Continues until the session stops. After stopping, checks if new
+/// messages arrived — if so, continues the loop.
+#[allow(unused_parens)]
+pub async fn spawn_session_worker(
+    session_ptr: Arc<RwLock<Session>>,
+    system_prompt: String,
+    llm: Arc<dyn LlmCaller + Send + Sync>,
+    is_terminal: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
+    needs_user: Arc<(dyn Fn(&LlmResponse) -> bool + Send + Sync)>,
+) {
+    loop {
+        let result = run_one_step(
+            &session_ptr,
+            &system_prompt,
+            &llm,
+            &*is_terminal,
+            &*needs_user,
+        )
+        .await;
+
+        if result == StepResult::Terminal {
+            break;
+        }
+
+        // After stopping, check for messages that arrived during the step.
+        {
+            let session = session_ptr.read().await;
+            let mut rs = session.run_state.lock().expect("run_state poisoned");
+            if rs.pending_messages.is_empty() {
+                rs.is_running = false;
+                break;
+            }
+            // Messages arrived — loop again.
+        }
     }
 }
