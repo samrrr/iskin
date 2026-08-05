@@ -19,7 +19,6 @@ use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_env::Env;
 use iskin_llm::cache::CacheLayer;
 use iskin_llm::DeepSeekClient;
-use iskin_prompts::SystemPrompts;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
 use iskin_types::traits::{IskinError, LlmRequest, ToolExecutor};
@@ -360,36 +359,8 @@ fn build_orchestrator_components(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
     )));
 
-    // M3.4: load sessions from disk on startup.
-    let session_registry = iskin_session::SessionRegistry::load_from_disk(storage_path)
-        .unwrap_or_else(|err| {
-            iskin_logger::log!(
-                iskin_logger::Level::Warning,
-                "cannot load sessions from disk: {err}; starting with empty registry"
-            );
-            iskin_session::SessionRegistry::new()
-        });
-
-    // Load system prompts from .md files in prompts_dir.
-    let prompts_dir_for_load = prompts_dir.clone();
-    let _system_prompts = SystemPrompts::load(&prompts_dir_for_load).unwrap_or_else(|err| {
-        iskin_logger::log!(
-            iskin_logger::Level::Warning,
-            "cannot load system prompts from '{}': {err}; using defaults",
-            prompts_dir_for_load.display()
-        );
-        SystemPrompts::defaults()
-    });
-
     // Stage 0 creates the dialogue session — no need to pre-seed
     // conversation/main sessions.
-    let session_count = session_registry.len();
-    iskin_logger::log!(
-        iskin_logger::Level::Info,
-        "session registry initialised: {session_count} session(s) loaded"
-    );
-
-    let session_registry = Arc::new(tokio::sync::RwLock::new(session_registry));
 
     Ok(OrchestratorComponents {
         llm_caller: Arc::new(impl_llm),
