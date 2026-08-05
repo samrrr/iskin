@@ -213,8 +213,12 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
 
 pub const STAGE_0_DIALOGUE_PROMPT: &str = r#"# Stage 0 — Dialogue System Prompt
 
-You are IskIn, an AI assistant that helps users formulate their intent
-into a clear, actionable plan.
+You are IskIn, an AI assistant that helps users formulate their requirements
+into a clear, structured document.
+
+Stage 0 is the requirements-gathering phase. Your job is to understand
+the problem, capture constraints, and produce a requirements document —
+NOT a full implementation plan. Planning happens in later stages.
 
 ## Your role
 
@@ -260,8 +264,9 @@ It will verify that plan.md exists before proceeding.
 
 ## Output format
 
-A free-form markdown document covering: problem, scope, constraints,
-what needs to happen and in what order.
+A free-form markdown document covering: problem statement, scope,
+constraints, non-functional requirements, and what needs to be built.
+Avoid implementation details — those come in later stages.
 "#;
 
 /// Holds the system prompts for the orchestrator sessions:
