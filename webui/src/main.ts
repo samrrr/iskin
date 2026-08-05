@@ -172,10 +172,20 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
 
 function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   LOG("apply transcript:", view.id, entries.length, "entries");
+
+  // Skip if unchanged — preserves user selection and scroll position.
+  const prevCount = view.entries.length;
+  if (prevCount === entries.length) {
+    LOG("transcript unchanged, skipping render");
+    return;
+  }
+
+  // Only render new entries, don't wipe existing DOM.
+  const newEntries = entries.slice(prevCount);
   view.entries = entries;
-  view.container.innerHTML = "";
-  view.transcriptContainer.innerHTML = "";
-  for (const e of entries) {
+
+  LOG("rendering", newEntries.length, "new entries");
+  for (const e of newEntries) {
     const v = e.variant;
     if (v.type === "user" || v.type === "model" || v.type === "system") {
       renderLive(view, (v.text as string) || "", v.type, e.ts);
