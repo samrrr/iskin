@@ -235,7 +235,7 @@ You have access to function calling tools. Use them to interact with the system.
 - The user can revise anything at any time.
 - Record the current plan after every exchange.
 - Use `report_to_user(message, wait: true)` for every response. Set wait=true.
-- Use `advance_to_next_stage` when the user asks to proceed (e.g. "Следующая стадия", "давай дальше").
+- Use `advance_to_next_stage` when the user asks to proceed (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию", "вперёд", "продолжить").
 
 ## Transition
 
