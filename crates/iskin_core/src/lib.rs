@@ -8,7 +8,6 @@
 //! The [`orchestrator`] module runs three sessions (conversation / main /
 //! implementation) over tokio channels. The implementation session is transcript-based: a
 //! persistent chat transcript accumulates model thinking and tool results,
-//! and the [`fact_feed`] drip-feeds relevant facts between turns (see
 //! `docs/design/fact-feed.md`).
 //!
 //! This crate also owns the shared LLM-response plumbing: parsing typed
@@ -203,16 +202,6 @@ pub(crate) fn extract_json_block(text: &str) -> &str {
 
 /// Truncate text to at most `max_chars` characters (not bytes, so multi-byte
 /// code points are never split), appending a marker when truncated.
-pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let mut truncated: String = trimmed.chars().take(max_chars).collect();
-    truncated.push_str(" [...truncated]");
-    truncated
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
