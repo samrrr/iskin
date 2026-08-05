@@ -1672,9 +1672,16 @@ pub async fn run_one_step(
         .collect();
 
     if tool_names.is_empty() {
-        // No tool calls — just push the response and stop.
+        // No explicit tool calls — treat as implicit report_to_user(wait: true).
+        // LLM response goes to the user, session stops to wait for next input.
         let mut session = session_ptr.write().await;
         session.push(MessageVariant::model(response.text.clone()));
+        session.push(MessageVariant::tool_result(
+            "report_to_user",
+            true,
+            "response sent",
+            true, // should_stop — wait for user input
+        ));
 
         let (drained, had_pending) = {
             let mut rs = session.run_state.lock().expect("run_state poisoned");

@@ -321,11 +321,14 @@ mod tests {
         let layer = in_memory_layer(&count, "the answer");
 
         let req = LlmRequest::from_prompt("hello".to_string());
-        let r1 = layer.call(req.clone()).expect("first call must succeed");
+        let r1 = layer
+            .call(req.clone())
+            .await
+            .expect("first call must succeed");
         assert_eq!(r1.text, "the answer");
         assert_eq!(count.load(Ordering::SeqCst), 1);
 
-        let r2 = layer.call(req).expect("second call must succeed");
+        let r2 = layer.call(req).await.expect("second call must succeed");
         assert_eq!(r2.text, "the answer");
         // Inner must NOT be called again.
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -338,11 +341,13 @@ mod tests {
 
         let r1 = layer
             .call(LlmRequest::from_prompt("hello".to_string()))
+            .await
             .expect("first call");
         assert_eq!(r1.text, "response");
 
         let r2 = layer
             .call(LlmRequest::from_prompt("world".to_string()))
+            .await
             .expect("second call");
         assert_eq!(r2.text, "response");
 
@@ -370,8 +375,8 @@ mod tests {
 
         let req = LlmRequest::from_prompt("hello".to_string());
 
-        layer.call(req.clone()).expect("temp 0.0");
-        layer2.call(req).expect("temp 0.7");
+        layer.call(req.clone()).await.expect("temp 0.0");
+        layer2.call(req).await.expect("temp 0.7");
 
         // Different temperatures in params → different keys → two calls,
         // even though both layers share the same database.
@@ -398,8 +403,8 @@ mod tests {
 
         let req = LlmRequest::from_prompt("hello".to_string());
 
-        layer_a.call(req.clone()).expect("model A");
-        layer_b.call(req).expect("model B");
+        layer_a.call(req.clone()).await.expect("model A");
+        layer_b.call(req).await.expect("model B");
 
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(count2.load(Ordering::SeqCst), 1);
@@ -417,7 +422,7 @@ mod tests {
         let layer = CacheLayer::new(Box::new(mock), test_params(), Some(db.clone())).expect("open");
 
         let req = LlmRequest::from_prompt("persist me".to_string());
-        let response = layer.call(req).expect("call must succeed");
+        let response = layer.call(req).await.expect("call must succeed");
         assert_eq!(response.text, "saved response");
         assert_eq!(count.load(Ordering::SeqCst), 1);
         drop(layer);
@@ -428,7 +433,7 @@ mod tests {
         let layer2 = CacheLayer::new(Box::new(mock2), test_params(), Some(db)).expect("open");
 
         let req2 = LlmRequest::from_prompt("persist me".to_string());
-        let response2 = layer2.call(req2).expect("cached call must succeed");
+        let response2 = layer2.call(req2).await.expect("cached call must succeed");
         assert_eq!(response2.text, "saved response");
         // Inner must NOT be called — hit from the database.
         assert_eq!(count2.load(Ordering::SeqCst), 0);
@@ -482,7 +487,7 @@ mod tests {
         let mock = CountingMock::new(Arc::clone(&count), "should not be called");
         let layer = CacheLayer::new(Box::new(mock), params, Some(db)).expect("open");
 
-        let response = layer.call(req).expect("cached call must succeed");
+        let response = layer.call(req).await.expect("cached call must succeed");
 
         assert_eq!(response.text, "preloaded answer");
         assert_eq!(count.load(Ordering::SeqCst), 0);
@@ -496,9 +501,9 @@ mod tests {
         let layer = in_memory_layer(&count, "counted");
 
         let req = LlmRequest::from_prompt("count me".to_string());
-        layer.call(req.clone()).expect("miss");
-        layer.call(req.clone()).expect("hit 1");
-        layer.call(req).expect("hit 2");
+        layer.call(req.clone()).await.expect("miss");
+        layer.call(req.clone()).await.expect("hit 1");
+        layer.call(req).await.expect("hit 2");
 
         let stats = layer.stats().expect("stats");
         assert_eq!(stats.entries, 1);
@@ -529,9 +534,9 @@ mod tests {
         let layer = in_memory_layer(&count, &"x".repeat(40));
 
         let req = LlmRequest::from_prompt("tokens".to_string());
-        layer.call(req.clone()).expect("miss");
-        layer.call(req.clone()).expect("hit 1");
-        layer.call(req).expect("hit 2");
+        layer.call(req.clone()).await.expect("miss");
+        layer.call(req.clone()).await.expect("hit 1");
+        layer.call(req).await.expect("hit 2");
 
         let stats = layer.stats().expect("stats");
         assert_eq!(stats.entries, 1);
@@ -547,8 +552,8 @@ mod tests {
         let layer = in_memory_layer(&count, "in-memory only");
 
         let req = LlmRequest::from_prompt("mem".to_string());
-        layer.call(req.clone()).expect("first");
-        layer.call(req).expect("second");
+        layer.call(req.clone()).await.expect("first");
+        layer.call(req).await.expect("second");
 
         // In-memory database still caches without a file.
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -566,7 +571,9 @@ mod tests {
 
         let layer =
             CacheLayer::new(Box::new(FailingMock), test_params(), None).expect("in-memory open");
-        let result = layer.call(LlmRequest::from_prompt("fail".to_string()));
+        let result = layer
+            .call(LlmRequest::from_prompt("fail".to_string()))
+            .await;
         match result {
             Err(IskinError::Llm(msg)) => assert!(msg.contains("simulated failure")),
             other => panic!("expected Llm error, got: {other:?}"),

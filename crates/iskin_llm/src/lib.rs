@@ -113,7 +113,7 @@ pub struct DeepSeekClient {
     /// Injected layer settings (model, temperature, thinking level).
     /// Arc so the caller holds a single copy across many streams.
     settings: Arc<LayerSettings>,
-    http_client: reqwest::Client,
+    http_client: ureq::Agent,
     /// Maximum tokens in the LLM response. Defaults to 65536.
     /// Override with [`with_max_tokens`](Self::with_max_tokens).
     max_tokens: u32,
@@ -129,12 +129,7 @@ impl DeepSeekClient {
     ///
     /// `settings` come from the caller's config — injected, not global (D5).
     pub fn new(api_key: String, settings: Arc<LayerSettings>) -> Result<Self, IskinError> {
-        let http_client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|build_error| {
-                IskinError::Llm(format!("failed to build HTTP client: {build_error}"))
-            })?;
+        let http_client = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
         Ok(Self {
             api_key,
             base_url: DEFAULT_BASE_URL.to_string(),
@@ -163,7 +158,7 @@ impl DeepSeekClient {
     /// Retryable: 5xx, 429, network errors. Non-retryable: 4xx (except 429).
     /// After 3 failed attempts returns [`IskinError::Unavailable`] — a signal
     /// that IskIn should halt and wait for manual retry.
-    async fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         if request.messages.is_empty() {
             return Err(IskinError::Llm("messages array is empty".to_string()));
         }
@@ -180,7 +175,7 @@ impl DeepSeekClient {
         let mut last_error = None;
 
         for attempt in 1..=MAX_RETRIES {
-            match self.send_raw_request(&request_body).await {
+            match self.send_raw_request(&request_body) {
                 Ok(raw) => match interpret_http_response(raw.status_code, &raw.body_text) {
                     Ok(response) => return Ok(response),
                     Err(error) if (200..300).contains(&raw.status_code) => {
@@ -259,7 +254,7 @@ fn interpret_http_response(
 impl DeepSeekClient {
     /// Performs a single raw HTTP request: serialises the body, sends the
     /// POST, reads the status and response text. Does not interpret the body.
-    async fn send_raw_request(
+    fn send_raw_request(
         &self,
         request_body: &ChatCompletionRequestBody,
     ) -> Result<RawHttpResponse, IskinError> {
@@ -286,15 +281,29 @@ impl DeepSeekClient {
         let http_response = self
             .http_client
             .post(&endpoint_url)
-            .bearer_auth(&self.api_key)
-            .json(request_body)
-            .send()
-            .await
-            .map_err(|send_error| IskinError::Llm(format!("request failed: {send_error}")))?;
+            .set("Authorization", &format!("Bearer {}", self.api_key))
+            .set("Content-Type", "application/json")
+            .send_json(serde_json::to_value(request_body).unwrap_or_default());
+
+        let http_response = match http_response {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let _elapsed_ms = start.elapsed().as_millis();
+                let status_code = code;
+                let body_text = r.into_string().unwrap_or_default();
+                return Ok(RawHttpResponse {
+                    status_code,
+                    body_text,
+                });
+            }
+            Err(e) => {
+                return Err(IskinError::Llm(format!("request failed: {e}")));
+            }
+        };
 
         let elapsed_ms = start.elapsed().as_millis();
-        let status_code = http_response.status().as_u16();
-        let response_body_text = http_response.text().await.map_err(|read_error| {
+        let status_code = http_response.status();
+        let response_body_text = http_response.into_string().map_err(|read_error| {
             IskinError::Llm(format!("failed to read response body: {read_error}"))
         })?;
 
@@ -354,7 +363,7 @@ pub fn make_llm_caller(
 #[async_trait]
 impl LlmCaller for DeepSeekClient {
     async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        self.call_with_retry(request).await
+        self.call_with_retry(request)
     }
 }
 
@@ -595,7 +604,8 @@ mod tests {
         let client = DeepSeekClient::new("test-key".to_string(), settings)
             .expect("client construction must succeed");
         let call_error = client
-            .call(LlmRequest::from_prompt("   ".to_string().await))
+            .call(LlmRequest::from_prompt("   ".to_string()))
+            .await
             .expect_err("empty prompt must be rejected before any HTTP call");
         match call_error {
             IskinError::Llm(error_message) => {
@@ -827,7 +837,9 @@ mod tests {
         // Point to a non-existent address — connection will fail immediately.
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest::from_prompt("hello".to_string().await));
+        let result = client
+            .call(LlmRequest::from_prompt("hello".to_string()))
+            .await;
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
@@ -850,7 +862,7 @@ mod tests {
             .expect("client construction must succeed");
         client.base_url = "https://127.0.0.1:1".to_string();
 
-        let result = client.call(LlmRequest::from_prompt("test".to_string().await));
+        let result = client.call(LlmRequest::from_prompt("test".to_string()));
 
         match result {
             Err(IskinError::Unavailable(msg)) => {
