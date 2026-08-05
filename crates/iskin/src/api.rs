@@ -127,6 +127,7 @@ async fn websocket_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) 
 // ── WS handler ──────────────────────────────────────────────────────────────
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    iskin_logger::log!(iskin_logger::Level::Debug, "[api] WS client connected");
     loop {
         match socket.recv().await {
             Some(Ok(frame)) => {
@@ -176,6 +177,12 @@ async fn handle_client_frame(
                 let err = serde_json::json!({"type":"error","text":"text must be non-empty"});
                 return send_json(socket, &err).await;
             }
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[api] send to session {}: {} chars",
+                session_id,
+                trimmed.len()
+            );
             let inbound = InboundUserMessage {
                 id: format!("msg_{}", uuid::Uuid::new_v4()),
                 session_id,

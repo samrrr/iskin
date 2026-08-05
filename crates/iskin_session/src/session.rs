@@ -1729,6 +1729,16 @@ pub async fn run_one_step(
     tools: &ToolRegistry,
     on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> bool {
+    let sid = {
+        let s = session_ptr.read().await;
+        s.id.0.clone()
+    };
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] run_one_step: start",
+        sid
+    );
+
     // 0. Drain pending messages into the transcript BEFORE the LLM call.
     {
         let session = session_ptr.read().await;
@@ -1736,6 +1746,12 @@ pub async fn run_one_step(
         let drained: Vec<_> = rs.pending_messages.drain(..).collect();
         drop(rs);
         if !drained.is_empty() {
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[session {}] drained {} pending messages",
+                sid,
+                drained.len()
+            );
             drop(session);
             let mut session = session_ptr.write().await;
             for v in drained {
@@ -1765,6 +1781,8 @@ pub async fn run_one_step(
 
     // 2. Build LLM request with tools array.
     let openai_tools = tools.to_openai_tools();
+    let msg_count = messages.len();
+    let tool_count = openai_tools.len();
     let request = LlmRequest {
         messages,
         tools: if openai_tools.is_empty() {
@@ -1776,15 +1794,35 @@ pub async fn run_one_step(
     };
 
     // 3. Call LLM.
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] calling LLM ({} messages, {} tools)",
+        sid,
+        msg_count,
+        tool_count
+    );
     let response = match llm.call(request).await {
         Ok(r) => r,
         Err(e) => {
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "[session {}] LLM error: {e}",
+                sid
+            );
             let mut s = session_ptr.write().await;
             let msg = format!("LLM error: {e}");
             s.push(MessageVariant::model(msg));
             return false;
         }
     };
+
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] LLM response: {} chars, {} tool_calls",
+        sid,
+        response.text.len(),
+        response.tool_calls.len()
+    );
 
     // 4. Process tool_calls or implicit report_to_user.
     if !response.tool_calls.is_empty() {
@@ -1807,6 +1845,12 @@ pub async fn run_one_step(
 
             for tc in &response.tool_calls {
                 let tool_name = &tc.function.name;
+                iskin_logger::log!(
+                    iskin_logger::Level::Debug,
+                    "[session {}] tool: {}",
+                    sid,
+                    tool_name
+                );
 
                 // Parse arguments as JSON.
                 let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
@@ -1908,6 +1952,11 @@ pub async fn run_one_step(
         should_continue
     } else {
         // No explicit tool calls — LLM responded with text only.
+        iskin_logger::log!(
+            iskin_logger::Level::Debug,
+            "[session {}] text response (no tool_calls), stopping",
+            sid
+        );
         // Push the response and stop — no ToolResult marker needed
         // (ToolResult was a text-detection hack; function calling obsoletes it).
         let mut session = session_ptr.write().await;
@@ -1942,17 +1991,33 @@ pub async fn spawn_session_worker(
     tools: Arc<ToolRegistry>,
     on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 ) {
+    let sid = session_ptr.read().await.id.0.clone();
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] worker started",
+        sid
+    );
+
     // Runtime guard: verify the system prompt contains {TOOLS} before the loop.
     // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
     if !system_prompt.contains("{TOOLS}") {
         iskin_logger::log!(
             iskin_logger::Level::Error,
-            "system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM"
+            "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
+            sid
         );
         return;
     }
 
     loop {
+        let sid = session_ptr.read().await.id.0.clone();
+        iskin_logger::log!(
+            iskin_logger::Level::Debug,
+            "[session {}] worker loop: tick",
+            sid
+        );
+        drop(sid);
+
         let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
 
         let cont = run_one_step(&session_ptr, &system_prompt, &llm, &tools, on_tool_ref).await;
@@ -1962,8 +2027,18 @@ pub async fn spawn_session_worker(
             let mut rs = session.run_state.lock().await;
             if rs.pending_messages.is_empty() {
                 rs.is_running = false;
+                iskin_logger::log!(
+                    iskin_logger::Level::Debug,
+                    "[session {}] worker end: stopped (no pending messages)",
+                    session.id.0
+                );
                 break;
             }
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[session {}] worker: new messages arrived, resuming",
+                session.id.0
+            );
         }
     }
 }
