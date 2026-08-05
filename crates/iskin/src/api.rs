@@ -51,18 +51,49 @@ pub struct AppState {
 pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
     let (inbound_tx, inbound_rx) = mpsc::channel(CHANNEL_BUFFER);
 
-    let (outbound_tx, mut outbound_rx) =
-        mpsc::channel::<iskin_types::OutboundAgentMessage>(CHANNEL_BUFFER);
-
-    // Outbound drain: discard for now (will be removed when orchestrator
-    // no longer needs OutboundAgentMessage).
-    tokio::spawn(async move { while outbound_rx.recv().await.is_some() {} });
-
     tokio::spawn(async move {
-        let orchestrator = iskin_core::orchestrator::Orchestrator::new(components);
-        if let Err(e) = orchestrator.run(inbound_rx, outbound_tx).await {
-            iskin_logger::log!(iskin_logger::Level::Error, "orchestrator stopped: {e}");
+        use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
+        use iskin_core::stages::Stage0;
+        use iskin_session::SessionRegistry;
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let llm = components.llm_caller.clone();
+        let prompt = iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string().clone();
+
+        let mut machine = StageMachine::Stage0(Stage0::new(
+            prompt,
+            registry,
+            None,
+            inbound_rx,
+            tokio::sync::mpsc::channel::<iskin_types::OutboundAgentMessage>(1).0,
+            llm,
+        ));
+
+        loop {
+            let result = match &mut machine {
+                StageMachine::Stage0(s) => s.tick().await,
+                StageMachine::Stage1(s) => s.tick().await,
+                StageMachine::Stage2(s) => s.tick().await,
+                StageMachine::Stage3(s) => s.tick().await,
+                StageMachine::Stage4(s) => s.tick().await,
+                StageMachine::Stage5(s) => s.tick().await,
+                StageMachine::Done => break,
+            };
+
+            match result {
+                StageResult::Running => {
+                    tokio::task::yield_now().await;
+                }
+                StageResult::Advance(n) => {
+                    iskin_logger::log!(iskin_logger::Level::Info, "Stage advancing to {n}");
+                    break;
+                }
+            }
         }
+
+        iskin_logger::log!(iskin_logger::Level::Info, "Stage machine stopped");
     });
 
     AppState {
