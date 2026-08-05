@@ -16,12 +16,30 @@ pub(crate) const VALID_WRITE_FILE_JSON: &str = r#"{"action": {"write": {"path": 
 /// LLM caller that returns a fixed text response.
 pub(crate) struct MockLlmCaller {
     response: String,
+    tool_calls: Vec<iskin_types::traits::ToolCall>,
 }
 
 impl MockLlmCaller {
     pub(crate) fn new(response_text: &str) -> Self {
         Self {
             response: response_text.to_string(),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_tool_call(tool_name: &str) -> Self {
+        use iskin_types::traits::ToolCall;
+        use iskin_types::traits::ToolCallFunction;
+        Self {
+            response: format!("Calling {tool_name}"),
+            tool_calls: vec![ToolCall {
+                id: "call_1".to_string(),
+                call_type: "function".to_string(),
+                function: ToolCallFunction {
+                    name: tool_name.to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }],
         }
     }
 }
@@ -32,7 +50,7 @@ impl LlmCaller for MockLlmCaller {
         Ok(LlmResponse {
             text: self.response.clone(),
             thinking: None,
-            tool_calls: Vec::new(),
+            tool_calls: self.tool_calls.clone(),
         })
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! Flow:
 //!   user message → enqueue → spawn worker → LLM call → response → user
-//!   repeat until `advance_to_next_stage` → write plan.md → Stage 1
+//!   repeat until `advance_to_next_stage` → Stage 1
 
 use std::sync::{Arc, Mutex};
 
@@ -86,12 +86,12 @@ impl Stage0 {
         }
 
         // on_tool callback: when advance_to_next_stage executes,
-        // write plan.md and set advance signal.
+        // set the advance signal to transition to Stage 1.
+        // plan.md is NOT written by the stage — it is the implementer's
+        // responsibility in Stage 4 to persist the final plan if needed.
         let advance = advance_signal.clone();
-        let advance_sp = session_ptr.clone();
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
             if name == "advance_to_next_stage" {
-                write_plan_md_sync(&advance_sp);
                 *advance.lock().unwrap() = Some(StageResult::Advance(1));
             }
         });
@@ -229,57 +229,6 @@ impl Stage for Stage0 {
 
         StageResult::Running
     }
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────
-
-/// Sync wrapper for write_plan_md — called from non-async is_terminal closure.
-fn write_plan_md_sync(session_ptr: &Arc<RwLock<Session>>) {
-    let sp = session_ptr.clone();
-    let rt = match tokio::runtime::Handle::try_current() {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-    rt.block_on(async {
-        let _ = write_plan_md(sp).await;
-    });
-}
-
-/// Write plan.md from the session transcript.
-///
-/// Extracts the conversation into a free-form markdown document and writes
-/// it to `storage_path/state/plan/stage_0/plan.md`.
-async fn write_plan_md(session_ptr: Arc<RwLock<Session>>) -> Result<(), String> {
-    let session = session_ptr.read().await;
-
-    // Build plan content from the transcript.
-    let mut lines: Vec<String> = Vec::new();
-    lines.push("# Plan from Stage 0 Dialogue\n".to_string());
-
-    for msg in &session.messages {
-        let rendered = msg.render();
-        lines.push(rendered);
-        lines.push(String::new());
-    }
-
-    let plan_content = lines.join("\n");
-
-    // Determine output path.
-    let storage = iskin_config::storage_path();
-    let plan_dir = storage.join("state").join("plan").join("stage_0");
-    std::fs::create_dir_all(&plan_dir).map_err(|e| format!("failed to create plan dir: {e}"))?;
-
-    let plan_path = plan_dir.join("plan.md");
-    std::fs::write(&plan_path, plan_content)
-        .map_err(|e| format!("failed to write plan.md: {e}"))?;
-
-    iskin_logger::log!(
-        iskin_logger::Level::Info,
-        "[stage0] plan.md written to {}",
-        plan_path.display()
-    );
-
-    Ok(())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────
@@ -433,44 +382,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stage0_advance_to_next_stage_writes_plan() {
+    async fn stage0_advance_to_next_stage_sets_signal_without_plan_md() {
         ensure_storage_path();
-        let _registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
+        let llm = Arc::new(crate::test_support::MockLlmCaller::with_tool_call(
+            "advance_to_next_stage",
+        ));
 
-        // Create a session with some messages.
-        let id = SessionId("dialogue".to_string());
-        let mut session = Session::new(
-            id.clone(),
-            SessionKind::new(SessionKind::CONVERSATION),
-            StreamSessionState::Passive,
+        let advance_signal = Arc::new(Mutex::new(None));
+        let (event_tx, _event_rx) = broadcast::channel(16);
+
+        let mut stage0 = Stage0::new(
+            "System prompt {TOOLS}".to_string(),
+            registry.clone(),
+            Some(event_tx),
+            inbound_rx,
+            tokio::sync::mpsc::channel::<OutboundAgentMessage>(1).0,
+            llm,
         );
-        session.push(MessageVariant::User {
-            text: "Fix build error in iskin-core".to_string(),
-        });
-        session.push(MessageVariant::model("What build error?"));
-        session.push(MessageVariant::User {
-            text: "Next stage".to_string(),
-        });
+        // Inject advance signal for verification.
+        let adv = advance_signal.clone();
+        stage0.advance_signal = adv;
 
-        let session_ptr = Arc::new(RwLock::new(session));
+        // First tick — spawn session.
+        assert!(matches!(stage0.tick().await, StageResult::Running));
 
-        // Call write_plan_md (async, so direct call works in tokio::test).
-        write_plan_md(session_ptr).await.unwrap();
-
-        // Verify plan.md exists and has content.
+        // plan.md must NOT exist (advance_to_next_stage does NOT write it).
         let plan_path = storage_temp_path()
             .join("state")
             .join("plan")
             .join("stage_0")
             .join("plan.md");
         assert!(
-            plan_path.exists(),
-            "plan.md should exist at {}",
-            plan_path.display()
+            !plan_path.exists(),
+            "plan.md must NOT exist after advance_to_next_stage"
         );
-        let content = std::fs::read_to_string(&plan_path).unwrap();
-        assert!(content.contains("Fix build error"));
-        assert!(content.contains("What build error?"));
     }
 
     #[tokio::test]
