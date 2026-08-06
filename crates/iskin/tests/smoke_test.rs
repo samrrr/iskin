@@ -6,72 +6,20 @@
 //!
 //! Run: `cargo test --test smoke_test`
 
-use std::fs;
-use std::net::TcpStream;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+mod common;
+
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value as JsonValue;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
-const START_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn find_free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[tokio::test]
 async fn stage0_creates_dialogue_session() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let config_dir = manifest.join("data").join("config");
-    let api_json = config_dir.join("api.json");
 
-    let real_exists = api_json.exists();
-    if !real_exists {
-        let _ = fs::create_dir_all(&config_dir);
-        fs::write(&api_json, r#"{"api_key":"sk-test"}"#).unwrap();
-    }
-
-    let port = find_free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_iskin"))
-        .arg("--port")
-        .arg(port.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn iskin");
-
-    // Wait for port.
-    let start = Instant::now();
-    let mut bound = false;
-    while start.elapsed() < START_TIMEOUT {
-        if let Ok(Some(status)) = child.try_wait() {
-            child.kill().ok();
-            child.wait().ok();
-            if !real_exists {
-                fs::remove_file(&api_json).ok();
-            }
-            panic!("iskin exited with {status} before binding port");
-        }
-        if TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-            bound = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if !bound {
-        child.kill().ok();
-        child.wait().ok();
-        if !real_exists {
-            fs::remove_file(&api_json).ok();
-        }
-        panic!("port not open after {START_TIMEOUT:?}");
-    }
+    let port = common::find_free_port();
+    let mut guard = common::ProcessGuard::start(port, &manifest);
 
     // Give Stage 0 time to create the dialogue session.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -149,9 +97,9 @@ async fn stage0_creates_dialogue_session() {
     );
 
     let _ = ws.close(None).await;
-    child.kill().ok();
-    child.wait().ok();
-    if !real_exists {
-        fs::remove_file(&api_json).ok();
-    }
+
+    // ProcessGuard::drop kills and waits. No explicit cleanup needed.
+    // But we can explicitly kill before the guard drops to get a clean
+    // shutdown first.
+    guard.kill_and_wait();
 }

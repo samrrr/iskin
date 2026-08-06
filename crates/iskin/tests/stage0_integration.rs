@@ -11,6 +11,8 @@
 //! cargo test --test stage0_integration -- --ignored --nocapture
 //! ```
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -23,9 +25,6 @@ use serde_json::Value as JsonValue;
 // ═══════════════════════════════════════════════════════════════════════════
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════
-
-/// Port the iskin binary will bind to.
-const PORT: u16 = 8987;
 
 /// Total test timeout — 3 minutes to allow multiple LLM calls.
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -399,13 +398,21 @@ fn stage0_full_dialogue_flow() {
         std::fs::copy(&api_src, api_dst.join("api.json")).ok();
     }
 
-    // ── 1. Start iskin binary ──────────────────────────────────────
-    eprintln!("=== Starting iskin on port {PORT} ===");
+    // ── 1. Find a free port and start iskin binary ────────────────
+    let port = common::find_free_port();
+    eprintln!("=== Starting iskin on port {port} ===");
+
+    // Pre-check: port must be free before we spawn.
+    assert!(
+        common::port_is_free(port),
+        "port {port} is already occupied — cannot start iskin"
+    );
+
     let binary = env!("CARGO_BIN_EXE_iskin");
     let folders_config_path = test_root().join("folders-config.json");
-    let mut child = Command::new(binary)
+    let child = Command::new(binary)
         .arg("--port")
-        .arg(PORT.to_string())
+        .arg(port.to_string())
         .arg("--folders-config")
         .arg(folders_config_path.to_string_lossy().to_string())
         .stdout(Stdio::piped())
@@ -417,6 +424,10 @@ fn stage0_full_dialogue_flow() {
                  (hint: run `cargo build --bin iskin` first)"
             )
         });
+
+    // Wrap in RAII guard — process WILL be killed on drop, even on panic.
+    let mut child_guard = common::ChildGuard::new(child);
+    let child = child_guard.child_mut();
 
     // Read stdout in a thread to detect the "Open:" line.
     let stdout = child.stdout.take().expect("stdout piped");
@@ -438,8 +449,8 @@ fn stage0_full_dialogue_flow() {
     });
 
     assert_eq!(
-        detected_port, PORT,
-        "detected port {detected_port} != expected {PORT}"
+        detected_port, port,
+        "detected port {detected_port} != expected {port}"
     );
     eprintln!("=== iskin is listening on port {detected_port} ===");
 
@@ -448,7 +459,7 @@ fn stage0_full_dialogue_flow() {
 
     // ── 3. Connect WebSocket ───────────────────────────────────────
     eprintln!("=== Connecting WebSocket ===");
-    let mut ws = connect_ws(detected_port);
+    let mut ws = connect_ws(port);
     eprintln!("=== WebSocket connected ===");
 
     // ── 4. Request sessions list to confirm API is working ────────
@@ -609,6 +620,10 @@ fn stage0_full_dialogue_flow() {
 
     // ── 11. Kill the server ────────────────────────────────────────
     eprintln!("=== Killing iskin process ===");
+    // Take the child back from the guard so we can read stderr first,
+    // then explicitly kill. The guard will NOT double-kill since we
+    // took ownership.
+    let mut child = child_guard.take_child();
     let _ = child.kill();
     let _ = child.wait();
 
