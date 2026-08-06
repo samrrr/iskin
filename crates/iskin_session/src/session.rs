@@ -1764,7 +1764,7 @@ pub async fn run_one_step(
     let messages = {
         let session = session_ptr.read().await;
         let mut msgs = session.to_llm_messages();
-        // Replace {TOOLS} in the system prompt (first message).
+        // Replace placeholders in the system prompt.
         if let Some(first) = msgs.first_mut() {
             if first.role == iskin_types::traits::LlmRole::System {
                 let tool_list: String = tools
@@ -1774,6 +1774,14 @@ pub async fn run_one_step(
                     .collect::<Vec<_>>()
                     .join("\n");
                 first.content = first.content.replace("{TOOLS}", &tool_list);
+                first.content = first.content.replace(
+                    "{storage_dir}",
+                    &iskin_config::storage_path().display().to_string(),
+                );
+                first.content = first.content.replace(
+                    "{workspace_dir}",
+                    &iskin_config::workspace_path().display().to_string(),
+                );
             }
         }
         msgs
@@ -1869,7 +1877,7 @@ pub async fn run_one_step(
 
                 // Validate the tool call.
                 let validation = if tool_name == "advance_from_0_to_next_stage" {
-                    // Validate: plan.md must exist at storage_path/state/plan/stage_0/plan.md.
+                    // Validate: plan.md must exist at {storage}/state/plan/stage_0/plan.md.
                     let plan_path = iskin_config::storage_path()
                         .join("state")
                         .join("plan")

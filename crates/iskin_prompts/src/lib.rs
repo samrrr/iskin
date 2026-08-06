@@ -15,22 +15,14 @@ use std::path::Path;
 
 // ===== Prompts (embedded from src/prompts/) =====
 
-pub const INGRESS_FACT_EXTRACTION: &str =
-    include_str!("prompts/ingress-fact-extraction.md");
-pub const CORE_ACTION_SELECTION: &str =
-    include_str!("prompts/core-action-selection.md");
-pub const PLANNER_PLAN_GENERATION: &str =
-    include_str!("prompts/planner-plan-generation.md");
-pub const INTENT_DECOMPOSITION: &str =
-    include_str!("prompts/intent-decomposition.md");
-pub const DECOMPOSER_ASSESSMENT: &str =
-    include_str!("prompts/decomposer-assessment.md");
-pub const DECOMPOSER_CLARIFY: &str =
-    include_str!("prompts/decomposer-clarify.md");
-pub const STAGE_0_DIALOGUE_PROMPT: &str =
-    include_str!("prompts/stage-0-dialogue.md");
-pub const RECORDER_CLASSIFICATION: &str =
-    include_str!("prompts/recorder-classification.md");
+pub const INGRESS_FACT_EXTRACTION: &str = include_str!("prompts/ingress-fact-extraction.md");
+pub const CORE_ACTION_SELECTION: &str = include_str!("prompts/core-action-selection.md");
+pub const PLANNER_PLAN_GENERATION: &str = include_str!("prompts/planner-plan-generation.md");
+pub const INTENT_DECOMPOSITION: &str = include_str!("prompts/intent-decomposition.md");
+pub const DECOMPOSER_ASSESSMENT: &str = include_str!("prompts/decomposer-assessment.md");
+pub const DECOMPOSER_CLARIFY: &str = include_str!("prompts/decomposer-clarify.md");
+pub const STAGE_0_DIALOGUE_PROMPT: &str = include_str!("prompts/stage-0-dialogue.md");
+pub const RECORDER_CLASSIFICATION: &str = include_str!("prompts/recorder-classification.md");
 
 // ===== Render functions =====
 
@@ -206,7 +198,6 @@ mod tests {
     }
 
     #[test]
-
     #[test]
     fn test_all_placeholders_replaced() {
         let rendered_prompts = [
