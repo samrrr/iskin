@@ -128,6 +128,11 @@ Command mapping:
 - CI: `cargo test --lib && cargo test -p integration-test` (types 1 + 2)
 - Nikita: `cargo test --lib && cargo test -p integration-test && cargo test -p integration-test-with-llm -- --ignored` (types 1 + 2 + 3)
 
+Unit test rule: must not write to project directories (`storage/`, `data/`,
+`iskin_config::storage_path()`). Writing to disk means it's an integration
+test — move to `integration-test`. `tempfile::TempDir` is fine (auto-cleans,
+never touches project state).
+
 ### TR2 — No Silent Exits, Even in Hopeless Paths
 
 When code reaches a state where recovery is genuinely impossible — poisoned mutex, detached thread with no way to propagate an error, failure inside a cleanup path — "nothing we can do" never justifies a silent return or silent exit. Log the error first, with enough context to diagnose (what was locked, what thread, what operation was in flight), then bail out.

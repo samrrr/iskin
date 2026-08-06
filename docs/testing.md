@@ -8,8 +8,17 @@ IsIn has exactly three test types.
 cargo test --lib
 ```
 
-Tests individual functions, types, parsers, and logic. No binary, no LLM, no I/O
-except temp files. Fast, deterministic, CI-safe.
+Tests individual functions, types, parsers, and logic. No binary, no LLM,
+no I/O except temp files when the code under test IS filesystem logic
+(e.g. `iskin_env`, `iskin_session` persistence).
+
+**Rule: unit tests must not write to project directories.** If a test
+creates files in `storage/`, `data/`, or any path resolved through
+`iskin_config::storage_path()` — it is NOT a unit test. Move it to
+`integration-test`.
+
+`tempfile::TempDir` is acceptable because it auto-cleans and never
+touches project state.
 
 Examples:
 - `iskin_llm::test_parse_response_with_reasoning_content`
