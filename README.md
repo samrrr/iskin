@@ -15,8 +15,11 @@ transitions, multi-stage iterative planning, and transcript-based working memory
 # Build
 cargo build --workspace
 
-# Test (units + integration, no LLM tokens)
-cargo test --workspace
+# Test (units + integration, no LLM)
+cargo test --lib
+cargo test -p integration-test
+
+# See docs/testing.md for all three test types.
 
 # Run (with a config)
 cp config.user.example config.user

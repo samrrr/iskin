@@ -115,47 +115,18 @@ Rules in this section are IskIn-specific — not universal programming principle
 
 ### TR1 — Three Test Types
 
-Tests are divided into three types.
+Tests are divided into three types. See [`docs/testing.md`](docs/testing.md) for the
+canonical description and exact commands.
 
-| Type | Name | What it checks | Rot resistance | Run by |
-|---|---|---|---|---|
-| 1 | Unit | Individual function logic | ✅ Immune — tests code, not LLM | Everyone |
-| 2 | Integration (reach LLM) | Binary starts, loads config, assembles context, reaches LlmCaller with non-empty prompt | ✅ Immune — checks pipeline liveness, not LLM output quality | Everyone |
-| 3 | Integration (LLM) | Full pipeline, real LLM response, filesystem result afterward | ⚠️ Prompt changes → expected behaviour shifts | **ONLY Nikita** |
+| Type | Name | Needs API key | Run by |
+|---|---|---|---|
+| 1 | Unit | No | Everyone + CI |
+| 2 | Integration (no LLM) | No | Everyone + CI |
+| 3 | Integration (LLM) | Yes | **ONLY Nikita** |
 
-**Type 2 mechanism:** binary `iskin` accepts `--dry-run`. In this mode, the pipeline runs normally up to the LLM call boundary — then instead of calling DeepSeek, it validates that the assembled prompt is non-empty and reports success. No tokens consumed, no scripted responses to maintain.
-
-```rust
-// crates/iskin/tests/reaches_llm.rs
-#[test]
-fn hello_world_reaches_llm() {
-    let sandbox = TempDir::new().unwrap();
-    // set up project/config/memory dirs
-    let output = Command::new(env!("CARGO_BIN_EXE_iskin"))
-        .arg("--workspace").arg(&project)
-        .arg("--config").arg(&config)
-        .arg("--memory").arg(&memory)
-        .arg("--goal").arg("Create Rust hello world")
-        .arg("--dry-run")
-        .output().unwrap();
-    assert!(output.status.success());
-}
-```
-
-**Type 3 mechanism:** tests compile always, use `#[ignore]`, call real LLM:
-
-```rust
-#[test]
-#[ignore = "LLM tokens — run: cargo test --test hello_world_real -- --ignored"]
-fn hello_world_creates_project() {
-    // Same setup, no --dry-run → real LLM, real filesystem result
-    assert!(project.join("src/main.rs").exists());
-}
-```
-
-**Command mapping:**
-- Sub-agents and CI: `cargo test --workspace` (types 1 + 2)
-- Nikita manually: `cargo test --workspace -- --ignored` (types 1 + 2 + 3)
+Command mapping:
+- CI: `cargo test --lib && cargo test -p integration-test` (types 1 + 2)
+- Nikita: `cargo test --lib && cargo test -p integration-test && cargo test -p integration-test-with-llm -- --ignored` (types 1 + 2 + 3)
 
 ### TR2 — No Silent Exits, Even in Hopeless Paths
 
