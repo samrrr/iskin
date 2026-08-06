@@ -234,3 +234,33 @@ Tool '{tool_name}' — {stage}: {what_went_wrong}. Got: {actual}.
 | 3. REQUIRED PRESENT | `"Tool '{name}' requires '{missing_arg}'. Provided: {provided}. Missing: {list}."` |
 | 4. TYPES MATCH | `"Tool '{name}' arg '{arg}' must be {expected_type}. Got: {actual_value}."` |
 | 5. PRECONDITIONS | `"Tool '{name}': {specific_check_failed}. {suggestion}."` |
+
+## 5. Terminal Tools & should_stop
+
+Two tools are **terminal** — they signal the worker to stop the session after execution:
+
+| Tool | Behavior |
+|------|----------|
+| `advance_from_0_to_next_stage` | Transitions Stage 0 → Stage 1, then stops the worker |
+| `implementation_complete` | Marks implementation finished, then stops the worker |
+
+### 5.1 When should_stop fires
+
+The worker loop decides whether to continue after each `run_one_step`:
+
+```
+cont = new_pending || !last_should_stop
+```
+
+- `new_pending`: messages that arrived DURING this step
+- `last_should_stop`: set by the LAST tool in a batch
+
+`should_stop` fires ONLY when:
+1. No new pending messages arrived during processing, AND
+2. The last tool executed was terminal
+
+This means `should_stop` is **rare** — it only triggers when there's genuinely nothing left to do. If a user message arrives concurrently, the worker continues regardless of the terminal tool.
+
+### 5.2 had_pending is NOT in the continuation check
+
+`had_pending` records whether there was work at the start of the step. After processing that work (LLM call + tool execution + LLM response with tool result), it must not force continuation. Only **new** messages that arrived during processing affect the decision.

@@ -1760,7 +1760,7 @@ pub async fn run_one_step(
 
     // 0. Consume pending_messages as signal -- messages already in
     //    transcript via push_and_persist in Stage0::tick().
-    let had_pending = {
+    let _had_pending = {
         let session = session_ptr.read().await;
         let mut rs = session.run_state.lock().await;
         let had = !rs.pending_messages.is_empty();
@@ -1962,7 +1962,18 @@ pub async fn run_one_step(
             let _ = persist_session_to_disk(&session, iskin_config::storage_path());
         }
 
-        // 6. Consume pending signal and decide continuation.
+        // 6. Decide continuation.
+        // new_pending: messages that arrived during this LLM call.
+        // last_should_stop: true when the last tool was terminal
+        //   (advance_from_0_to_next_stage, implementation_complete).
+        //
+        // had_pending is intentionally omitted — it records whether the step
+        // had work at its start. After processing that work (LLM + tools),
+        // it must not force continuation. Only freshly arrived messages or
+        // a non-terminal tool keep the loop going.
+        //
+        // should_stop is rare: it fires only when there are no new pending
+        // messages AND the last tool explicitly signals "stop here".
         let should_continue = {
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().await;
@@ -1971,9 +1982,7 @@ pub async fn run_one_step(
             drop(rs);
             drop(session);
 
-            // Continue if: pending at start, new messages during LLM, or tool says so.
-            // But should_stop always wins — terminal tools end the loop immediately.
-            let cont = !last_should_stop && (had_pending || new_pending);
+            let cont = new_pending || !last_should_stop;
             if !cont {
                 let session = session_ptr.read().await;
                 let mut rs = session.run_state.lock().await;
