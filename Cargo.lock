@@ -913,6 +913,7 @@ dependencies = [
  "iskin_logger",
  "iskin_prompts",
  "iskin_session",
+ "iskin_tools",
  "iskin_types",
  "serde",
  "serde_json",
@@ -1012,9 +1013,12 @@ dependencies = [
 name = "iskin_tools"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "iskin_env",
  "iskin_types",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -103,6 +103,11 @@ pub struct Session {
 
     // ── Runtime state ──
     pub run_state: tokio::sync::Mutex<RunState>,
+
+    /// Resolved tool list string — set after the first LLM call so
+    /// `resolved_system_prompt()` can show the actual tools the LLM sees.
+    /// Empty until the first `run_one_step` populates it.
+    pub resolved_tools: String,
 }
 
 // Manual Clone: creates a fresh RunState for the clone.
@@ -118,6 +123,7 @@ impl Clone for Session {
             next_message_index: self.next_message_index,
             transcript_file_index: self.transcript_file_index,
             compaction_count: self.compaction_count,
+            resolved_tools: self.resolved_tools.clone(),
             run_state: tokio::sync::Mutex::new(RunState::default()),
         }
     }
@@ -386,6 +392,7 @@ impl Session {
             next_message_index: 0,
             transcript_file_index: 0,
             compaction_count: 0,
+            resolved_tools: String::new(),
             run_state: tokio::sync::Mutex::new(RunState {
                 pending_messages: Vec::new(),
                 is_running: false,
@@ -457,7 +464,7 @@ impl Session {
 
     /// Render the system prompt with runtime placeholders resolved.
     ///
-    /// - `{TOOLS}` → "" (tools sent via API function-calling array)
+    /// - `{TOOLS}` → "(available via function calling)"
     /// - `{storage_dir}` → storage_path()
     /// - `{workspace_dir}` → workspace_path()
     ///
@@ -471,10 +478,15 @@ impl Session {
         let workspace = iskin_config::try_workspace_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "{workspace_dir}".to_string());
+        let tools = if self.resolved_tools.is_empty() {
+            "(not yet resolved)"
+        } else {
+            &self.resolved_tools
+        };
         self.system_prompt
             .replace("{storage_dir}", &storage)
             .replace("{workspace_dir}", &workspace)
-            .replace("{TOOLS}", "")
+            .replace("{TOOLS}", tools)
     }
 
     /// Render the session as structured LLM messages (OpenAI-compatible).
@@ -776,6 +788,7 @@ fn build_compacted_session(
         next_message_index: new_next_index,
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
+        resolved_tools: session.resolved_tools.clone(),
         run_state: tokio::sync::Mutex::new(RunState::default()),
     }
 }
@@ -939,6 +952,7 @@ impl SessionRegistry {
                 next_message_index,
                 transcript_file_index,
                 compaction_count: index.compaction_count,
+                resolved_tools: String::new(),
                 run_state: tokio::sync::Mutex::new(RunState::default()),
             };
 
@@ -1919,19 +1933,19 @@ pub async fn run_one_step(
         }
     }
 
-    // 1. Build structured messages from session transcript.
+    // 1. Build tool list from session (set at session creation time).
+    let tool_list = {
+        let session = session_ptr.read().await;
+        session.resolved_tools.clone()
+    };
+
+    // 2. Build structured messages from session transcript.
     let messages = {
         let session = session_ptr.read().await;
         let mut msgs = session.to_llm_messages();
         // Replace placeholders in the system prompt.
         if let Some(first) = msgs.first_mut() {
             if first.role == iskin_types::traits::LlmRole::System {
-                let tool_list: String = tools
-                    .tool_names()
-                    .iter()
-                    .map(|n| format!("- {}", n))
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 first.content = first.content.replace("{TOOLS}", &tool_list);
                 first.content = first.content.replace(
                     "{storage_dir}",
@@ -1946,7 +1960,7 @@ pub async fn run_one_step(
         msgs
     };
 
-    // 2. Build LLM request with tools array.
+    // 3. Build LLM request with tools array.
     let openai_tools = tools.to_openai_tools();
     let msg_count = messages.len();
     let tool_count = openai_tools.len();
@@ -1960,7 +1974,7 @@ pub async fn run_one_step(
         ..LlmRequest::from_prompt(String::new())
     };
 
-    // 3. Call LLM.
+    // 4. Call LLM.
     iskin_logger::log!(
         iskin_logger::Level::Debug,
         "[session {}] calling LLM ({} messages, {} tools)",
@@ -1994,7 +2008,7 @@ pub async fn run_one_step(
         response.tool_calls.len()
     );
 
-    // 4. Process tool_calls or implicit report_to_user.
+    // 5. Process tool_calls or implicit report_to_user.
     if !response.tool_calls.is_empty() {
         // LLM called tools — execute each one.
         let mut last_should_stop = false;
@@ -2107,7 +2121,7 @@ pub async fn run_one_step(
             }
         }
 
-        // 5. Persist session to disk.
+        // 6. Persist session to disk.
         {
             let session = session_ptr.read().await;
             let _ = persist_session_to_disk(&session, iskin_config::storage_path());
