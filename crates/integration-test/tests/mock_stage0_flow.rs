@@ -7,6 +7,9 @@
 //!
 //! Starts a tiny HTTP server that mimics the DeepSeek chat-completions API,
 //! returning pre-scripted responses in order. No real API tokens consumed.
+//!
+//! Uses polling (100ms intervals) instead of fixed sleeps — test finishes
+//! as soon as iskin responds, typically under 2 seconds.
 
 mod common;
 
@@ -48,21 +51,6 @@ async fn chat_completions(
         queue.len()
     );
     axum::response::Json(resp.body)
-}
-
-/// Read a text frame from the WebSocket and parse as JSON.
-macro_rules! read_frame {
-    ($ws:expr) => {{
-        let frame = tokio::time::timeout(Duration::from_secs(5), $ws.next())
-            .await
-            .expect("timeout")
-            .expect("closed")
-            .expect("error");
-        match frame {
-            WsMsg::Text(t) => serde_json::from_str::<JsonValue>(&t).expect("json"),
-            other => panic!("expected text frame, got: {other:?}"),
-        }
-    }};
 }
 
 /// Build a DeepSeek-compatible text response with reasoning_content.
@@ -183,6 +171,79 @@ fn dump_transcript(label: &str, entries: &[JsonValue]) {
     }
 }
 
+/// Poll transcript until it has strictly more entries than `min_count`,
+/// or until `poll_timeout` expires.
+async fn poll_transcript_growth<S>(
+    ws: &mut S,
+    min_count: usize,
+    poll_timeout: Duration,
+) -> Vec<JsonValue>
+where
+    S: StreamExt<Item = Result<WsMsg, tokio_tungstenite::tungstenite::Error>>
+        + Unpin
+        + SinkExt<WsMsg>,
+    <S as futures_util::Sink<WsMsg>>::Error: std::fmt::Debug,
+{
+    let start = std::time::Instant::now();
+    loop {
+        let req = json!({"type":"transcript","session_id":"dialogue","limit":200});
+        ws.send(WsMsg::Text(req.to_string().into())).await.unwrap();
+
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("transcript read timeout")
+            .expect("ws closed")
+            .expect("ws error");
+        let v: JsonValue = match frame {
+            WsMsg::Text(t) => serde_json::from_str(&t).expect("json"),
+            other => panic!("expected text frame, got: {other:?}"),
+        };
+        let entries: Vec<JsonValue> = v["entries"].as_array().cloned().unwrap_or_default();
+        if entries.len() > min_count {
+            return entries;
+        }
+        if start.elapsed() >= poll_timeout {
+            panic!("transcript did not grow past {min_count} entries within {poll_timeout:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Poll sessions until `dialogue` appears, or `poll_timeout` expires.
+async fn poll_dialogue_session<S>(ws: &mut S, poll_timeout: Duration)
+where
+    S: StreamExt<Item = Result<WsMsg, tokio_tungstenite::tungstenite::Error>>
+        + Unpin
+        + SinkExt<WsMsg>,
+    <S as futures_util::Sink<WsMsg>>::Error: std::fmt::Debug,
+{
+    let start = std::time::Instant::now();
+    loop {
+        ws.send(WsMsg::Text(r#"{"type":"sessions"}"#.into()))
+            .await
+            .unwrap();
+
+        let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("sessions read timeout")
+            .expect("ws closed")
+            .expect("ws error");
+        if let WsMsg::Text(text) = &frame {
+            let v: JsonValue = serde_json::from_str(&text).expect("json");
+            if v["sessions"]
+                .as_array()
+                .map_or(false, |arr| arr.iter().any(|s| s["id"] == "dialogue"))
+            {
+                return;
+            }
+        }
+        if start.elapsed() >= poll_timeout {
+            panic!("dialogue session not found within {poll_timeout:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn mock_stage0_three_turn_dialogue() {
     // ── Start mock LLM server ──────────────────────────────────────
@@ -200,60 +261,31 @@ async fn mock_stage0_three_turn_dialogue() {
         Some(&mock_url),
     );
 
-    // Give Stage 0 time to create the dialogue session.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
     // ── Connect WebSocket ──────────────────────────────────────────
     let url = format!("ws://127.0.0.1:{port}/ws");
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("ws connect");
 
-    // Wait for dialogue session.
-    let mut found = false;
-    for _attempt in 0..15 {
-        ws.send(WsMsg::Text(r#"{"type":"sessions"}"#.into()))
-            .await
-            .expect("ws send");
-        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-            .await
-            .expect("timeout")
-            .expect("closed")
-            .expect("error");
-        if let WsMsg::Text(text) = frame {
-            let v: JsonValue = serde_json::from_str(&text).expect("json");
-            if v["sessions"]
-                .as_array()
-                .map_or(false, |arr| arr.iter().any(|s| s["id"] == "dialogue"))
-            {
-                found = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    assert!(found, "dialogue session not found");
+    // Wait for dialogue session via polling (up to 10s).
+    poll_dialogue_session(&mut ws, Duration::from_secs(10)).await;
 
     // ── Helpers ────────────────────────────────────────────────────
     let send_msg =
         |text: &str| -> JsonValue { json!({"type":"send","session_id":"dialogue","text": text}) };
-    let request_transcript =
-        || -> JsonValue { json!({"type":"transcript","session_id":"dialogue","limit":200}) };
 
     // ── Turn 1: "Привет" ───────────────────────────────────────────
+    let pre_t1_count = poll_transcript_growth(&mut ws, 0, Duration::from_secs(10))
+        .await
+        .len();
     ws.send(WsMsg::Text(send_msg("Привет").to_string().into()))
         .await
         .expect("send Привет");
-    tokio::time::sleep(Duration::from_secs(4)).await;
-
-    ws.send(WsMsg::Text(request_transcript().to_string().into()))
-        .await
-        .expect("transcript 1");
-    let t1 = read_frame!(&mut ws);
-    let e1 = t1["entries"].as_array().expect("entries");
-    dump_transcript("After turn 1 (Привет)", e1);
+    let e1 = poll_transcript_growth(&mut ws, pre_t1_count, Duration::from_secs(10)).await;
+    dump_transcript("After turn 1 (Привет)", &e1);
 
     // ── Turn 2: write tool call ────────────────────────────────────
+    let pre_t2 = e1.len();
     ws.send(WsMsg::Text(
         send_msg("Создай файл hello.txt с Hello World")
             .to_string()
@@ -261,29 +293,18 @@ async fn mock_stage0_three_turn_dialogue() {
     ))
     .await
     .expect("send hello world");
-    tokio::time::sleep(Duration::from_secs(4)).await;
-
-    ws.send(WsMsg::Text(request_transcript().to_string().into()))
-        .await
-        .expect("transcript 2");
-    let t2 = read_frame!(&mut ws);
-    let e2 = t2["entries"].as_array().expect("entries");
-    dump_transcript("After turn 2 (write)", e2);
+    let e2 = poll_transcript_growth(&mut ws, pre_t2, Duration::from_secs(10)).await;
+    dump_transcript("After turn 2 (write)", &e2);
 
     // ── Turn 3: advance ────────────────────────────────────────────
+    let pre_t3 = e2.len();
     ws.send(WsMsg::Text(
         send_msg("Всё готово, давай дальше").to_string().into(),
     ))
     .await
     .expect("send advance");
-    tokio::time::sleep(Duration::from_secs(4)).await;
-
-    ws.send(WsMsg::Text(request_transcript().to_string().into()))
-        .await
-        .expect("transcript 3");
-    let t3 = read_frame!(&mut ws);
-    let e3 = t3["entries"].as_array().expect("entries");
-    dump_transcript("After turn 3 (advance)", e3);
+    let e3 = poll_transcript_growth(&mut ws, pre_t3, Duration::from_secs(10)).await;
+    dump_transcript("After turn 3 (advance)", &e3);
 
     // ── Assertions ─────────────────────────────────────────────────
     let variant_types: Vec<&str> = e3
