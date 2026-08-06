@@ -246,9 +246,10 @@ mod tests {
         for (name, prompt) in PROMPTS {
             assert!(!prompt.is_empty(), "prompt {name} is empty");
             for placeholder in MANDATORY {
+                let count = prompt.matches(placeholder).count();
                 assert!(
-                    prompt.contains(placeholder),
-                    "prompt {name} is missing mandatory placeholder {placeholder}"
+                    count == 1,
+                    "prompt {name}: {placeholder} must appear exactly once, found {count} times"
                 );
             }
         }
