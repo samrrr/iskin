@@ -190,8 +190,11 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
     }
   } else if (v.type === "model_thinking") {
     text = `[think] ${text}`;
-  } else if (v.type === "tool_result")
-    text = v.ok ? `OK ${v.output || ""}` : `ERR ${v.error || ""}`;
+  } else if (v.type === "tool_result") {
+    const out = (v.output as string) || "";
+    const err = (v.error as string) || "";
+    text = v.ok ? `OK ${out || err}` : `ERR ${err || out}`;
+  }
   content.textContent = text;
   div.appendChild(content);
   view.transcriptContainer.appendChild(div);

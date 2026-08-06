@@ -254,11 +254,7 @@ impl MessageVariant {
             tool: tool.to_string(),
             ok,
             output: output.to_string(),
-            error: if ok {
-                None
-            } else {
-                Some("tool execution failed".to_string())
-            },
+            error: if ok { None } else { Some(output.to_string()) },
             should_stop,
             tool_call_id: None,
         }
@@ -276,11 +272,7 @@ impl MessageVariant {
             tool: tool.to_string(),
             ok,
             output: output.to_string(),
-            error: if ok {
-                None
-            } else {
-                Some("tool execution failed".to_string())
-            },
+            error: if ok { None } else { Some(output.to_string()) },
             should_stop,
             tool_call_id,
         }
