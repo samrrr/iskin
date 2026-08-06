@@ -177,6 +177,16 @@ async fn main() {
     );
     iskin_logger::log!(
         iskin_logger::Level::Info,
+        "git: {} {}",
+        env!("GIT_COMMIT"),
+        if env!("GIT_DIRTY") == "true" {
+            "(dirty — uncommitted changes)"
+        } else {
+            "(clean)"
+        }
+    );
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
         "storage={} workspace={}",
         storage_path.display(),
         workspace_path.display(),
