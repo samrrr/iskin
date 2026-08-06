@@ -341,7 +341,7 @@ fn parse_frame(text: &str) -> JsonValue {
 /// "Open: http://..." line, then extracts the port.
 ///
 /// On failure, includes stderr output in the panic message.
-fn parse_port_from_stdout<R: Read, E: Read>(
+fn parse_port_from_stdout<R: Read, E: Read + Send + 'static>(
     reader: &mut BufReader<R>,
     mut stderr: BufReader<E>,
 ) -> u16 {
