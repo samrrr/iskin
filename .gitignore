@@ -6,5 +6,5 @@ data/
 project/
 sessions/
 transcripts/
-crates/integration-test-with-llm/test_data/storage/iskin.log
-iskin.log
+test_data/
+*.log
