@@ -1839,9 +1839,12 @@ pub async fn run_one_step(
                 "[session {}] LLM error: {e}",
                 sid
             );
-            let mut s = session_ptr.write().await;
-            let msg = format!("LLM error: {e}");
-            s.push(MessageVariant::model(msg));
+            {
+                let mut s = session_ptr.write().await;
+                let msg = format!("LLM error: {e}");
+                s.push(MessageVariant::model(msg));
+                let _ = persist_session_to_disk(&s, iskin_config::storage_path());
+            }
             return false;
         }
     };
@@ -1862,14 +1865,8 @@ pub async fn run_one_step(
         {
             let mut session = session_ptr.write().await;
 
-            // Push assistant message with tool_calls (required for valid
-            // function calling message sequence).
-            session.push(MessageVariant::model_with_tool_calls(
-                if response.text.is_empty() {
-                    "".to_string()
-                } else {
-                    response.text.clone()
-                },
+                session.push(MessageVariant::model_with_tool_calls(
+                response.text.clone(),
                 response.tool_calls.clone(),
             ));
 
@@ -1965,7 +1962,13 @@ pub async fn run_one_step(
             }
         }
 
-        // 5. Drain pending messages and decide continuation.
+        // 5. Persist session to disk.
+        {
+            let session = session_ptr.read().await;
+            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+        }
+
+        // 6. Drain pending messages and decide continuation.
         let should_continue = {
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().await;
@@ -2017,6 +2020,7 @@ pub async fn run_one_step(
         for v in drained {
             session.push(v);
         }
+        let _ = persist_session_to_disk(&session, iskin_config::storage_path());
         had_pending
     }
 }

@@ -125,10 +125,16 @@ function selectSession(id: string): void {
 
 // ── Render ───────────────────────────────────────────────────────────────────
 
-function renderLive(view: SessionView, text: string, role: string, ts?: string): void {
+function renderLive(view: SessionView, text: string, role: string, ts?: string, entry?: TranscriptEntry): void {
   const div = document.createElement("div");
   div.className = `message ${role === "user" ? "user" : "agent"}`;
-  div.textContent = text;
+  // When model has tool_calls but empty text, render tool names.
+  let displayText = text;
+  if (role === "model" && !displayText && entry?.variant?.tool_calls) {
+    const calls: Array<{function?: {name?: string}}> = entry.variant.tool_calls as Array<{function?: {name?: string}}>;
+    displayText = `[calling: ${calls.map(c => c.function?.name || "?").join(", ")}]`;
+  }
+  div.textContent = displayText;
   if (ts) {
     const time = document.createElement("time");
     time.textContent = new Date(ts).toLocaleTimeString();
@@ -188,7 +194,7 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   for (const e of newEntries) {
     const v = e.variant;
     if (v.type === "user" || v.type === "model") {
-      renderLive(view, (v.text as string) || "", v.type, e.ts);
+      renderLive(view, (v.text as string) || "", v.type, e.ts, e);
     }
     renderTranscript(view, e);
   }
