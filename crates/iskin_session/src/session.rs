@@ -1187,7 +1187,6 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 
     #[test]
     fn test_parse_transcript_number() {

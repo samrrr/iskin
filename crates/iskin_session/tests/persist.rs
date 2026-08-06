@@ -3,9 +3,7 @@
 //! Verifies that push_and_persist writes to messages immediately
 //! and the session survives a reload from disk.
 
-use iskin_session::{
-    persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
-};
+use iskin_session::{MessageVariant, Session, SessionId, SessionKind, SessionRegistry};
 use iskin_types::SessionState;
 
 #[test]
