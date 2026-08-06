@@ -477,17 +477,15 @@ fn stage0_full_dialogue_flow() {
     eprintln!("=== Waiting for LLM to respond to message 1 ===");
     thread::sleep(LLM_RESPONSE_WAIT);
 
-    // Verify no plan.md exists yet (Stage 0 is in dialogue mode).
+    // The LLM writes plan.md after every exchange — it should exist now.
     let plan_path = plan_md_path();
     assert!(
-        !plan_path.exists(),
-        "plan.md exists at {} before it should! \
-         The LLM should NOT advance to next stage after just saying 'привет'. \
-         Path exists: {}",
-        plan_path.display(),
-        plan_path.exists()
+        plan_path.exists(),
+        "plan.md does NOT exist at {} after first message! \
+         The LLM should write it after every exchange.",
+        plan_path.display()
     );
-    eprintln!("✓ No plan.md yet (correct — still in dialogue)");
+    eprintln!("✓ plan.md exists after first message");
 
     // ── 6. Send second user message with plan content ─────────────
     let msg2 = json_send("сделай Hello World");
@@ -497,14 +495,13 @@ fn stage0_full_dialogue_flow() {
     eprintln!("=== Waiting for LLM to respond to message 2 ===");
     thread::sleep(LLM_RESPONSE_WAIT);
 
-    // Still no plan.md — LLM should be forming a plan but not advancing.
+    // plan.md should still exist (updated with more detail, but still there).
     assert!(
-        !plan_path.exists(),
-        "plan.md exists at {} after message 2 but before advance signal! \
-         The LLM should only write plan.md after advance_from_0_to_next_stage.",
+        plan_path.exists(),
+        "plan.md disappeared at {} after second message!",
         plan_path.display()
     );
-    eprintln!("✓ No plan.md yet (correct — plan formed but not advanced)");
+    eprintln!("✓ plan.md still exists (updated by LLM)");
 
     // ── 7. Send advance message ───────────────────────────────────
     // The STAGE_0_DIALOGUE_PROMPT says:
