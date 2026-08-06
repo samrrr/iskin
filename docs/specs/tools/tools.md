@@ -142,10 +142,12 @@ The model sees this in its next `messages` and self-corrects.
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
+| `report_to_main` | `kind_or_status: String (required)`, `text: String (required)` | **[Action]** Send a report to the orchestrator. `kind_or_status` = `"solved"`, `"failed"`, or `"need_info"`. |
 | `send_message` | `target: String (required)`, `text: String (required)` | Send a message to another session. |
 | `create_plan` | `goal: String (required)` | Create a goal plan. |
 | `spawn_impl` | `goal: String (required)`, `files: Json (optional)` | Spawn an implementation sub-agent with an optional list of file paths. |
 | `sleep` | `seconds: Integer (required)` | Pause execution for N seconds. |
+| `sessions_list` | *(none)* | **[Planned]** List all active sessions in the registry. |
 
 ### 3.2 Tool Availability
 
@@ -155,6 +157,8 @@ base_toolset()           → [read, write, edit, delete, run_command]
 conversation_toolset()   → base + [report_to_user, advance_from_0_to_next_stage]
 impl_toolset()           → base + [report_to_user, implementation_complete]
 main_toolset()           → [send_message, create_plan, spawn_impl, sleep]
+                           + [report_to_main] (Action, future: promote to Tool)
+                           + [sessions_list] (planned)
 ```
 
 Each tool lives in its own file under `iskin_tools/src/tools/` —
