@@ -53,7 +53,7 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
 
     tokio::spawn(async move {
         use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
-        use iskin_core::stages::Stage0;
+        use iskin_core::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
 
         let llm = components.llm_caller.clone();
 
@@ -82,8 +82,21 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                     tokio::task::yield_now().await;
                 }
                 StageResult::Advance(n) => {
-                    iskin_logger::log!(iskin_logger::Level::Info, "Stage advancing to {n}");
-                    break;
+                    iskin_logger::log!(iskin_logger::Level::Info, "Stage {n} → advancing");
+                    machine = match n {
+                        1 => StageMachine::Stage1(Stage1),
+                        2 => StageMachine::Stage2(Stage2),
+                        3 => StageMachine::Stage3(Stage3),
+                        4 => StageMachine::Stage4(Stage4),
+                        5 => StageMachine::Stage5(Stage5),
+                        _ => {
+                            iskin_logger::log!(
+                                iskin_logger::Level::Warning,
+                                "Stage {n}: no such stage, stopping"
+                            );
+                            break;
+                        }
+                    };
                 }
             }
         }
