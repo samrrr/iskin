@@ -1912,26 +1912,22 @@ pub async fn run_one_step(
         sid
     );
 
-    // 0. Drain pending messages into the transcript BEFORE the LLM call.
-    {
+    // 0. Consume pending_messages as signal — messages already in
+    //    transcript via push_and_persist in Stage0::tick().
+    let had_pending = {
         let session = session_ptr.read().await;
         let mut rs = session.run_state.lock().await;
-        let drained: Vec<_> = rs.pending_messages.drain(..).collect();
-        drop(rs);
-        if !drained.is_empty() {
+        let had = !rs.pending_messages.is_empty();
+        if had {
             iskin_logger::log!(
                 iskin_logger::Level::Debug,
-                "[session {}] drained {} pending messages",
-                sid,
-                drained.len()
+                "[session {}] pending messages signal consumed",
+                sid
             );
-            drop(session);
-            let mut session = session_ptr.write().await;
-            for v in drained {
-                session.push(v);
-            }
         }
-    }
+        rs.pending_messages.clear();
+        had
+    };
 
     // 1. Build tool list from session (set at session creation time).
     let tool_list = {
@@ -2127,24 +2123,16 @@ pub async fn run_one_step(
             let _ = persist_session_to_disk(&session, iskin_config::storage_path());
         }
 
-        // 6. Drain pending messages and decide continuation.
+        // 6. Consume pending signal and decide continuation.
         let should_continue = {
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().await;
-            let had_pending = !rs.pending_messages.is_empty();
-            let drained: Vec<_> = rs.pending_messages.drain(..).collect();
+            let has_pending = !rs.pending_messages.is_empty();
+            rs.pending_messages.clear();
             drop(rs);
             drop(session);
 
-            // Push drained messages.
-            if !drained.is_empty() {
-                let mut session = session_ptr.write().await;
-                for v in drained {
-                    session.push(v);
-                }
-            }
-
-            let cont = had_pending || !last_should_stop;
+            let cont = has_pending || !last_should_stop;
             if !cont {
                 let session = session_ptr.read().await;
                 let mut rs = session.run_state.lock().await;
@@ -2178,21 +2166,18 @@ pub async fn run_one_step(
             None,
         ));
 
-        let (drained, had_pending) = {
+        let has_pending = {
             let mut rs = session.run_state.lock().await;
             let had = !rs.pending_messages.is_empty();
-            let d: Vec<_> = rs.pending_messages.drain(..).collect();
+            rs.pending_messages.clear();
             if !had {
                 rs.is_running = false;
             }
-            (d, had)
+            had
         };
 
-        for v in drained {
-            session.push(v);
-        }
         let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        had_pending
+        has_pending
     }
 }
 
