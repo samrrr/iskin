@@ -4,9 +4,9 @@ echo  IskIn — Integration Tests (Type 2, no LLM)
 echo ========================================
 echo.
 echo Integration tests that do NOT call the real LLM.
-echo Includes binary smoke test, mock LLM flow, persistence.
+echo Includes smoke test, mock LLM flow, persistence, retry.
 echo.
-cargo test -p integration-test -p iskin_session --tests
+cargo test -p integration-test -p iskin_session -p iskin_llm --tests
 if %ERRORLEVEL% NEQ 0 (
     echo INTEGRATION TESTS FAILED
     pause

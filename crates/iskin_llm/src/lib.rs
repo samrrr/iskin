@@ -885,60 +885,6 @@ mod tests {
             );
         }
     }
-
-    #[tokio::test]
-    async fn test_retry_exhausted_returns_unavailable() {
-        // Uses an unreachable endpoint to simulate a network error.
-        // The client will try 3 times and then return IskinError::Unavailable.
-        // In test mode BASE_DELAY_SECS = 0, so delays are 0–1 ms jitter only.
-        let settings = Arc::new(LayerSettings::test_default());
-        let mut client = DeepSeekClient::new("test-key".to_string(), settings)
-            .expect("client construction must succeed");
-        // Point to a non-existent address — connection will fail immediately.
-        client.base_url = "https://127.0.0.1:1".to_string();
-
-        let result = client
-            .call(LlmRequest::from_prompt("hello".to_string()))
-            .await;
-
-        match result {
-            Err(IskinError::Unavailable(msg)) => {
-                assert!(
-                    msg.contains("unavailable after 3 attempts"),
-                    "expected 'unavailable after 3 attempts' in message, got: {msg}"
-                );
-            }
-            other => panic!("expected IskinError::Unavailable, got: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_retry_makes_exactly_three_attempts() {
-        // Same unreachable endpoint — verify exactly 3 attempts before Unavailable.
-        // We can't observe the attempt count directly, but the error message
-        // mentions "3 attempts", and classification is tested separately.
-        let settings = Arc::new(LayerSettings::test_default());
-        let mut client = DeepSeekClient::new("test-key".to_string(), settings)
-            .expect("client construction must succeed");
-        client.base_url = "https://127.0.0.1:1".to_string();
-
-        let result = client
-            .call(LlmRequest::from_prompt("test".to_string()))
-            .await;
-
-        match result {
-            Err(IskinError::Unavailable(msg)) => {
-                assert!(msg.contains("unavailable after 3 attempts"), "got: {msg}");
-                // The last error must be from the 3rd attempt
-                assert!(
-                    msg.contains("attempt 3/3"),
-                    "last error should reference attempt 3/3, got: {msg}"
-                );
-            }
-            other => panic!("expected IskinError::Unavailable, got: {other:?}"),
-        }
-    }
-
     #[tokio::test]
     async fn test_non_retryable_error_in_unavailable_message() {
         // 401 is non-retryable, but we check the error type returned from the API.

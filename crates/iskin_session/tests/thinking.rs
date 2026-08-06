@@ -41,10 +41,11 @@ async fn thinking_blocks_appear_in_transcript() {
     );
     session.system_prompt = "You are an AI.".to_string();
 
-    session.push_and_persist(MessageVariant::User {
-        text: "hello".to_string(),
-    })
-    .expect("push_and_persist");
+    session
+        .push_and_persist(MessageVariant::User {
+            text: "hello".to_string(),
+        })
+        .expect("push_and_persist");
 
     let session_ptr = Arc::new(RwLock::new(session));
     let mock_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(ThinkingMock {
