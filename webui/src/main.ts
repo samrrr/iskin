@@ -125,12 +125,19 @@ function selectSession(id: string): void {
 
 // ── Render ───────────────────────────────────────────────────────────────────
 
+function liveRole(variantType: string): string | null {
+  // Returns "user", "agent", or null (skip — not shown in live view).
+  if (variantType === "user") return "user";
+  if (variantType === "model_message" || variantType === "model_tool_calls") return "agent";
+  return null; // thinking, system, tool, facts, compaction — transcript-only
+}
+
 function renderLive(view: SessionView, text: string, role: string, ts?: string, entry?: TranscriptEntry): void {
   const div = document.createElement("div");
-  div.className = `message ${role === "user" ? "user" : "agent"}`;
+  div.className = `message ${role}`;
   // When model has tool_calls but empty text, render tool names.
   let displayText = text;
-  if (role === "model" && !displayText && entry?.variant?.tool_calls) {
+  if (role === "agent" && !displayText && entry?.variant?.tool_calls) {
     const calls: Array<{function?: {name?: string}}> = entry.variant.tool_calls as Array<{function?: {name?: string}}>;
     displayText = `[calling: ${calls.map(c => c.function?.name || "?").join(", ")}]`;
   }
@@ -165,12 +172,13 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
   const content = document.createElement("pre");
   content.className = "transcript-content";
   let text = (v.text as string) || "";
-  if (v.type === "tool_call")
-    text = `${v.tool || "?"}(${JSON.stringify(v.arguments ?? {})})`;
-  else if (v.type === "tool_result")
+  if (v.type === "model_tool_calls") {
+    const calls: Array<{function?: {name?: string}}> = v.tool_calls as Array<{function?: {name?: string}}> || [];
+    text = text || `[calling: ${calls.map(c => c.function?.name || "?").join(", ")}]`;
+  } else if (v.type === "model_thinking") {
+    text = `[think] ${text}`;
+  } else if (v.type === "tool_result")
     text = v.ok ? `OK ${v.output || ""}` : `ERR ${v.error || ""}`;
-  else if (v.type === "model" && v.reasoning_content)
-    text = `[think] ${v.reasoning_content}\n\n${text}`;
   content.textContent = text;
   div.appendChild(content);
   view.transcriptContainer.appendChild(div);
@@ -193,8 +201,9 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   LOG("rendering", newEntries.length, "new entries");
   for (const e of newEntries) {
     const v = e.variant;
-    if (v.type === "user" || v.type === "model") {
-      renderLive(view, (v.text as string) || "", v.type, e.ts, e);
+    const lr = liveRole(v.type);
+    if (lr) {
+      renderLive(view, (v.text as string) || "", lr, e.ts, e);
     }
     renderTranscript(view, e);
   }

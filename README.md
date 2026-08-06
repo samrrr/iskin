@@ -143,7 +143,9 @@ iskin_config → iskin_types
 | **M1** | ✅ Complete | Single stream, typed transitions — validated core hypothesis |
 | **M2** | ✅ Complete | Full three-stream architecture, WebSocket API, Web UI, planning |
 | **M3** | ✅ Complete | Session data model, tool registry, transcript persistence, resumable sessions |
-| **M4** | 📋 Planned | Multi-stage planning (Stages 0–5) |
+| **M4.1** | ✅ Complete | Foundation: config paths, session model, planner removal |
+| **M4.2** | ✅ Complete | Stage 0 — initial dialogue, plan formation |
+| **M4.3–4.7** | 📋 Planned | Stages 1–5 (strategy, refinement, verification, execution, cleanup) |
 | **M5** | 📋 Planned | Web UI session management, GC policies |
 
 See [`docs/process/roadmap.md`](docs/process/roadmap.md).
