@@ -1,6 +1,6 @@
 # Tools — Definition, Registry, and Error Feedback
 
-Status: ✅ SPECIFIED (2026-07-19).
+Status: ✅ SPECIFIED (2026-07-19). Updated 2026-08-06.
 
 ## 1. What Is a Tool?
 
@@ -63,17 +63,25 @@ Each filesystem tool has its own stage-5 checks:
 
 | Tool | Precondition | Error if fails |
 |------|-------------|----------------|
-| `read` | File must exist | `"File not found: {path}. Did you mean '{suggestion}'?"` |
+| `read` | File must exist | `"File not found: {path}."` |
 | `write` | If `overwrite: false` (default), file must NOT exist | `"File already exists: {path}. Set overwrite: true to replace it."` |
-| `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: {N} matches for old_text in {path}. Lines: {line_numbers}. Add more surrounding context to make the match unique."` / `"Edit: old_text not found in {path}. Check the exact text."` |
+| `edit` | File must exist. Each `old_text` must be unique in the file. | `"File not found: {path}"` / `"Edit: {N} matches for old_text in {path}. Add more surrounding context to make the match unique."` / `"Edit: old_text not found in {path}. Check the exact text."` |
 | `run_command` | Command must not be empty | `"Command must not be empty"` |
-| `sleep` | `seconds` must be ≥ 1 | `"Sleep requires seconds ≥ 1. Got: 0."` |
+| `delete` | File must exist | `"File not found: {path}"` |
 
-**`sleep` clamping**: if `seconds > 300`, the tool succeeds but sleeps exactly 300s
-and reports `"slept for 300 seconds (requested {N}, clamped to max 300)"`. This is
-NOT an error — the tool succeeds, just with a clamped duration. Only `seconds ≤ 0` is a rejection.
+### 2.2 Output Limits
 
-### 2.2 Error Format
+Tools that return potentially large output are capped at 5000 characters:
+
+| Tool | Limit | Truncation message |
+|------|-------|--------------------|
+| `read` | 5000 chars | `"--- truncated (shown 5000 of {N} chars) ---"` |
+| `run_command` | 5000 chars | `"--- truncated (shown 5000 of {N} chars) ---"` |
+
+Use `offset`/`limit` on `read` to paginate large files. For `run_command`,
+pipe through `head`, `tail`, or `grep` to control output size.
+
+### 2.3 Error Format
 
 Every rejected call produces:
 
@@ -96,44 +104,64 @@ The `error` field is **specific and actionable**:
 
 The model sees this in its next `messages` and self-corrects.
 
-### 2.3 What Happens After Rejection
+### 2.4 What Happens After Rejection
 
 1. The tool does NOT execute — rejection is pre-execution
 2. `ToolResult { ok: false, ... }` is pushed to the transcript
 3. The LLM loop continues — model gets another turn with the error feedback
-4. No step counter increment? (open: should a rejected call count as a step?)
 
 ## 3. Tool Registry
 
 ### 3.1 Master Tool List
 
+**Base tools** — available to every session:
+
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_main` | `status: String (required)`, `text: String (required)` | Send a report to the orchestrator session. `status` = `"solved"`, `"failed"`, or `"need_info"`. |
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message. `target` = `"user"` or a session_id. |
-| `spawn_impl` | `item_id: String (required)`, `item_file: Path (required)`, `context_files: Vec<Path> (optional)` | Spawn an implementation session for a plan item. Injects the item file as pinned context. |
-| `sleep` | `seconds: Integer (required)` | Pause execution. Range: 1–300. If >300 → clamped to 300, result reports actual duration. If ≤0 → tool error. |
-| `read` | `path: Path (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Without offset/limit — whole file (truncated at limit). With offset — starts at line N. With limit — max N lines. |
-| `write` | `path: Path (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write a file. By default, fails if file exists. Set `overwrite: true` to explicitly allow overwriting. |
-| `edit` | `path: Path (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements in an existing file. Each `old_text` must be unique in the file. If `old_text` is not unique — error tells the LLM which lines matched and how many, so it can add more context to disambiguate. If `old_text` is not found — error suggests checking the exact text. Fails if file doesn't exist. |
-| `run_command` | `command: String (required)`, `cwd: Path (optional)` | Execute a shell command. |
-| `sessions_list` | *(none)* | List all active sessions in the registry: session_id, kind, status (is_running). Returns JSON array. |
-| `advance_from_0_to_next_stage` | *(none)* | Trigger stage transition (0→1, 4→5). Only available in stages where the session decides when to advance. |
+| `read` | `path: String (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Returns at most 5000 chars. Use offset/limit to paginate. Truncated output shows total char count. |
+| `write` | `path: String (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write content to a file. Creates parent directories. Fails if file exists and overwrite is false. |
+| `edit` | `path: String (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements. Each `old_text` must be unique. Fails if not found or ambiguous. |
+| `delete` | `path: String (required)` | Delete a file. Fails if file doesn't exist. |
+| `run_command` | `command: String (required)` | Execute a shell command. Use `cd /path && command` to change directory. Returns at most 5000 chars of stdout. |
+
+**Conversation session tools** (Stage 0 dialogue):
+
+| Tool | Arguments | Description |
+|------|-----------|-------------|
+| `report_to_user` | `message: String (required)`, `wait: Boolean (required)` | Send a message to the user. `wait=true` → wait for reply. `wait=false` → continue working. |
+| `advance_from_0_to_next_stage` | *(none)* | Transition from Stage 0 to Stage 1. Verifies plan.md exists before advancing. |
+
+**Implementation session tools:**
+
+| Tool | Arguments | Description |
+|------|-----------|-------------|
+| `report_to_user` | `message: String (required)`, `wait: Boolean (required)` | Same as conversation session. |
+| `implementation_complete` | *(none)* | Signal that implementation work is finished. |
+
+**Main orchestrator session tools:**
+
+| Tool | Arguments | Description |
+|------|-----------|-------------|
+| `send_message` | `target: String (required)`, `text: String (required)` | Send a message to another session. |
+| `create_plan` | `goal: String (required)` | Create a goal plan. |
+| `spawn_impl` | `goal: String (required)`, `files: Json (optional)` | Spawn an implementation sub-agent with an optional list of file paths. |
+| `sleep` | `seconds: Integer (required)` | Pause execution for N seconds. |
 
 ### 3.2 Tool Availability
 
-**Basic file and command tools are available to every session:**
-`read`, `write`, `edit`, `run_command`.
+```
+base_toolset()           → [read, write, edit, delete, run_command]
 
-**Special tools are available only to sessions that need them:**
-- `advance_from_0_to_next_stage` — only for sessions that manage stage transitions
-  (Stage 0 dialogue, Stage 4 orchestrator).
-- `spawn_impl` / `sleep` / `sessions_list` — only for the orchestrator session.
-- `send_message` — only for sessions that have a target to send to
-  (e.g., impl session sends to orchestrator, not the other way).
+conversation_toolset()   → base + [report_to_user, advance_from_0_to_next_stage]
+impl_toolset()           → base + [report_to_user, implementation_complete]
+main_toolset()           → [send_message, create_plan, spawn_impl, sleep]
+```
 
-The stage code sets the tool set at session creation time.
-See [`session-structure.md` §4.4](../../concepts/session-structure.md#44-session-startup--system-prompt--tool-injection).
+Each tool lives in its own file under `iskin_tools/src/tools/` —
+`definition() -> Tool` and handler side by side.
+
+The stage code sets the tool set at session creation time. `Session.resolved_tools`
+stores the formatted tool list so WebUI and LLM see the same definitions.
 
 ### 3.3 Tool Execution Flow
 
@@ -146,7 +174,7 @@ the call forward or rejects it with a specific error.
 
 2. **Stage 1: TOOL EXISTS** — `"read"` is in the registry? → **pass**
 
-3. **Stage 2: ARGS KNOWN** — all arg names match declared args? No hallucinated args? → **pass**
+3. **Stage 2: ARGS KNOWN** — all arg names match declared args? → **pass**
 
 4. **Stage 3: REQUIRED PRESENT** — `"path"` is required. Is it provided? → **pass**
 
@@ -154,7 +182,7 @@ the call forward or rejects it with a specific error.
 
 6. **Stage 5: PRECONDITIONS** — file `"src/main.rs"` exists? → **pass**
 
-7. **Execute** — `fs::read_to_string("src/main.rs")` → `Ok("fn main() { ... }")`
+7. **Execute** — `fs::read_to_string("src/main.rs")` → truncated at 5000 chars if needed
 
 8. Push `ToolResult { ok: true, output: "fn main() { ... }" }` to transcript
 
@@ -174,7 +202,7 @@ the call forward or rejects it with a specific error.
 
 5. Push `ToolResult { ok: false, error: "Tool 'read' requires 'path'..." }`
 
-6. Next LLM turn — model corrects itself: `{"tool": "read", "arguments": {"path": "src/main.rs"}}`
+6. Next LLM turn — model corrects itself
 
 ## 4. Tool Result Schema
 
