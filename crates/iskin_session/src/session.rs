@@ -240,13 +240,16 @@ impl MessageVariant {
         }
     }
 
-    /// Convenience: Model variant with tool calls (for assistant messages
-    /// that requested function calls).
-    pub fn model_with_tool_calls(text: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+    /// Convenience: Model variant with reasoning content and optional tool calls.
+    pub fn model_with_thinking(
+        text: impl Into<String>,
+        reasoning_content: Option<String>,
+        tool_calls: Option<Vec<ToolCall>>,
+    ) -> Self {
         MessageVariant::Model {
             text: text.into(),
-            reasoning_content: None,
-            tool_calls: Some(tool_calls),
+            reasoning_content,
+            tool_calls,
         }
     }
 
@@ -1188,6 +1191,7 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 
     #[test]
     fn test_parse_transcript_number() {
@@ -1724,6 +1728,139 @@ mod tests {
             "session should be compacted"
         );
     }
+
+    // ── Thinking blocks integration test ──────────────────────────
+
+    /// Mock LLM caller that returns a fixed response with thinking content.
+    struct ThinkingMock {
+        text: String,
+        thinking: Option<String>,
+        tool_calls: Vec<iskin_types::traits::ToolCall>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmCaller for ThinkingMock {
+        async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            Ok(LlmResponse {
+                text: self.text.clone(),
+                thinking: self.thinking.clone(),
+                tool_calls: self.tool_calls.clone(),
+            })
+        }
+    }
+
+    /// Integration test: session + mock LLM with thinking → transcript
+    /// must contain Thinking entry before Model entry, and the Model
+    /// entry must carry `reasoning_content`.
+    #[tokio::test]
+    async fn thinking_blocks_appear_in_transcript() {
+        // Set up temporary storage/workspace paths (needed for persist).
+        let temp_dir = tempfile::TempDir::new().expect("tempdir");
+        iskin_config::set_storage_path(temp_dir.path().to_path_buf());
+        iskin_config::set_workspace_path(temp_dir.path().to_path_buf());
+        // 1. Create a session with a minimal system prompt.
+        let mut session = Session::new(
+            SessionId("thinking-test".into()),
+            SessionKind::new(SessionKind::CONVERSATION),
+            SessionState::Active,
+        );
+        session.system_prompt = "You are an AI.".to_string();
+
+        // 2. Push a user message.
+        session.push(MessageVariant::User {
+            text: "hello".to_string(),
+        });
+
+        // 3. Create the session pointer and mock LLM.
+        let session_ptr = Arc::new(RwLock::new(session));
+        let mock_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(ThinkingMock {
+            text: "Hello, human!".to_string(),
+            thinking: Some("Let me think about how to respond to 'hello'...".to_string()),
+            tool_calls: vec![],
+        });
+        let tools = ToolRegistry::new();
+
+        // 4. Run one step.
+        let continued = run_one_step(&session_ptr, "You are an AI.", &mock_llm, &tools, None).await;
+
+        // No tool_calls → should stop (return false).
+        assert!(!continued, "session should stop after text-only response");
+
+        // 5. Verify transcript entries.
+        let session = session_ptr.read().await;
+        let messages = &session.messages;
+
+        // Expected order in messages: User, Thinking, Model
+        // (System prompt is stored separately in session.system_prompt,
+        //  not in the messages list — it's spliced in by to_llm_messages
+        //  and by the WebSocket API.)
+        assert_eq!(
+            messages.len(),
+            3,
+            "expected 3 entries (User, Thinking, Model), got {}: {:?}",
+            messages.len(),
+            messages.iter().map(|m| m.variant.role_prefix()).collect::<Vec<_>>()
+        );
+
+        // Entry 0: User
+        assert!(
+            matches!(messages[0].variant, MessageVariant::User { .. }),
+            "entry 0 must be User, got: {}",
+            messages[0].variant.role_prefix()
+        );
+
+        // Entry 1: Thinking
+        let thinking_text = match &messages[1].variant {
+            MessageVariant::Thinking { text } => text.clone(),
+            other => panic!("entry 1 must be Thinking, got: {}", other.role_prefix()),
+        };
+        assert!(
+            !thinking_text.is_empty(),
+            "thinking block must not be empty"
+        );
+        assert!(
+            thinking_text.contains("Let me think"),
+            "thinking must contain mock thinking text, got: {thinking_text}"
+        );
+
+        // Entry 2: Model with reasoning_content
+        match &messages[2].variant {
+            MessageVariant::Model {
+                text,
+                reasoning_content,
+                tool_calls,
+            } => {
+                assert_eq!(text, "Hello, human!", "model text must match mock");
+                assert_eq!(
+                    reasoning_content.as_deref(),
+                    Some("Let me think about how to respond to 'hello'..."),
+                    "reasoning_content must carry the thinking tokens"
+                );
+                assert!(tool_calls.is_none(), "no tool_calls expected");
+            }
+            other => panic!("entry 3 must be Model, got: {}", other.role_prefix()),
+        }
+
+        // 6. Verify to_llm_messages() carries reasoning_content for multi-turn.
+        let llm_msgs = session.to_llm_messages();
+        // Order: System (prompt), User, System (thinking), Assistant (model)
+        assert_eq!(
+            llm_msgs.len(),
+            4,
+            "expected 4 LLM messages (System, User, Thinking→System, Assistant), got {}",
+            llm_msgs.len()
+        );
+        assert_eq!(llm_msgs[0].role, iskin_types::traits::LlmRole::System);
+        assert_eq!(llm_msgs[1].role, iskin_types::traits::LlmRole::User);
+        // Thinking is rendered as System in LLM context.
+        assert_eq!(llm_msgs[2].role, iskin_types::traits::LlmRole::System);
+        assert_eq!(llm_msgs[3].role, iskin_types::traits::LlmRole::Assistant);
+        assert_eq!(
+            llm_msgs[3].reasoning_content.as_deref(),
+            Some("Let me think about how to respond to 'hello'..."),
+            "Assistant message must carry reasoning_content for multi-turn"
+        );
+    }
 }
 
 // ── Step execution ───────────────────────────────────────────────────
@@ -1865,9 +2002,17 @@ pub async fn run_one_step(
         {
             let mut session = session_ptr.write().await;
 
-                session.push(MessageVariant::model_with_tool_calls(
+            // Push thinking block as a separate entry (visible in transcript).
+            if let Some(ref thinking_text) = response.thinking {
+                session.push(MessageVariant::Thinking {
+                    text: thinking_text.clone(),
+                });
+            }
+
+            session.push(MessageVariant::model_with_thinking(
                 response.text.clone(),
-                response.tool_calls.clone(),
+                response.thinking.clone(),
+                Some(response.tool_calls.clone()),
             ));
 
             for tc in &response.tool_calls {
@@ -2005,7 +2150,19 @@ pub async fn run_one_step(
         // Push the response and stop — no ToolResult marker needed
         // (ToolResult was a text-detection hack; function calling obsoletes it).
         let mut session = session_ptr.write().await;
-        session.push(MessageVariant::model(response.text.clone()));
+
+        // Push thinking block as a separate entry (visible in transcript).
+        if let Some(ref thinking_text) = response.thinking {
+            session.push(MessageVariant::Thinking {
+                text: thinking_text.clone(),
+            });
+        }
+
+        session.push(MessageVariant::model_with_thinking(
+            response.text.clone(),
+            response.thinking.clone(),
+            None,
+        ));
 
         let (drained, had_pending) = {
             let mut rs = session.run_state.lock().await;
