@@ -20,16 +20,9 @@ every exchange.
 
 ## Plan
 
-Write the plan using the `write` tool. The plan goes into **storage**
-(not workspace):
-
-```
-write(
-    path: "{storage_dir}/plan/stage_0/plan.md",
-    content: <the full plan in markdown>,
-    overwrite: true
-)
-```
+Write the plan to storage: `{storage_dir}/plan/stage_0/plan.md`. Use the `write` tool
+with `overwrite: true`. Include ALL content in a single call — the
+full plan in markdown.
 
 Update the plan after EVERY user message — even a short reply. The file
 must always reflect the current state of the plan.
