@@ -2198,14 +2198,14 @@ pub async fn run_one_step(
             let mut rs = session.run_state.lock().await;
             let had = !rs.pending_messages.is_empty();
             rs.pending_messages.clear();
-            if !had && !had_pending {
+            if !had {
                 rs.is_running = false;
             }
             had
         };
 
         let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        had_pending || new_pending
+        new_pending
     }
 }
 
