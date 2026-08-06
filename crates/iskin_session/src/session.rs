@@ -1886,27 +1886,7 @@ pub async fn run_one_step(
                 };
 
                 // Validate the tool call.
-                let validation = if tool_name == "advance_from_0_to_next_stage" {
-                    // Validate: plan.md must exist at {storage}/state/plan/stage_0/plan.md.
-                    let plan_path = iskin_config::storage_path()
-                        .join("state")
-                        .join("plan")
-                        .join("stage_0")
-                        .join("plan.md");
-                    if !plan_path.exists() {
-                        Err(iskin_types::tool::ValidationError::new(
-                            iskin_types::tool::ValidationStage::ToolExists,
-                            format!(
-                                "plan.md not found at {} -- no plan to advance",
-                                plan_path.display()
-                            ),
-                        ))
-                    } else {
-                        tools.validate(tool_name, &args)
-                    }
-                } else {
-                    tools.validate(tool_name, &args)
-                };
+                let validation = tools.validate(tool_name, &args);
                 let (ok, output) = match validation {
                     Ok(()) => {
                         // Execute the real tool handler.

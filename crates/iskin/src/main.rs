@@ -391,7 +391,6 @@ fn build_orchestrator_components(
 
     Ok(OrchestratorComponents {
         llm_caller,
-        conv_llm_caller: None,
         tool_executor,
         limits,
         data_dir: storage_path.to_path_buf(),

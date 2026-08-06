@@ -20,6 +20,17 @@ struct AdvanceFrom0ToNextStageHandler;
 #[async_trait]
 impl ToolHandler for AdvanceFrom0ToNextStageHandler {
     async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+        let plan_path = iskin_config::storage_path()
+            .join("state")
+            .join("plan")
+            .join("stage_0")
+            .join("plan.md");
+        if !plan_path.exists() {
+            return Err(format!(
+                "plan.md not found at {} — no plan to advance. Write the plan.md file first.",
+                plan_path.display()
+            ));
+        }
         Ok("advancing to Stage 1".to_string())
     }
 }
