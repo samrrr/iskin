@@ -33,6 +33,7 @@ interaction moves to a different session.
 
 For example:
 - Stage 0 — the dialogue session is current.
+- Stage 1 — the plan-selection dialogue session is current.
 - Stage 4 — the orchestrator session is current when it needs user input;
   otherwise an impl session may show its progress.
 
@@ -54,7 +55,7 @@ increasing detail. **The user always has the final say.**
 Stage 0: user-LLM dialogue → free-form plan.md
        │  (user says "Следующая стадия")
        ▼
-Stage 1: 3 streams → dedup → 3r review → rank → user picks
+Stage 1: 3 streams → dedup → 3r review → rank → user-LLM dialogue finalizes
        │
        ▼
 Stage 2: expand → +test/review/fix → concretize → 5r review → user reviews

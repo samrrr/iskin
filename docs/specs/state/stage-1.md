@@ -70,7 +70,8 @@ Stage 0 plan (free form)
   │             │
   │       Merge #2 (rank)
   │             │
-  │       User decides ✓✏✗
+  │       User-LLM dialogue
+  │       → select/modify/reject
   └─────────────────────┘
 ```
 
@@ -132,15 +133,25 @@ One LLM call. Takes all surviving plans and ranks them by quality:
 - Are the pros/cons well-reasoned?
 - Flagged plans (fixable after 3 rounds) rank lower.
 
-### Step 5: User Decision
+### Step 5: User Dialogue — Plan Selection
 
-The user selects one strategy by **clicking** — this is a UI choice, not
-a text message. No dialogue session is current.
+A **dialogue session** is spawned — same pattern as Stage 0. The session's
+system prompt includes the ranked list of strategies with their titles,
+plan summaries, pros, and cons.
 
-| User action | What happens |
-|------------|-------------|
-| **Select plan** | → Stage 2 with chosen strategy |
-| **Modify then select** | → Stage 2 with user's comment attached |
-| **Reject all** | All discarded → abort to Stage 0 |
+The user discusses the options with the LLM in free-form natural language:
+- "I like plan #2, but can we add error handling from plan #1?"
+- "Modify plan #3 to also cover the database migration."
+- "Reject all of these, let's start over."
+- "Plan #1 is perfect, proceed."
 
-**Zero plans survive:** user writes their own preliminary plan → directly to Stage 2.
+The LLM asks clarifying questions, records modifications, and calls
+`advance_from_1_to_next_stage` when the user is satisfied. The chosen plan
+(with any user-requested modifications) is saved to
+`storage/state/plan/stage_1/plan.md` before transition.
+
+The dialogue session is **current** — the WebUI renders its transcript.
+
+**Zero plans survive review:** the dialogue session presents this to the
+user. The LLM and user can write a new plan from scratch in the dialogue,
+or abort back to Stage 0.
