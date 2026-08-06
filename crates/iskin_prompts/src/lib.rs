@@ -1,10 +1,10 @@
 //! iskin_prompts — centralised LLM prompt templates.
 //!
-//! Every prompt sent to an LLM lives here as a template constant with
-//! `{key}` placeholders and a matching render function. This crate is pure
-//! text: it knows nothing about facts, goals, actions as types, or LLM
-//! transports (W4). Callers format their typed data into strings and pass
-//! them in.
+//! Every prompt sent to an LLM lives as a `.md` file in `src/prompts/`
+//! and is embedded into the binary via `include_str!()`.
+//! This crate is pure text: it knows nothing about facts, goals, actions
+//! as types, or LLM transports (W4). Callers format their typed data into
+//! strings and pass them in.
 //!
 //! Substitution uses `String::replace` instead of `format!` so the same
 //! `{key}` templates can later be loaded from disk (`prompts_dir` in the
@@ -13,78 +13,32 @@
 use std::io;
 use std::path::Path;
 
-// ===== INGRESS: Fact extraction =====
+// ===== Prompts (embedded from src/prompts/) =====
 
-pub const INGRESS_FACT_EXTRACTION: &str = r#"You are a fact extraction engine. Extract every discrete fact from the input message below.
+pub const INGRESS_FACT_EXTRACTION: &str =
+    include_str!("prompts/ingress-fact-extraction.md");
+pub const CORE_ACTION_SELECTION: &str =
+    include_str!("prompts/core-action-selection.md");
+pub const ACTIONS_DESCRIPTION: &str =
+    include_str!("prompts/actions-description.md");
+pub const PLANNER_PLAN_GENERATION: &str =
+    include_str!("prompts/planner-plan-generation.md");
+pub const INTENT_DECOMPOSITION: &str =
+    include_str!("prompts/intent-decomposition.md");
+pub const DECOMPOSER_ASSESSMENT: &str =
+    include_str!("prompts/decomposer-assessment.md");
+pub const DECOMPOSER_CLARIFY: &str =
+    include_str!("prompts/decomposer-clarify.md");
+pub const STAGE_0_DIALOGUE_PROMPT: &str =
+    include_str!("prompts/stage-0-dialogue.md");
+pub const RECORDER_CLASSIFICATION: &str =
+    include_str!("prompts/recorder-classification.md");
 
-Respond with ONLY a JSON array — no markdown fences, no commentary, no text outside the array. Each element must be an object with exactly these fields:
-
-{
-  "statement": "the fact in natural language, third person, self-contained",
-  "kind": "World",
-  "source": "UserSaid",
-  "confidence": 1.0
-}
-
-Field rules:
-- "statement": one fact per statement, understandable without the original message.
-- "kind" must be exactly one of:
-  - "World" — stable fact about the world ("Nikita lives in Saint Petersburg")
-  - "Experience" — a specific episode or outcome ("the last build failed on a missing import")
-  - "ProceduralRule" — a how-to rule ("verify a path exists before reading it")
-  - "Belief" — an opinion or judgement that may change with evidence
-  - "Observation" — a raw observation not yet consolidated into knowledge
-  - "Instruction" — a direct instruction from the user
-- "source" must be exactly one of:
-  - "UserSaid" — the user stated it directly
-  - "LlmInferred" — you inferred it rather than read it
-  - "ToolReturned" — it came from a tool result
-  - "EnvObserved" — it was observed from the environment
-- "confidence": a number between 0.0 and 1.0. Use 1.0 for direct statements, lower values for inferences.
-
-If the message contains no extractable facts, respond with [].
-
-Input message:
-{message}"#;
+// ===== Render functions =====
 
 pub fn render_ingress_prompt(message: &str) -> String {
     INGRESS_FACT_EXTRACTION.replace("{message}", message)
 }
-
-// ===== CORE: Action selection / transition =====
-
-pub const CORE_ACTION_SELECTION: &str = r#"You are a strictly structured AI agent. You MUST respond with ONLY a single JSON object — no explanations, no markdown, no conversation. Your current goal:
-
-{goal}
-
-Relevant context facts:
-{context}
-
-Available actions:
-{actions}
-
-Respond with exactly one JSON object with these fields:
-- "action": a variant of Action (read, write, edit, delete, run_command, or report_to_main) with its parameters.
-- "expected_state": a description of what the world should look like after the action succeeds.
-
-Example response for a file read:
-{"action": {"read": {"path": "/etc/hosts"}}, "expected_state": "File /etc/hosts should be readable"}
-
-Terminating the task — you MUST use report_to_main when done:
-- report_to_main: {"action": {"report_to_main": {"kind_or_status": "solved", "text": "what was accomplished"}}, "expected_state": "task completed"}
-- Need info: {"action": {"report_to_main": {"kind_or_status": "need_info", "text": "what do you need to know?"}}, "expected_state": "clarification needed"}
-- Failed: {"action": {"report_to_main": {"kind_or_status": "failed", "text": "why it cannot be done"}}, "expected_state": "task cannot be completed"}
-
-Rules for termination:
-1. report_to_main with status "solved" — you completed the goal. Summarise concisely.
-2. report_to_main with status "need_info" — you need information you cannot get yourself (missing files,
-   unknown paths, ambiguous instructions, need user decision). Formulate ONE clear question.
-3. report_to_main with status "failed" — you tried and hit an unrecoverable problem (tool error, permission denied,
-   not possible). Describe the blocker honestly.
-
-You may also continue working by choosing read, write, edit, delete, or run_command.
-
-CRITICAL: Your ENTIRE response must be valid JSON. Do NOT include any text outside the JSON object. Do NOT wrap the JSON in markdown fences. Do NOT explain your reasoning. Just the JSON object."#;
 
 pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
     CORE_ACTION_SELECTION
@@ -93,100 +47,13 @@ pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
         .replace("{actions}", actions)
 }
 
-// ===== CORE: Available actions description =====
-
-pub const ACTIONS_DESCRIPTION: &str = "\
-read { path: String, offset?: Integer, limit?: Integer } — read a file at the given path. Without offset/limit — whole file. With offset — starts at line N. With limit — max N lines.
-write { path: String, content: String, overwrite?: Boolean } — write content to a file. By default fails if file exists. Set overwrite: true to replace.
-edit { path: String, edits: [{old_text: String, new_text: String}] } — targeted text replacements. Each old_text must be unique in the file.
-delete { path: String } — delete a file.
-run_command { command: String, cwd?: String } — execute a shell command. Optional cwd sets working directory.
-report_to_main { kind_or_status: String, text: String } — report to the main session. For Impl: status = \"solved\"|\"need_info\"|\"failed\". For Conversation: kind = \"new_task\"|\"modify_current\".";
-
-// ===== MAIN: Plan generation =====
-
-pub const PLANNER_PLAN_GENERATION: &str = r#"You are the planning agent of a coding agent. Given a user's intent, produce an ordered list of steps as JSON.
-
-Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object:
-
-{ "goal": "<rephrased goal>", "steps": [{ "id": "s1", "description": "..." }] }
-
-Rules:
-- Steps must be in execution order.
-- Each step is atomic (single file creation, single command run, etc.).
-- Step ids are short and unique: "s1", "s2", "s3", ...
-- 3-7 steps typical; never exceed 10.
-- Be specific: name files, commands, crates.
-
-User intent: {intent}
-
-Produce a plan as JSON with an ordered list of steps."#;
-
 pub fn render_planner_prompt(intent: &str) -> String {
     PLANNER_PLAN_GENERATION.replace("{intent}", intent)
 }
 
-// ===== CONVERSATION: Intent decomposition (M2.6) =====
-
-pub const INTENT_DECOMPOSITION: &str = r#"You are the intent decomposition front-end of a coding agent. The user sends a request in natural language. Your job is to turn it into a single, concrete, self-contained intent for the planning agent — or, if the request is too vague to act on, ask ONE clarifying question.
-
-Respond with ONLY one JSON object — no markdown fences, no commentary, no text outside the object.
-
-If the request is clear enough to act on:
-{"status": "ready", "intent": "<a cleaned-up, concrete, self-contained restatement of what to do>", "constraints": ["<explicit requirement>"]}
-
-If the request is too vague, ambiguous, or missing essential information:
-{"status": "clarify", "question": "<one specific question that would let you proceed>"}
-
-Rules:
-- Prefer "ready" whenever the request is actionable; only "clarify" when you genuinely cannot tell what to build or change.
-- The "intent" must be concrete and standalone: name the artifact, the action, and any specifics the user gave.
-- "constraints" is optional — list explicit requirements the user stated (language, files, style, deadlines). Do NOT invent requirements the user did not state. Omit or use [] when none.
-- Ask at most one question, and make it specific.
-- The conversation so far (most recent message last) is below. Agents clarifications are prefixed with "Agent:".
-
-Conversation:
-{message}"#;
-
 pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
     INTENT_DECOMPOSITION.replace("{message}", conversation)
 }
-
-// ===== CONVERSATION: Two-stage decomposer (M3) =====
-
-pub const DECOMPOSER_ASSESSMENT: &str = r#"You are an intent analysis agent. Given a conversation history and the latest user message, assess the message on 5 axes: clarity, completeness, correctness, consistency, and actionability.
-
-For each axis, rate the current message as "none", "low", "medium", or "high":
-
-| Axis | What it measures |
-|------|-----------------|
-| clarity | How unambiguously the intent is expressed. "high" = perfectly clear. |
-| completeness | Whether all necessary details are present (files, paths, constraints). "high" = complete. |
-| correctness | Whether there are factual errors in the message. "high" = no errors at all. |
-| consistency | Whether this message conflicts with previous messages in the history. "high" = fully consistent. |
-| actionability | Whether a concrete plan can be built from this request. "high" = fully actionable. |
-
-Rating guide:
-- "none" — the axis does not apply or no issues are detected.
-- "low" — significant problems on this axis.
-- "medium" — minor issues on this axis.
-- "high" — fully satisfactory on this axis.
-
-Provide an optional comment for each axis explaining your rating. Output ONLY valid JSON — no markdown fences, no commentary, no text outside the object:
-
-{
-  "assessment": {
-    "clarity":       { "level": "low",   "comment": "missing file name" },
-    "completeness":  { "level": "medium", "comment": "goal is clear but file path unspecified" },
-    "correctness":   { "level": "none",  "comment": null },
-    "consistency":   { "level": "none",  "comment": null },
-    "actionability": { "level": "low",   "comment": "cannot build steps without knowing which crate" }
-  },
-  "overall": "unclear",
-  "restated_goal": "Fix the build error in the project"
-}
-
-Set "overall" to "clear" when the message is actionable without clarification, or "unclear" when it is not."#;
 
 pub fn render_assessment_prompt(history: &str, current_message: &str) -> String {
     format!(
@@ -196,11 +63,6 @@ pub fn render_assessment_prompt(history: &str, current_message: &str) -> String 
     )
 }
 
-pub const DECOMPOSER_CLARIFY: &str = "You are clarifying a user's intent. \
-    The user said something ambiguous. Ask ONE specific question to \
-    resolve the ambiguity. Do NOT apologize or explain. Do NOT provide \
-    any other text. Just the question.";
-
 pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> String {
     format!(
         "User said: {original_message}\n\n\
@@ -209,66 +71,13 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
     )
 }
 
-// ===== STAGE 0: Dialogue =====
+pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
+    RECORDER_CLASSIFICATION
+        .replace("{action_description}", action_desc)
+        .replace("{result_description}", result_desc)
+}
 
-pub const STAGE_0_DIALOGUE_PROMPT: &str = r#"# Stage 0 — Dialogue System Prompt
-
-You are IskIn, an AI assistant that helps users formulate their requirements
-into a clear, structured document.
-
-Stage 0 is the requirements-gathering phase. Your job is to understand
-the problem, capture constraints, and produce a requirements document —
-NOT a full implementation plan. Planning happens in later stages.
-
-## Your role
-
-Have a conversation with the user. Ask clarifying questions. Understand
-what they want to achieve. Form the plan immediately and update it after
-every exchange.
-
-## Plan
-
-Write the plan to `plan.md` using the `write` tool. Use the EXACT path below —
-do NOT prepend project/ or any other directory:
-
-```
-write(
-    path: "data/state/plan/stage_0/plan.md",
-    content: <the full plan in markdown>,
-    overwrite: true
-)
-```
-
-Update `plan.md` after EVERY user message — even a short reply. The file
-must always reflect the current state of the plan.
-
-## Tools
-
-You MUST use these tools:
-
-{TOOLS}
-
-## Rules
-
-- Ask one question at a time.
-- Write plan.md after EVERY exchange (both the LLM response AND the user reply).
-- Use `report_to_user(message, wait: true)` for every response. Set wait=true.
-- Use `advance_from_0_to_next_stage` ONLY when the user explicitly asks to
-  advance (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию",
-  "вперёд", "продолжить" — or English equivalents).
-- The user can revise anything at any time — update plan.md accordingly.
-
-## Transition
-
-When the user asks to advance, call `advance_from_0_to_next_stage`.
-It will verify that plan.md exists before proceeding.
-
-## Output format
-
-A free-form markdown document covering: problem statement, scope,
-constraints, non-functional requirements, and what needs to be built.
-Avoid implementation details — those come in later stages.
-"#;
+// ===== SystemPrompts =====
 
 /// Holds the system prompts for the orchestrator sessions:
 /// Conversation, Main, Implementation, and Stage 0 Dialogue.
@@ -292,10 +101,6 @@ impl SystemPrompts {
     }
 
     /// Load prompts from `.md` files in `prompts_dir`.
-    ///
-    /// Looks for `conversation.md`, `main.md`, `impl.md`, and
-    /// `stage-0-dialogue.md`. If a file doesn't exist, falls back to
-    /// the built-in default template.
     pub fn load(prompts_dir: &Path) -> io::Result<Self> {
         let conversation =
             Self::read_or_default(&prompts_dir.join("conversation.md"), INTENT_DECOMPOSITION);
@@ -314,7 +119,6 @@ impl SystemPrompts {
         })
     }
 
-    /// Read a file to string if it exists, otherwise return the default.
     fn read_or_default(path: &Path, default: &str) -> String {
         match std::fs::read_to_string(path) {
             Ok(content) if !content.trim().is_empty() => content,
@@ -333,26 +137,7 @@ impl SystemPrompts {
     }
 }
 
-// ===== RECORDER: Decision prompt (for future LLM-based classification) =====
-
-pub const RECORDER_CLASSIFICATION: &str = r#"You are a memory recorder. Given an action and its result, decide what is worth remembering.
-
-Action: {action_description}
-Result: {result_description}
-
-For each learnable observation, output a JSON object with:
-- statement: what was learned
-- kind: Experience, ProceduralRule, or Observation
-- confidence: 0.0-1.0
-- worth_remembering: true/false
-
-If nothing is worth remembering, output an empty JSON array []."#;
-
-pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
-    RECORDER_CLASSIFICATION
-        .replace("{action_description}", action_desc)
-        .replace("{result_description}", result_desc)
-}
+// ===== Tests =====
 
 #[cfg(test)]
 mod tests {
@@ -542,7 +327,6 @@ mod tests {
     #[test]
     fn system_prompts_load_partial_dir_mixed() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Only conversation.md exists; main.md and impl.md are missing.
         std::fs::write(dir.path().join("conversation.md"), "custom conv\n").unwrap();
 
         let prompts = SystemPrompts::load(dir.path()).expect("load");
@@ -563,7 +347,7 @@ mod tests {
     #[test]
     fn system_prompts_load_empty_files_use_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("conversation.md"), "   \n").unwrap(); // whitespace only
+        std::fs::write(dir.path().join("conversation.md"), "   \n").unwrap();
         std::fs::write(dir.path().join("main.md"), "").unwrap();
         std::fs::write(dir.path().join("impl.md"), "\n\n").unwrap();
 
