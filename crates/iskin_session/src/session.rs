@@ -452,6 +452,28 @@ impl Session {
         state.pending_messages.push(variant);
     }
 
+    /// Render the system prompt with runtime placeholders resolved.
+    ///
+    /// - `{TOOLS}` → "" (tools sent via API function-calling array)
+    /// - `{storage_dir}` → storage_path()
+    /// - `{workspace_dir}` → workspace_path()
+    ///
+    /// The raw `system_prompt` field keeps the placeholders so
+    /// `run_one_step` can still substitute `{TOOLS}` with the actual
+    /// tool list for the LLM call.
+    pub fn resolved_system_prompt(&self) -> String {
+        let storage = iskin_config::try_storage_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "{storage_dir}".to_string());
+        let workspace = iskin_config::try_workspace_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "{workspace_dir}".to_string());
+        self.system_prompt
+            .replace("{storage_dir}", &storage)
+            .replace("{workspace_dir}", &workspace)
+            .replace("{TOOLS}", "")
+    }
+
     /// Render the session as structured LLM messages (OpenAI-compatible).
     ///
     /// System prompt → System. Pinned data → System. Messages map:
@@ -1711,22 +1733,6 @@ mod tests {
 /// so the prompt only needs the placeholder removed.
 pub fn expand_tools(template: &str) -> String {
     template.replace("{TOOLS}", "")
-}
-
-/// Resolve all runtime placeholders in a system prompt.
-///
-/// - `{TOOLS}` → empty (tools sent via API array)
-/// - `{storage_dir}` → storage_path
-/// - `{workspace_dir}` → workspace_path
-pub fn resolve_prompt_placeholders(
-    template: &str,
-    storage: &std::path::Path,
-    workspace: &std::path::Path,
-) -> String {
-    template
-        .replace("{TOOLS}", "")
-        .replace("{storage_dir}", &storage.display().to_string())
-        .replace("{workspace_dir}", &workspace.display().to_string())
 }
 
 /// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.

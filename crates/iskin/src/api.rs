@@ -256,7 +256,7 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
     // System prompt as first entry.
     if !session.system_prompt.is_empty() {
         entries.push(serde_json::json!({
-            "variant": { "type": "system", "text": session.system_prompt },
+            "variant": { "type": "system", "text": session.resolved_system_prompt() },
             "ts": null,
         }));
     }

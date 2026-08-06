@@ -129,11 +129,7 @@ impl Stage for Stage0 {
                 SessionKind::new(SessionKind::CONVERSATION),
                 SessionState::Passive,
             );
-            session.system_prompt = iskin_session::session::resolve_prompt_placeholders(
-                &self.prompt,
-                iskin_config::storage_path(),
-                iskin_config::workspace_path(),
-            );
+            session.system_prompt = self.prompt.clone();
 
             let session_ptr = {
                 let registry = self
@@ -257,9 +253,6 @@ mod tests {
             let tmp = tempfile::TempDir::with_prefix("stage0_test").expect("tempdir");
             if iskin_config::try_storage_path().is_none() {
                 iskin_config::set_storage_path(tmp.path().to_path_buf());
-            }
-            if iskin_config::try_workspace_path().is_none() {
-                iskin_config::set_workspace_path(tmp.path().to_path_buf());
             }
             tmp
         });
