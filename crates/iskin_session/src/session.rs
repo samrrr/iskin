@@ -1713,6 +1713,22 @@ pub fn expand_tools(template: &str) -> String {
     template.replace("{TOOLS}", "")
 }
 
+/// Resolve all runtime placeholders in a system prompt.
+///
+/// - `{TOOLS}` → empty (tools sent via API array)
+/// - `{storage_dir}` → storage_path
+/// - `{workspace_dir}` → workspace_path
+pub fn resolve_prompt_placeholders(
+    template: &str,
+    storage: &std::path::Path,
+    workspace: &std::path::Path,
+) -> String {
+    template
+        .replace("{TOOLS}", "")
+        .replace("{storage_dir}", &storage.display().to_string())
+        .replace("{workspace_dir}", &workspace.display().to_string())
+}
+
 /// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.
 ///
 /// Returns `true` if the session should continue, `false` if it should stop.
