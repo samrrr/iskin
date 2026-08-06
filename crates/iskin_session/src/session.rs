@@ -1972,7 +1972,8 @@ pub async fn run_one_step(
             drop(session);
 
             // Continue if: pending at start, new messages during LLM, or tool says so.
-            let cont = had_pending || new_pending || !last_should_stop;
+            // But should_stop always wins — terminal tools end the loop immediately.
+            let cont = !last_should_stop && (had_pending || new_pending);
             if !cont {
                 let session = session_ptr.read().await;
                 let mut rs = session.run_state.lock().await;
