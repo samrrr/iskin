@@ -123,12 +123,20 @@ pub struct ProcessGuard {
 }
 
 impl ProcessGuard {
-    /// Start iskin on a specific port.
-    ///
-    /// Creates a temporary directory with `data/config/api.json` and
-    /// launches iskin with that directory as its CWD. The temp directory
-    /// is cleaned up on drop.
+    /// Start iskin on a specific port with default test config.
     pub fn start(port: u16) -> Self {
+        Self::start_with_llm_base(port, r#"{"api_key":"sk-test"}"#, None)
+    }
+
+    /// Start iskin on a specific port, writing the given JSON string
+    /// as `data/config/api.json`. Use `"provider":"mock"` to use the
+    /// mock LLM provider (no real API calls).
+    pub fn start_with_config(port: u16, api_json: &str) -> Self {
+        Self::start_with_llm_base(port, api_json, None)
+    }
+
+    /// Start iskin with custom api.json and optional --llm-base-url override.
+    pub fn start_with_llm_base(port: u16, api_json: &str, llm_base_url: Option<&str>) -> Self {
         assert!(
             port_is_free(port),
             "port {port} is already occupied — cannot start iskin"
@@ -139,24 +147,25 @@ impl ProcessGuard {
         let data_config = temp.path().join("data").join("config");
         fs::create_dir_all(&data_config)
             .unwrap_or_else(|e| panic!("create {}/data/config: {e}", temp.path().display()));
-        fs::write(data_config.join("api.json"), r#"{"api_key":"sk-test"}"#)
-            .expect("write temp api.json");
+        fs::write(data_config.join("api.json"), api_json).expect("write temp api.json");
 
         let binary = iskin_binary();
-        let mut child = Command::new(&binary)
-            .arg("--port")
+        let mut cmd = Command::new(&binary);
+        cmd.arg("--port")
             .arg(port.to_string())
             .current_dir(temp.path())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| {
-                panic!(
-                    "failed to spawn iskin binary at {}: {e}\n\
+            .stderr(Stdio::null());
+        if let Some(url) = llm_base_url {
+            cmd.arg("--llm-base-url").arg(url);
+        }
+        let mut child = cmd.spawn().unwrap_or_else(|e| {
+            panic!(
+                "failed to spawn iskin binary at {}: {e}\n\
                      (hint: run `cargo build --bin iskin` first)",
-                    binary.display()
-                )
-            });
+                binary.display()
+            )
+        });
 
         // Wait for port.
         let start = Instant::now();

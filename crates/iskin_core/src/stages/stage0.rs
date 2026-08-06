@@ -196,7 +196,14 @@ impl Stage for Stage0 {
         // Try to receive a message without blocking.
         match self.inbound.try_recv() {
             Ok(msg) => {
-                // Enqueue for worker — worker pushes to transcript on drain.
+                // Push to transcript + disk immediately.
+                {
+                    let mut session = session_ptr.write().await;
+                    let _ = session.push_and_persist(MessageVariant::User {
+                        text: msg.text.clone(),
+                    });
+                }
+                // Signal worker via pending_messages queue.
                 {
                     let session = session_ptr.read().await;
                     session.enqueue_message(MessageVariant::User {

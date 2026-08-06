@@ -20,7 +20,7 @@ use iskin_env::Env;
 use iskin_llm::DeepSeekClient;
 use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
-use iskin_types::traits::{IskinError, ToolExecutor};
+use iskin_types::traits::{IskinError, LlmCaller, ToolExecutor};
 
 /// Log file name for the process-wide iskin_logger. Resolved against
 /// the data directory at init time, so later `set_current_dir` calls
@@ -45,6 +45,11 @@ struct Cli {
     /// Paths inside the file are resolved relative to the directory containing it.
     #[arg(long)]
     folders_config: Option<String>,
+
+    /// Override the LLM API base URL. Only applies to the "deepseek" provider.
+    /// Useful for tests that run a mock API server.
+    #[arg(long)]
+    llm_base_url: Option<String>,
 }
 
 // ── Config types ─────────────────────────────────────────────────────────
@@ -178,21 +183,25 @@ async fn main() {
     );
     println!("iskin log: {}", log_path_abs.display());
 
-    let components =
-        match build_orchestrator_components(&user_config, &storage_path, &workspace_path) {
-            Ok(components) => components,
-            Err(error) => {
-                eprintln!(
-                    "iskin server: failed to build orchestrator: {error} \
+    let components = match build_orchestrator_components(
+        &user_config,
+        &storage_path,
+        &workspace_path,
+        cli.llm_base_url.as_deref(),
+    ) {
+        Ok(components) => components,
+        Err(error) => {
+            eprintln!(
+                "iskin server: failed to build orchestrator: {error} \
                  (see iskin.log for details)"
-                );
-                iskin_logger::log!(
-                    iskin_logger::Level::Error,
-                    "failed to build orchestrator: {error}"
-                );
-                std::process::exit(1);
-            }
-        };
+            );
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "failed to build orchestrator: {error}"
+            );
+            std::process::exit(1);
+        }
+    };
 
     let bind_address = format!("127.0.0.1:{}", cli.port);
     let state = api::spawn_orchestrated_stream(components);
@@ -255,7 +264,7 @@ fn load_user_config(storage_path: &std::path::Path) -> Result<UserConfig, String
     }
 
     let key = config.api_key.trim();
-    if key.is_empty() || key.contains("your-") {
+    if config.provider != "mock" && (key.is_empty() || key.contains("your-")) {
         return Err("api_key is empty or a placeholder. \
              Create storage/config/api.json with your real API key."
             .to_string());
@@ -287,14 +296,28 @@ fn deep_merge_json(base: &mut serde_json::Value, override_val: &serde_json::Valu
 // ── LLM client ─────────────────────────────────────────────────────────
 fn make_llm(
     api_key: &str,
+    provider: &str,
     settings: &Arc<LayerSettings>,
     log_sender: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
-) -> Result<DeepSeekClient, IskinError> {
-    let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
-    if let Some(sender) = log_sender {
-        inner = inner.with_log_sender(sender.clone());
+    base_url_override: Option<&str>,
+) -> Result<Arc<dyn LlmCaller + Send + Sync>, IskinError> {
+    match provider {
+        "deepseek" => {
+            let mut inner = DeepSeekClient::new(api_key.to_string(), Arc::clone(settings))?;
+            if let Some(url) = base_url_override {
+                inner = inner.with_base_url(url.to_string());
+            }
+            if let Some(sender) = log_sender {
+                inner = inner.with_log_sender(sender.clone());
+            }
+            Ok(Arc::new(inner))
+        }
+        "mock" => Ok(Arc::new(iskin_llm::mock::MockCaller)),
+        other => Err(IskinError::Llm(format!(
+            "unknown provider '{}'. Supported: deepseek, mock",
+            other
+        ))),
     }
-    Ok(inner)
 }
 
 // ── Demo pipeline ────────────────────────────────────────────────────────
@@ -310,6 +333,7 @@ fn build_orchestrator_components(
     user_config: &UserConfig,
     storage_path: &std::path::Path,
     workspace_path: &std::path::Path,
+    llm_base_url: Option<&str>,
 ) -> Result<OrchestratorComponents, IskinError> {
     let api_key = &user_config.api_key;
 
@@ -332,7 +356,13 @@ fn build_orchestrator_components(
     let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
     // implementation session LLM caller.
-    let impl_llm = make_llm(api_key, &settings, Some(&log_tx))?;
+    let llm_caller = make_llm(
+        api_key,
+        &user_config.provider,
+        &settings,
+        Some(&log_tx),
+        llm_base_url,
+    )?;
 
     // Tool executor — all world-mutating code and its safety policy.
     std::env::set_current_dir(workspace_path).map_err(|error| {
@@ -350,7 +380,7 @@ fn build_orchestrator_components(
     // conversation/main sessions.
 
     Ok(OrchestratorComponents {
-        llm_caller: Arc::new(impl_llm),
+        llm_caller,
         conv_llm_caller: None,
         tool_executor,
         limits,

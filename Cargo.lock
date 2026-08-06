@@ -858,9 +858,12 @@ dependencies = [
 name = "integration-test"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "futures-util",
+ "iskin_llm",
  "iskin_logger",
  "iskin_session",
+ "iskin_types",
  "serde_json",
  "tempfile",
  "tokio",

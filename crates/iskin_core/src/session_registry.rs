@@ -50,7 +50,7 @@ pub async fn create_impl_session(
         SessionState::Passive,
     );
     session.system_prompt = prompts.impl_template.clone();
-    session.push(MessageVariant::System {
+    let _ = session.push_and_persist(MessageVariant::System {
         text: format!("GOAL: {goal}"),
     });
     let ptr = registry.insert(session);
@@ -76,6 +76,7 @@ mod tests {
     #[tokio::test]
     async fn create_impl_session_persists() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        iskin_config::try_set_storage_path(tmp.path().to_path_buf());
         let data_dir = tmp.path();
 
         let mut registry = SessionRegistry::new();

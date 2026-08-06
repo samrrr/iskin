@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub mod cache;
+pub mod mock;
 
 use iskin_types::config::LayerSettings;
 #[cfg(test)]
@@ -162,6 +163,13 @@ impl DeepSeekClient {
     /// Override `max_tokens` from [`Limits`](iskin_types::config::Limits).
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
+        self
+    }
+
+    /// Override the base URL for the DeepSeek API.
+    /// Useful for tests that run a mock API server.
+    pub fn with_base_url(mut self, base_url: String) -> Self {
+        self.base_url = base_url;
         self
     }
 

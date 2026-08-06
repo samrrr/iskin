@@ -428,7 +428,7 @@ impl Session {
         session
     }
 
-    pub fn push(&mut self, variant: MessageVariant) -> u64 {
+    fn push(&mut self, variant: MessageVariant) -> u64 {
         let index = self.next_message_index;
         let msg = Message::new(index, variant);
         self.messages.push(msg);
@@ -438,15 +438,11 @@ impl Session {
 
     /// Push a message variant and persist the session to disk immediately.
     ///
-    /// This is the preferred way to mutate the transcript — it guarantees
-    /// that `load_from_disk` sees the latest state.
-    pub fn push_and_persist(
-        &mut self,
-        variant: MessageVariant,
-        base_path: &Path,
-    ) -> io::Result<u64> {
+    /// Every message added to the transcript is written to disk on the spot.
+    /// No deferred saves — what you push is durable before the call returns.
+    pub fn push_and_persist(&mut self, variant: MessageVariant) -> io::Result<u64> {
         let index = self.push(variant);
-        persist_session_to_disk(self, base_path)?;
+        persist_session_to_disk(self, iskin_config::storage_path())?;
         Ok(index)
     }
 
@@ -1764,7 +1760,7 @@ mod tests {
     async fn thinking_blocks_appear_in_transcript() {
         // Set up temporary storage/workspace paths (needed for persist).
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
-        iskin_config::set_storage_path(temp_dir.path().to_path_buf());
+        iskin_config::try_set_storage_path(temp_dir.path().to_path_buf());
         iskin_config::set_workspace_path(temp_dir.path().to_path_buf());
         // 1. Create a session with a minimal system prompt.
         let mut session = Session::new(
@@ -1873,7 +1869,7 @@ mod tests {
     #[test]
     fn push_and_persist_writes_message_immediately() {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
-        let base_path = temp_dir.path();
+        iskin_config::try_set_storage_path(temp_dir.path().to_path_buf());
 
         let mut session = Session::new(
             SessionId("immediate-test".into()),
@@ -1884,12 +1880,9 @@ mod tests {
 
         // Push a user message via push_and_persist.
         session
-            .push_and_persist(
-                MessageVariant::User {
-                    text: "Привет".to_string(),
-                },
-                base_path,
-            )
+            .push_and_persist(MessageVariant::User {
+                text: "Привет".to_string(),
+            })
             .expect("push_and_persist must succeed");
 
         // 1. Message must be in session.messages IMMEDIATELY.
@@ -1903,7 +1896,7 @@ mod tests {
 
         // 2. Message must survive reload from disk.
         let registry =
-            SessionRegistry::load_from_disk(base_path).expect("load_from_disk must succeed");
+            SessionRegistry::load_from_disk(temp_dir.path()).expect("load_from_disk must succeed");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let messages = rt.block_on(async {
             let ptr = registry
@@ -2029,7 +2022,7 @@ pub async fn run_one_step(
             {
                 let mut s = session_ptr.write().await;
                 let msg = format!("LLM error: {e}");
-                s.push(MessageVariant::model_message(msg));
+                let _ = s.push_and_persist(MessageVariant::model_message(msg));
                 let _ = persist_session_to_disk(&s, iskin_config::storage_path());
             }
             return false;
@@ -2054,11 +2047,12 @@ pub async fn run_one_step(
 
             // Push thinking as a separate block (before model response).
             if let Some(ref thinking_text) = response.thinking {
-                session.push(MessageVariant::model_thinking(thinking_text.clone()));
+                let _ =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
             }
 
             // Model response with tool calls — no reasoning_content (already in ModelThinking).
-            session.push(MessageVariant::model_tool_calls(
+            let _ = session.push_and_persist(MessageVariant::model_tool_calls(
                 response.text.clone(),
                 response.tool_calls.clone(),
             ));
@@ -2076,7 +2070,7 @@ pub async fn run_one_step(
                 let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
                     Ok(v) => v,
                     Err(e) => {
-                        session.push(MessageVariant::tool_result_with_id(
+                        let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
                             tool_name,
                             false,
                             &format!("Failed to parse arguments: {e}"),
@@ -2145,7 +2139,7 @@ pub async fn run_one_step(
                     Err(e) => (false, e.to_string()),
                 };
 
-                session.push(MessageVariant::tool_result_with_id(
+                let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
                     tool_name,
                     ok,
                     &output,
@@ -2194,11 +2188,11 @@ pub async fn run_one_step(
 
         // Push thinking as a separate block (before model response).
         if let Some(ref thinking_text) = response.thinking {
-            session.push(MessageVariant::model_thinking(thinking_text.clone()));
+            let _ = session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
         }
 
         // Model text response — no reasoning_content (already in ModelThinking).
-        session.push(MessageVariant::model_message(response.text.clone()));
+        let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
 
         let new_pending = {
             let mut rs = session.run_state.lock().await;
