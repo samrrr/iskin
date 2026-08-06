@@ -461,6 +461,6 @@ mod tests {
         let reg = crate::tools::conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
         assert!(names.contains(&"advance_from_0_to_next_stage"));
-        assert!(names.contains(&"message_to_user"));
+        assert!(!names.contains(&"message_to_user"));
     }
 }

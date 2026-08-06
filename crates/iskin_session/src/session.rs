@@ -2117,10 +2117,6 @@ pub async fn run_one_step(
                                     "advance_from_0_to_next_stage" | "implementation_complete" => {
                                         true
                                     }
-                                    "message_to_user" => {
-                                        // Heuristic: if wait is true → stop; if false → continue.
-                                        args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)
-                                    }
                                     _ => false,
                                 };
                                 // Set last_should_stop — only the last tool matters.

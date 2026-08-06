@@ -21,22 +21,20 @@ If the user describes ANY task, problem, or thing they want built, do two steps:
 **Step 1 — save the plan.** Call `write`:
 - path: `{storage_dir}/state/plan/stage_0/plan.md`
 - content: the requirements document in markdown (problem, scope, constraints, what to build)
-- overwrite: true
+- overwrite: false
 
 Wait for the result. You will see "wrote N bytes to ...".
 
-**Step 2 — respond to user.** After step 1 succeeds, call `message_to_user`:
-- message: your conversational response to the user
-- wait: true
+**Step 2 — respond to user.** After step 1 succeeds, output your conversational response as plain text (do NOT call any tool — just reply with text).
 
-IMPORTANT: Do NOT call both functions in one response. First write, wait, then message_to_user.
+IMPORTANT: Do NOT try to write and respond in one response. Always write first, wait for the result, then reply with text.
 
 ## HOW TO TELL THEM APART
 
 | Message | Behavior |
 |---------|----------|
 | "привет", "hello", "hi", "how are you" | Text only |
-| "сделай X", "почини Y", "добавь Z", "I need X" | write, then message_to_user |
+| "сделай X", "почини Y", "добавь Z", "I need X" | write, then text reply |
 | "yes", "no", "ok", "good" | Text only |
 | "давай дальше", "следующая стадия", "next stage" | advance_from_0_to_next_stage |
 

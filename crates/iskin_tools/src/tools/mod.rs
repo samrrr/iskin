@@ -8,7 +8,6 @@ pub mod create_plan;
 pub mod delete;
 pub mod edit;
 pub mod implementation_complete;
-pub mod message_to_user;
 mod noop;
 pub mod read;
 pub mod run_command;
@@ -33,7 +32,6 @@ pub fn base_toolset() -> ToolRegistry {
 /// Tools for the Stage 0 conversation/dialogue session.
 pub fn conversation_toolset() -> ToolRegistry {
     let mut reg = base_toolset();
-    reg.register(message_to_user::definition());
     reg.register(advance_from_0_to_next_stage::definition());
     reg
 }
@@ -41,7 +39,6 @@ pub fn conversation_toolset() -> ToolRegistry {
 /// Tools for the implementation session.
 pub fn impl_toolset() -> ToolRegistry {
     let mut reg = base_toolset();
-    reg.register(message_to_user::definition());
     reg.register(implementation_complete::definition());
     reg
 }
@@ -61,11 +58,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversation_has_message_and_advance() {
+    fn conversation_has_advance() {
         let reg = conversation_toolset();
         let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 7);
-        assert!(names.contains(&"message_to_user"));
+        assert_eq!(names.len(), 6);
         assert!(names.contains(&"advance_from_0_to_next_stage"));
     }
 
@@ -81,16 +77,15 @@ mod tests {
     }
 
     #[test]
-    fn impl_has_seven_tools() {
+    fn impl_has_six_tools() {
         let reg = impl_toolset();
         let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 7);
+        assert_eq!(names.len(), 6);
         assert!(names.contains(&"read"));
         assert!(names.contains(&"write"));
         assert!(names.contains(&"edit"));
         assert!(names.contains(&"delete"));
         assert!(names.contains(&"run_command"));
-        assert!(names.contains(&"message_to_user"));
         assert!(names.contains(&"implementation_complete"));
     }
 
