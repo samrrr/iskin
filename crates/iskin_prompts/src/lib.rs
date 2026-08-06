@@ -12,17 +12,34 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::LazyLock;
+
+/// Normalize platform line endings: `\r\n` → `\n`.
+/// `include_str!` preserves the file's raw bytes — on Windows (git autocrlf)
+/// this means `\r\n`. Normalizing once at first access makes behaviour
+/// deterministic regardless of build platform.
+fn normalize_lf(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+}
 
 // ===== Prompts (embedded from src/prompts/) =====
 
-pub const INGRESS_FACT_EXTRACTION: &str = include_str!("prompts/ingress-fact-extraction.md");
-pub const CORE_ACTION_SELECTION: &str = include_str!("prompts/core-action-selection.md");
-pub const PLANNER_PLAN_GENERATION: &str = include_str!("prompts/planner-plan-generation.md");
-pub const INTENT_DECOMPOSITION: &str = include_str!("prompts/intent-decomposition.md");
-pub const DECOMPOSER_ASSESSMENT: &str = include_str!("prompts/decomposer-assessment.md");
-pub const DECOMPOSER_CLARIFY: &str = include_str!("prompts/decomposer-clarify.md");
-pub const STAGE_0_DIALOGUE_PROMPT: &str = include_str!("prompts/stage-0-dialogue.md");
-pub const RECORDER_CLASSIFICATION: &str = include_str!("prompts/recorder-classification.md");
+pub static INGRESS_FACT_EXTRACTION: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/ingress-fact-extraction.md")));
+pub static CORE_ACTION_SELECTION: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/core-action-selection.md")));
+pub static PLANNER_PLAN_GENERATION: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/planner-plan-generation.md")));
+pub static INTENT_DECOMPOSITION: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/intent-decomposition.md")));
+pub static DECOMPOSER_ASSESSMENT: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/decomposer-assessment.md")));
+pub static DECOMPOSER_CLARIFY: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/decomposer-clarify.md")));
+pub static STAGE_0_DIALOGUE_PROMPT: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-0-dialogue.md")));
+pub static RECORDER_CLASSIFICATION: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/recorder-classification.md")));
 
 // ===== Render functions =====
 
@@ -93,13 +110,13 @@ impl SystemPrompts {
     /// Load prompts from `.md` files in `prompts_dir`.
     pub fn load(prompts_dir: &Path) -> io::Result<Self> {
         let conversation =
-            Self::read_or_default(&prompts_dir.join("conversation.md"), INTENT_DECOMPOSITION);
-        let main = Self::read_or_default(&prompts_dir.join("main.md"), PLANNER_PLAN_GENERATION);
+            Self::read_or_default(&prompts_dir.join("conversation.md"), &INTENT_DECOMPOSITION);
+        let main = Self::read_or_default(&prompts_dir.join("main.md"), &PLANNER_PLAN_GENERATION);
         let impl_template =
-            Self::read_or_default(&prompts_dir.join("impl.md"), CORE_ACTION_SELECTION);
+            Self::read_or_default(&prompts_dir.join("impl.md"), &CORE_ACTION_SELECTION);
         let dialogue = Self::read_or_default(
             &prompts_dir.join("stage-0-dialogue.md"),
-            STAGE_0_DIALOGUE_PROMPT,
+            &STAGE_0_DIALOGUE_PROMPT,
         );
         Ok(Self {
             conversation,
@@ -143,11 +160,6 @@ mod tests {
         "{result_description}",
     ];
 
-    const STATIC_TEMPLATES: &[(&str, &str)] = &[
-        ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT),
-        ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
-    ];
-
     #[test]
     fn test_render_ingress_prompt() {
         let prompt = render_ingress_prompt("I live in Saint Petersburg");
@@ -183,10 +195,7 @@ mod tests {
     #[test]
     fn test_render_intent_decomposition_prompt() {
         let prompt = render_intent_decomposition_prompt("fix it");
-        // "Conversation:" + newline + "fix it" — newline is \n on Unix, \r\n on Windows.
-        let has_conversation = prompt.contains("Conversation:")
-            && (prompt.contains("\nfix it") || prompt.contains("\r\nfix it"));
-        assert!(has_conversation, "expected 'Conversation:\\nfix it' in prompt");
+        assert!(prompt.contains("Conversation:\nfix it"));
         assert!(prompt.contains("\"status\": \"ready\""));
         assert!(prompt.contains("\"status\": \"clarify\""));
         assert!(prompt.contains("intent decomposition front-end"));
@@ -223,20 +232,20 @@ mod tests {
     fn test_mandatory_placeholders_present() {
         // Every prompt must contain these — enforced at build time.
         // If a prompt is missing one, this test fails and CI blocks the PR.
-        const PROMPTS: &[(&str, &str)] = &[
-            ("INGRESS_FACT_EXTRACTION", INGRESS_FACT_EXTRACTION),
-            ("CORE_ACTION_SELECTION", CORE_ACTION_SELECTION),
-            ("PLANNER_PLAN_GENERATION", PLANNER_PLAN_GENERATION),
-            ("INTENT_DECOMPOSITION", INTENT_DECOMPOSITION),
-            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT),
-            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
-            ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT),
-            ("RECORDER_CLASSIFICATION", RECORDER_CLASSIFICATION),
+        let prompts: &[(&str, &str)] = &[
+            ("INGRESS_FACT_EXTRACTION", INGRESS_FACT_EXTRACTION.as_str()),
+            ("CORE_ACTION_SELECTION", CORE_ACTION_SELECTION.as_str()),
+            ("PLANNER_PLAN_GENERATION", PLANNER_PLAN_GENERATION.as_str()),
+            ("INTENT_DECOMPOSITION", INTENT_DECOMPOSITION.as_str()),
+            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT.as_str()),
+            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY.as_str()),
+            ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT.as_str()),
+            ("RECORDER_CLASSIFICATION", RECORDER_CLASSIFICATION.as_str()),
         ];
 
         const MANDATORY: &[&str] = &["{workspace_dir}", "{storage_dir}"];
 
-        for (name, prompt) in PROMPTS {
+        for (name, prompt) in prompts {
             assert!(!prompt.is_empty(), "prompt {name} is empty");
             for placeholder in MANDATORY {
                 let count = prompt.matches(placeholder).count();
@@ -285,7 +294,11 @@ mod tests {
 
     #[test]
     fn test_static_templates_are_not_empty() {
-        for (name, template) in STATIC_TEMPLATES {
+        let static_templates: &[(&str, &str)] = &[
+            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT.as_str()),
+            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY.as_str()),
+        ];
+        for (name, template) in static_templates {
             assert!(
                 !template.is_empty(),
                 "static template {name} must not be empty"
@@ -310,9 +323,9 @@ mod tests {
     #[test]
     fn system_prompts_defaults_use_builtin_templates() {
         let prompts = SystemPrompts::defaults();
-        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
-        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
-        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION.as_str());
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION.as_str());
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION.as_str());
     }
 
     #[test]
@@ -332,9 +345,9 @@ mod tests {
     fn system_prompts_load_from_empty_dir_uses_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
         let prompts = SystemPrompts::load(dir.path()).expect("load");
-        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
-        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
-        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION.as_str());
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION.as_str());
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION.as_str());
     }
 
     #[test]
@@ -344,17 +357,17 @@ mod tests {
 
         let prompts = SystemPrompts::load(dir.path()).expect("load");
         assert!(prompts.conversation.contains("custom conv"));
-        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
-        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION.as_str());
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION.as_str());
     }
 
     #[test]
     fn system_prompts_load_nonexistent_dir_uses_defaults() {
         let prompts = SystemPrompts::load(Path::new("/nonexistent/prompts/dir"))
             .expect("load from nonexistent dir");
-        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
-        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
-        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION.as_str());
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION.as_str());
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION.as_str());
     }
 
     #[test]
@@ -365,8 +378,8 @@ mod tests {
         std::fs::write(dir.path().join("impl.md"), "\n\n").unwrap();
 
         let prompts = SystemPrompts::load(dir.path()).expect("load");
-        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION);
-        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION);
-        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION);
+        assert_eq!(prompts.conversation, INTENT_DECOMPOSITION.as_str());
+        assert_eq!(prompts.main, PLANNER_PLAN_GENERATION.as_str());
+        assert_eq!(prompts.impl_template, CORE_ACTION_SELECTION.as_str());
     }
 }
