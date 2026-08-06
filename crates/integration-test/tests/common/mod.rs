@@ -135,8 +135,7 @@ impl ProcessGuard {
         );
 
         // Create temp dir with data/config/api.json.
-        let temp = tempfile::TempDir::new()
-            .expect("create temp dir for iskin");
+        let temp = tempfile::TempDir::new().expect("create temp dir for iskin");
         let data_config = temp.path().join("data").join("config");
         fs::create_dir_all(&data_config)
             .unwrap_or_else(|e| panic!("create {}/data/config: {e}", temp.path().display()));
@@ -225,9 +224,7 @@ impl ChildGuard {
     }
 
     pub fn take_child(&mut self) -> Child {
-        self.child
-            .take()
-            .expect("ChildGuard: child already taken")
+        self.child.take().expect("ChildGuard: child already taken")
     }
 }
 
@@ -257,8 +254,7 @@ mod tests {
 
     #[test]
     fn port_is_free_detects_occupied_port() {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind for occupied test");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind for occupied test");
         let port = listener.local_addr().unwrap().port();
         assert!(
             !port_is_free(port),

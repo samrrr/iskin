@@ -196,23 +196,11 @@ impl Stage for Stage0 {
         // Try to receive a message without blocking.
         match self.inbound.try_recv() {
             Ok(msg) => {
-                // Push directly to transcript + disk — visible immediately.
-                let msg_text = msg.text.clone();
-                {
-                    let mut session = session_ptr.write().await;
-                    let _ = session.push_and_persist(
-                        MessageVariant::User {
-                            text: msg_text.clone(),
-                        },
-                        iskin_config::storage_path(),
-                    );
-                }
-
-                // Enqueue for worker signal (pending_messages = signal only).
+                // Enqueue for worker — worker pushes to transcript on drain.
                 {
                     let session = session_ptr.read().await;
                     session.enqueue_message(MessageVariant::User {
-                        text: msg_text,
+                        text: msg.text.clone(),
                     });
                 }
 

@@ -18,12 +18,8 @@ const PORT_CONFLICT_TIMEOUT: Duration = Duration::from_secs(10);
 #[test]
 fn iskin_fails_immediately_when_port_is_occupied() {
     // ── 1. Occupy a free port ─────────────────────────────────────
-    let occupy = TcpListener::bind("127.0.0.1:0")
-        .expect("bind occupying listener");
-    let port = occupy
-        .local_addr()
-        .expect("local_addr")
-        .port();
+    let occupy = TcpListener::bind("127.0.0.1:0").expect("bind occupying listener");
+    let port = occupy.local_addr().expect("local_addr").port();
     eprintln!("Occupied port {port} — iskin should fail to bind");
 
     // Double-check: port is indeed occupied from OS perspective.
@@ -40,7 +36,8 @@ fn iskin_fails_immediately_when_port_is_occupied() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let data_config = temp.path().join("data").join("config");
     std::fs::create_dir_all(&data_config).expect("create data/config");
-    std::fs::write(data_config.join("api.json"), r#"{"api_key":"sk-test"}"#).expect("write api.json");
+    std::fs::write(data_config.join("api.json"), r#"{"api_key":"sk-test"}"#)
+        .expect("write api.json");
 
     let mut child = Command::new(&binary)
         .arg("--port")

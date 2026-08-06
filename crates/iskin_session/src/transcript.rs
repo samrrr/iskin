@@ -41,8 +41,9 @@ impl Transcript {
 
         for msg in &self.entries {
             let (role, content, reasoning) = match &msg.variant {
-                MessageVariant::System { text }
-                | MessageVariant::Compaction { text } => (LlmRole::System, text.clone(), None),
+                MessageVariant::System { text } | MessageVariant::Compaction { text } => {
+                    (LlmRole::System, text.clone(), None)
+                }
                 MessageVariant::ModelThinking { text } => {
                     // Don't emit — hold for the next Assistant message.
                     pending_thinking = Some(text.clone());

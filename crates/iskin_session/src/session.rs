@@ -232,9 +232,7 @@ pub enum MessageVariant {
 impl MessageVariant {
     /// Model responded with plain text — no tools called.
     pub fn model_message(text: impl Into<String>) -> Self {
-        MessageVariant::ModelMessage {
-            text: text.into(),
-        }
+        MessageVariant::ModelMessage { text: text.into() }
     }
 
     /// Model responded with one or more tool calls.
@@ -247,9 +245,7 @@ impl MessageVariant {
 
     /// Model thinking / chain-of-thought (DeepSeek reasoning_content).
     pub fn model_thinking(text: impl Into<String>) -> Self {
-        MessageVariant::ModelThinking {
-            text: text.into(),
-        }
+        MessageVariant::ModelThinking { text: text.into() }
     }
 
     /// Convenience: ToolResult with should_stop.
@@ -534,8 +530,7 @@ impl Session {
 
         for msg in &self.messages {
             match &msg.variant {
-                MessageVariant::System { text }
-                | MessageVariant::Compaction { text } => {
+                MessageVariant::System { text } | MessageVariant::Compaction { text } => {
                     messages.push(LlmMessage {
                         role: LlmRole::System,
                         content: text.clone(),
@@ -1812,7 +1807,10 @@ mod tests {
             3,
             "expected 3 entries (User, Thinking, Model), got {}: {:?}",
             messages.len(),
-            messages.iter().map(|m| m.variant.role_prefix()).collect::<Vec<_>>()
+            messages
+                .iter()
+                .map(|m| m.variant.role_prefix())
+                .collect::<Vec<_>>()
         );
 
         // Entry 0: User
@@ -1825,7 +1823,10 @@ mod tests {
         // Entry 1: ModelThinking
         let thinking_text = match &messages[1].variant {
             MessageVariant::ModelThinking { text } => text.clone(),
-            other => panic!("entry 1 must be ModelThinking, got: {}", other.role_prefix()),
+            other => panic!(
+                "entry 1 must be ModelThinking, got: {}",
+                other.role_prefix()
+            ),
         };
         assert!(
             !thinking_text.is_empty(),
@@ -1901,8 +1902,8 @@ mod tests {
         assert_eq!(body, "Привет", "message body must match");
 
         // 2. Message must survive reload from disk.
-        let registry = SessionRegistry::load_from_disk(base_path)
-            .expect("load_from_disk must succeed");
+        let registry =
+            SessionRegistry::load_from_disk(base_path).expect("load_from_disk must succeed");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let messages = rt.block_on(async {
             let ptr = registry
@@ -1911,11 +1912,7 @@ mod tests {
             let s = ptr.read().await;
             s.messages.clone()
         });
-        assert_eq!(
-            messages.len(),
-            1,
-            "reloaded session must have the message"
-        );
+        assert_eq!(messages.len(), 1, "reloaded session must have the message");
         assert_eq!(messages[0].variant.body(), "Привет");
     }
 }

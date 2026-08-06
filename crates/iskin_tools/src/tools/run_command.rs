@@ -14,13 +14,15 @@ const MAX_CHARS: usize = 5000;
 pub fn definition() -> Tool {
     Tool {
         name: "run_command".into(),
-        description: "Execute a shell command. Use cd /path && command to run in a specific directory."
-            .into(),
+        description:
+            "Execute a shell command. Use cd /path && command to run in a specific directory."
+                .into(),
         arguments: vec![ToolArgument {
             name: "command".into(),
             kind: ArgumentKind::String,
             required: true,
-            description: "Shell command to execute. Prefix with cd /path && to change directory.".into(),
+            description: "Shell command to execute. Prefix with cd /path && to change directory."
+                .into(),
         }],
         handler: Box::new(RunCommandHandler),
     }
