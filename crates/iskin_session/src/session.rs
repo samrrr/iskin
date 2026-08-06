@@ -2113,12 +2113,10 @@ pub async fn run_one_step(
                         match exec_result {
                             Ok(out) => {
                                 // Determine should_stop from tool semantics.
-                                let should_stop = match tool_name.as_str() {
-                                    "advance_from_0_to_next_stage" | "implementation_complete" => {
-                                        true
-                                    }
-                                    _ => false,
-                                };
+                                let should_stop = matches!(
+                                    tool_name.as_str(),
+                                    "advance_from_0_to_next_stage" | "implementation_complete"
+                                );
                                 // Set last_should_stop — only the last tool matters.
                                 last_should_stop = should_stop;
 

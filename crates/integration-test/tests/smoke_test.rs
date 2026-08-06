@@ -128,9 +128,7 @@ async fn stage0_creates_dialogue_session() {
         let vt = entry["variant"]["type"].as_str().unwrap_or("?");
         let body = entry["variant"]["text"]
             .as_str()
-            .unwrap_or(&entry["variant"]["message"]
-                .as_str()
-                .unwrap_or("-"));
+            .unwrap_or(&entry["variant"]["message"].as_str().unwrap_or("-"));
         eprintln!("  [{i}] {vt}: {body}");
     }
 
@@ -139,7 +137,10 @@ async fn stage0_creates_dialogue_session() {
         entries2.len() >= 2,
         "expected at least 2 entries (system + user), got {}: {:?}",
         entries2.len(),
-        entries2.iter().map(|e| e["variant"]["type"].as_str().unwrap_or("?")).collect::<Vec<_>>()
+        entries2
+            .iter()
+            .map(|e| e["variant"]["type"].as_str().unwrap_or("?"))
+            .collect::<Vec<_>>()
     );
 
     // Second entry must be the user message.
