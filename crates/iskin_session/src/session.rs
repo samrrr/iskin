@@ -1882,7 +1882,7 @@ mod tests {
     #[test]
     fn push_and_persist_writes_message_immediately() {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
-        iskin_config::set_storage_path(temp_dir.path().to_path_buf());
+        let base_path = temp_dir.path();
 
         let mut session = Session::new(
             SessionId("immediate-test".into()),
@@ -1897,7 +1897,7 @@ mod tests {
                 MessageVariant::User {
                     text: "Привет".to_string(),
                 },
-                iskin_config::storage_path(),
+                base_path,
             )
             .expect("push_and_persist must succeed");
 
@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(body, "Привет", "message body must match");
 
         // 2. Message must survive reload from disk.
-        let registry = SessionRegistry::load_from_disk(temp_dir.path())
+        let registry = SessionRegistry::load_from_disk(base_path)
             .expect("load_from_disk must succeed");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let messages = rt.block_on(async {
