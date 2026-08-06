@@ -44,21 +44,6 @@ impl std::fmt::Debug for Tool {
     }
 }
 
-impl Clone for Tool {
-    fn clone(&self) -> Self {
-        // ToolHandler is trait-object — the real cloning would require
-        // a clone_box method. For now, cloning a Tool resets to the stub
-        // handler. Production code should register fresh tools rather
-        // than clone them.
-        Self {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            arguments: self.arguments.clone(),
-            handler: default_tool_handler(),
-        }
-    }
-}
-
 impl PartialEq for Tool {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name

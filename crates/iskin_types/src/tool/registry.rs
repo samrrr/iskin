@@ -8,7 +8,7 @@ use std::collections::HashMap;
 ///
 /// Each session gets a registry scoped to the tools it is permitted to use
 /// (see `tools.md` §3.2 for the availability matrix).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Tool>,
 }
