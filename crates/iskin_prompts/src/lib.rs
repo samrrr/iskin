@@ -228,7 +228,8 @@ every exchange.
 
 ## Plan
 
-Write the plan to `plan.md` using the `write` tool:
+Write the plan to `plan.md` using the `write` tool. Use the EXACT path below —
+do NOT prepend project/ or any other directory:
 
 ```
 write(
