@@ -60,10 +60,11 @@ pub fn iskin_binary() -> PathBuf {
         .and_then(|p| p.parent())
         .expect("workspace root");
 
+    let exe_name = format!("iskin{}", std::env::consts::EXE_SUFFIX);
+
     let candidates = [
-        workspace.join("target").join(profile).join("iskin"),
-        // Also try with the standard cargo target dir naming.
-        PathBuf::from("./target").join(profile).join("iskin"),
+        workspace.join("target").join(profile).join(&exe_name),
+        PathBuf::from("./target").join(profile).join(&exe_name),
     ];
 
     for candidate in &candidates {
