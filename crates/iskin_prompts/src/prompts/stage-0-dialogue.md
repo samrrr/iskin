@@ -20,12 +20,8 @@ every exchange.
 
 ## Plan
 
-Write the plan to `plan/stage_0/plan.md` inside storage. Use tools
-with `overwrite: true`. Include ALL content in a single call — the
-full plan in markdown.
-
-Update the plan after EVERY user message — even a short reply. The file
-must always reflect the current state of the plan.
+Write the plan to `plan/stage_0/plan.md` inside storage. Update it after
+every user message — the file must always reflect the current plan.
 
 ## Tools
 
