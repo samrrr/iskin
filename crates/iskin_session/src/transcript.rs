@@ -19,11 +19,8 @@ pub struct Transcript {
 impl Transcript {
     /// Render the transcript as structured LLM messages (OpenAI-compatible).
     ///
-    /// Pinned context → System. Entries map by variant:
-    /// - System/Compaction/Facts/Thinking → System
-    /// - User → User
-    /// - Model → Assistant (with `reasoning_content` preserved)
-    /// - Tool/ToolCall/ToolResult → User
+    /// Pinned context → System. ModelThinking → skipped, propagated as
+    /// reasoning_content to the next Assistant message.
     pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
         use iskin_types::traits::{LlmMessage, LlmRole};
         let mut messages: Vec<LlmMessage> = Vec::new();
@@ -40,11 +37,17 @@ impl Transcript {
             });
         }
 
+        let mut pending_thinking: Option<String> = None;
+
         for msg in &self.entries {
             let (role, content, reasoning) = match &msg.variant {
                 MessageVariant::System { text }
-                | MessageVariant::Compaction { text }
-                | MessageVariant::Thinking { text } => (LlmRole::System, text.clone(), None),
+                | MessageVariant::Compaction { text } => (LlmRole::System, text.clone(), None),
+                MessageVariant::ModelThinking { text } => {
+                    // Don't emit — hold for the next Assistant message.
+                    pending_thinking = Some(text.clone());
+                    continue;
+                }
                 MessageVariant::Facts { items } => {
                     let lines: Vec<String> = items
                         .iter()
@@ -57,17 +60,31 @@ impl Transcript {
                     )
                 }
                 MessageVariant::User { text } => (LlmRole::User, text.clone(), None),
-                MessageVariant::Model {
-                    text,
-                    reasoning_content,
-                    ..
-                } => (LlmRole::Assistant, text.clone(), reasoning_content.clone()),
+                MessageVariant::ModelToolCalls { text, tool_calls } => {
+                    let reasoning = pending_thinking.take();
+                    messages.push(LlmMessage {
+                        role: LlmRole::Assistant,
+                        content: text.clone(),
+                        reasoning_content: reasoning,
+                        tool_calls: Some(tool_calls.clone()),
+                        tool_call_id: None,
+                        name: None,
+                    });
+                    continue;
+                }
+                MessageVariant::ModelMessage { text } => {
+                    let reasoning = pending_thinking.take();
+                    messages.push(LlmMessage {
+                        role: LlmRole::Assistant,
+                        content: text.clone(),
+                        reasoning_content: reasoning,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                    continue;
+                }
                 MessageVariant::Tool { text } => (LlmRole::User, text.clone(), None),
-                MessageVariant::ToolCall { tool, arguments } => (
-                    LlmRole::User,
-                    format!("Action: {} with arguments: {}", tool, arguments),
-                    None,
-                ),
                 MessageVariant::ToolResult {
                     tool,
                     ok,
@@ -203,7 +220,7 @@ mod tests {
                 ),
                 Message::new(
                     1,
-                    MessageVariant::model("I will read Cargo.toml".to_string()),
+                    MessageVariant::model_message("I will read Cargo.toml".to_string()),
                 ),
                 Message::new(
                     2,
@@ -245,7 +262,7 @@ mod tests {
             )],
             entries: vec![Message::new(
                 1,
-                MessageVariant::model("I will write a test".to_string()),
+                MessageVariant::model_message("I will write a test".to_string()),
             )],
         };
 
@@ -266,7 +283,7 @@ mod tests {
             pinned: vec![],
             entries: vec![Message::new(
                 0,
-                MessageVariant::model("I think I should read the file".to_string()),
+                MessageVariant::model_message("I think I should read the file".to_string()),
             )],
         };
 
@@ -284,7 +301,7 @@ mod tests {
         for i in 0..100 {
             entries.push(Message::new(
                 i as u64,
-                MessageVariant::model(format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt")),
+                MessageVariant::model_message(format!("This is a long thinking block number {i} with lots of padding text to fill up space in the prompt")),
             ));
         }
 
@@ -345,7 +362,7 @@ mod tests {
         let transcript = Transcript {
             pinned: vec![],
             entries: vec![
-                Message::new(0, MessageVariant::model("model entry".to_string())),
+                Message::new(0, MessageVariant::model_message("model entry".to_string())),
                 Message::new(
                     1,
                     MessageVariant::Tool {
@@ -379,7 +396,7 @@ mod tests {
         let idx0 = transcript.push(MessageVariant::System {
             text: "first".into(),
         });
-        let idx1 = transcript.push(MessageVariant::model("second"));
+        let idx1 = transcript.push(MessageVariant::model_message("second"));
         let idx2 = transcript.push(MessageVariant::Tool {
             text: "third".into(),
         });

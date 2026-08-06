@@ -166,19 +166,21 @@ pub enum MessageVariant {
     /// User message text.
     User { text: String },
 
-    /// Model text response (not thinking).
-    Model {
+    /// Model chain-of-thought / reasoning (DeepSeek `reasoning_content`).
+    /// Always a separate block in the transcript, before the model's
+    /// response (ModelToolCalls or ModelMessage).
+    ModelThinking { text: String },
+
+    /// Model responded with one or more tool calls.
+    ModelToolCalls {
         text: String,
-        /// Reasoning/thinking tokens (DeepSeek `reasoning_content`).
-        /// Preserved across turns for thinking-mode streams.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reasoning_content: Option<String>,
-        /// Tool calls from the assistant's response (function calling format).
-        /// Must be preserved so that follow-up `ToolResult` messages
-        /// with matching `tool_call_id` are valid in the API message sequence.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tool_calls: Option<Vec<ToolCall>>,
+        tool_calls: Vec<ToolCall>,
     },
+
+    /// Model responded with plain text — no tools called.
+    /// In conversation sessions this is the reply to the user.
+    /// In worker sessions it may be an internal note for the model itself.
+    ModelMessage { text: String },
 
     /// Markdown or plain-text content rendered by a tool (action log, result record).
     Tool { text: String },
@@ -196,15 +198,6 @@ pub enum MessageVariant {
     /// Batched into one message so the transcript doesn't blow up with
     /// individual fact-insertion noise.
     Facts { items: Vec<FactItem> },
-
-    /// Model's chain-of-thought / reasoning.
-    Thinking { text: String },
-
-    /// Model requested a tool.
-    ToolCall {
-        tool: String,
-        arguments: serde_json::Value,
-    },
 
     /// Result of a tool execution — ok or error.
     ///
@@ -237,25 +230,25 @@ pub enum MessageVariant {
 }
 
 impl MessageVariant {
-    /// Convenience: Model variant without reasoning content or tool calls.
-    pub fn model(text: impl Into<String>) -> Self {
-        MessageVariant::Model {
+    /// Model responded with plain text — no tools called.
+    pub fn model_message(text: impl Into<String>) -> Self {
+        MessageVariant::ModelMessage {
             text: text.into(),
-            reasoning_content: None,
-            tool_calls: None,
         }
     }
 
-    /// Convenience: Model variant with reasoning content and optional tool calls.
-    pub fn model_with_thinking(
-        text: impl Into<String>,
-        reasoning_content: Option<String>,
-        tool_calls: Option<Vec<ToolCall>>,
-    ) -> Self {
-        MessageVariant::Model {
+    /// Model responded with one or more tool calls.
+    pub fn model_tool_calls(text: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        MessageVariant::ModelToolCalls {
             text: text.into(),
-            reasoning_content,
             tool_calls,
+        }
+    }
+
+    /// Model thinking / chain-of-thought (DeepSeek reasoning_content).
+    pub fn model_thinking(text: impl Into<String>) -> Self {
+        MessageVariant::ModelThinking {
+            text: text.into(),
         }
     }
 
@@ -302,12 +295,12 @@ impl MessageVariant {
         match self {
             MessageVariant::System { .. } => "System:",
             MessageVariant::User { .. } => "User:",
-            MessageVariant::Model { .. } => "Model:",
+            MessageVariant::ModelThinking { .. } => "Thinking:",
+            MessageVariant::ModelToolCalls { .. } => "Model:",
+            MessageVariant::ModelMessage { .. } => "Model:",
             MessageVariant::Tool { .. } => "Tool:",
             MessageVariant::Compaction { .. } => "System:",
             MessageVariant::Facts { .. } => "System:",
-            MessageVariant::Thinking { .. } => "Thinking:",
-            MessageVariant::ToolCall { .. } => "Tool:",
             MessageVariant::ToolResult { .. } => "Tool:",
         }
     }
@@ -317,19 +310,27 @@ impl MessageVariant {
         match self {
             MessageVariant::System { text }
             | MessageVariant::User { text }
-            | MessageVariant::Model { text, .. }
+            | MessageVariant::ModelThinking { text }
+            | MessageVariant::ModelMessage { text }
             | MessageVariant::Tool { text }
-            | MessageVariant::Compaction { text }
-            | MessageVariant::Thinking { text } => text.clone(),
+            | MessageVariant::Compaction { text } => text.clone(),
+            MessageVariant::ModelToolCalls { text, tool_calls } => {
+                if text.is_empty() {
+                    let calls: Vec<String> = tool_calls
+                        .iter()
+                        .map(|tc| tc.function.name.clone())
+                        .collect();
+                    format!("Action: {}", calls.join(", "))
+                } else {
+                    text.clone()
+                }
+            }
             MessageVariant::Facts { items } => {
                 let lines: Vec<String> = items
                     .iter()
                     .map(|item| format!("- {}", item.content))
                     .collect();
                 format!("RELEVANT FACTS:\n{}", lines.join("\n"))
-            }
-            MessageVariant::ToolCall { tool, arguments } => {
-                format!("Action: {} with arguments: {}", tool, arguments)
             }
             MessageVariant::ToolResult {
                 tool,
@@ -492,10 +493,12 @@ impl Session {
     /// Render the session as structured LLM messages (OpenAI-compatible).
     ///
     /// System prompt → System. Pinned data → System. Messages map:
-    /// - System/Compaction/Facts/Thinking → System
+    /// - System/Compaction/Facts → System
     /// - User → User
-    /// - Model → Assistant (with `reasoning_content` preserved)
-    /// - Tool/ToolCall → User (legacy text-based format)
+    /// - ModelThinking → skipped (propagated as reasoning_content to next Assistant)
+    /// - ModelToolCalls → Assistant with tool_calls
+    /// - ModelMessage → Assistant with text
+    /// - Tool → User (legacy text-based format)
     /// - ToolResult → Tool (function calling format with tool_call_id + name)
     pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
         use iskin_types::traits::{LlmMessage, LlmRole};
@@ -525,11 +528,14 @@ impl Session {
             });
         }
 
+        // Track the last ModelThinking text to propagate as reasoning_content
+        // into the next Assistant message (DeepSeek multi-turn requirement).
+        let mut pending_thinking: Option<String> = None;
+
         for msg in &self.messages {
             match &msg.variant {
                 MessageVariant::System { text }
-                | MessageVariant::Compaction { text }
-                | MessageVariant::Thinking { text } => {
+                | MessageVariant::Compaction { text } => {
                     messages.push(LlmMessage {
                         role: LlmRole::System,
                         content: text.clone(),
@@ -538,6 +544,10 @@ impl Session {
                         tool_call_id: None,
                         name: None,
                     });
+                }
+                MessageVariant::ModelThinking { text } => {
+                    // Don't emit — just hold for the next Assistant message.
+                    pending_thinking = Some(text.clone());
                 }
                 MessageVariant::Facts { items } => {
                     let lines: Vec<String> = items
@@ -563,35 +573,30 @@ impl Session {
                         name: None,
                     });
                 }
-                MessageVariant::Model {
-                    text,
-                    reasoning_content,
-                    tool_calls,
-                } => {
+                MessageVariant::ModelToolCalls { text, tool_calls } => {
                     messages.push(LlmMessage {
                         role: LlmRole::Assistant,
                         content: text.clone(),
-                        reasoning_content: reasoning_content.clone(),
-                        tool_calls: tool_calls.clone(),
+                        reasoning_content: pending_thinking.take(),
+                        tool_calls: Some(tool_calls.clone()),
                         tool_call_id: None,
                         name: None,
                     });
                 }
-                MessageVariant::Tool { text: tool_text } => {
-                    // Legacy text-based format — send as user message.
+                MessageVariant::ModelMessage { text } => {
                     messages.push(LlmMessage {
-                        role: LlmRole::User,
-                        content: tool_text.clone(),
-                        reasoning_content: None,
+                        role: LlmRole::Assistant,
+                        content: text.clone(),
+                        reasoning_content: pending_thinking.take(),
                         tool_calls: None,
                         tool_call_id: None,
                         name: None,
                     });
                 }
-                MessageVariant::ToolCall { tool, arguments } => {
+                MessageVariant::Tool { text: tool_text } => {
                     messages.push(LlmMessage {
                         role: LlmRole::User,
-                        content: format!("Action: {} with arguments: {}", tool, arguments),
+                        content: tool_text.clone(),
                         reasoning_content: None,
                         tool_calls: None,
                         tool_call_id: None,
@@ -606,12 +611,6 @@ impl Session {
                     tool_call_id,
                     ..
                 } => {
-                    // Only emit role: "tool" when tool_call_id links back to
-                    // a preceding assistant message with tool_calls (real
-                    // function calling).  Metadata-only ToolResult entries
-                    // (tool_call_id: None, e.g. implicit message_to_user)
-                    // are skipped here — they stay in the in-memory transcript
-                    // but don't break the API message structure.
                     let Some(ref tcid) = tool_call_id else {
                         continue;
                     };
@@ -1226,13 +1225,13 @@ mod tests {
             MessageVariant::User { text: "".into() }.role_prefix(),
             "User:"
         );
-        assert_eq!(MessageVariant::model("").role_prefix(), "Model:");
+        assert_eq!(MessageVariant::model_message("").role_prefix(), "Model:");
         assert_eq!(
             MessageVariant::Tool { text: "".into() }.role_prefix(),
             "Tool:"
         );
         assert_eq!(
-            MessageVariant::Thinking { text: "".into() }.role_prefix(),
+            MessageVariant::model_thinking("").role_prefix(),
             "Thinking:"
         );
     }
@@ -1289,7 +1288,7 @@ mod tests {
             }),
             0
         );
-        assert_eq!(session.push(MessageVariant::model("hi")), 1);
+        assert_eq!(session.push(MessageVariant::model_message("hi")), 1);
         assert_eq!(session.len(), 2);
         assert_eq!(session.messages[0].index, 0);
         assert_eq!(session.messages[1].index, 1);
@@ -1359,7 +1358,7 @@ mod tests {
         session.push(MessageVariant::User {
             text: "hello".into(),
         });
-        session.push(MessageVariant::model("hi there"));
+        session.push(MessageVariant::model_message("hi there"));
 
         persist_session_to_disk(&session, data_dir).expect("persist");
 
@@ -1489,7 +1488,7 @@ mod tests {
         );
         // Add many messages to exceed any reasonable token budget.
         for i in 0..100 {
-            session.push(MessageVariant::model(format!(
+            session.push(MessageVariant::model_message(format!(
                     "This is a very verbose message number {i} with lots of padding text to fill up the transcript and make it exceed the token budget for compaction tests"
                 )));
         }
@@ -1535,7 +1534,7 @@ mod tests {
             content: "pinned rule".to_string(),
         });
         for i in 0..50 {
-            session.push(MessageVariant::model(format!("Message {i}")));
+            session.push(MessageVariant::model_message(format!("Message {i}")));
         }
 
         let compacted = compact_session(&session, 500);
@@ -1558,7 +1557,7 @@ mod tests {
             SessionState::Active,
         );
         for i in 0..10 {
-            session.push(MessageVariant::model(format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction")));
+            session.push(MessageVariant::model_message(format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction")));
         }
 
         let compacted = compact_session(&session, 200);
@@ -1585,7 +1584,7 @@ mod tests {
         );
         // Add many verbose messages.
         for i in 0..200 {
-            session.push(MessageVariant::model(format!(
+            session.push(MessageVariant::model_message(format!(
                     "This is message {i} with a lot of extra text that will make the transcript grow beyond the token limit for the compaction test"
                 )));
         }
@@ -1648,7 +1647,7 @@ mod tests {
             text: "session start".into(),
         });
         for i in 0..50 {
-            session.push(MessageVariant::model(format!(
+            session.push(MessageVariant::model_message(format!(
                 "verbose message {i} with extra padding text to make the overall transcript larger"
             )));
         }
@@ -1697,7 +1696,7 @@ mod tests {
             SessionState::Active,
         );
         for _ in 0..10 {
-            session.push(MessageVariant::model("some text"));
+            session.push(MessageVariant::model_message("some text"));
         }
         assert!(session.messages_token_estimate() > 0);
     }
@@ -1724,7 +1723,7 @@ mod tests {
         );
         // Fill with many messages to ensure it exceeds any token budget.
         for i in 0..200 {
-            session.push(MessageVariant::model(format!(
+            session.push(MessageVariant::model_message(format!(
                     "This is a very verbose message number {i} with lots of padding text to fill up the transcript"
                 )));
         }
@@ -1823,10 +1822,10 @@ mod tests {
             messages[0].variant.role_prefix()
         );
 
-        // Entry 1: Thinking
+        // Entry 1: ModelThinking
         let thinking_text = match &messages[1].variant {
-            MessageVariant::Thinking { text } => text.clone(),
-            other => panic!("entry 1 must be Thinking, got: {}", other.role_prefix()),
+            MessageVariant::ModelThinking { text } => text.clone(),
+            other => panic!("entry 1 must be ModelThinking, got: {}", other.role_prefix()),
         };
         assert!(
             !thinking_text.is_empty(),
@@ -1837,42 +1836,33 @@ mod tests {
             "thinking must contain mock thinking text, got: {thinking_text}"
         );
 
-        // Entry 2: Model with reasoning_content
+        // Entry 2: ModelMessage (text only, no reasoning_content duplication)
         match &messages[2].variant {
-            MessageVariant::Model {
-                text,
-                reasoning_content,
-                tool_calls,
-            } => {
+            MessageVariant::ModelMessage { text } => {
                 assert_eq!(text, "Hello, human!", "model text must match mock");
-                assert_eq!(
-                    reasoning_content.as_deref(),
-                    Some("Let me think about how to respond to 'hello'..."),
-                    "reasoning_content must carry the thinking tokens"
-                );
-                assert!(tool_calls.is_none(), "no tool_calls expected");
             }
-            other => panic!("entry 3 must be Model, got: {}", other.role_prefix()),
+            other => panic!("entry 2 must be ModelMessage, got: {}", other.role_prefix()),
         }
 
-        // 6. Verify to_llm_messages() carries reasoning_content for multi-turn.
+        // 6. Verify to_llm_messages() propagates reasoning_content for multi-turn.
+        // ModelThinking is skipped in the LLM output but its text becomes reasoning_content
+        // on the following Assistant message.
         let llm_msgs = session.to_llm_messages();
-        // Order: System (prompt), User, System (thinking), Assistant (model)
+        // Order: System (prompt), User, Assistant (with reasoning_content from ModelThinking)
         assert_eq!(
             llm_msgs.len(),
-            4,
-            "expected 4 LLM messages (System, User, Thinking→System, Assistant), got {}",
+            3,
+            "expected 3 LLM messages (System, User, Assistant), got {}",
             llm_msgs.len()
         );
         assert_eq!(llm_msgs[0].role, iskin_types::traits::LlmRole::System);
         assert_eq!(llm_msgs[1].role, iskin_types::traits::LlmRole::User);
-        // Thinking is rendered as System in LLM context.
-        assert_eq!(llm_msgs[2].role, iskin_types::traits::LlmRole::System);
-        assert_eq!(llm_msgs[3].role, iskin_types::traits::LlmRole::Assistant);
+        assert_eq!(llm_msgs[2].role, iskin_types::traits::LlmRole::Assistant);
+        assert_eq!(llm_msgs[2].content, "Hello, human!");
         assert_eq!(
-            llm_msgs[3].reasoning_content.as_deref(),
+            llm_msgs[2].reasoning_content.as_deref(),
             Some("Let me think about how to respond to 'hello'..."),
-            "Assistant message must carry reasoning_content for multi-turn"
+            "Assistant message must carry reasoning_content from preceding ModelThinking"
         );
     }
 
@@ -2042,7 +2032,7 @@ pub async fn run_one_step(
             {
                 let mut s = session_ptr.write().await;
                 let msg = format!("LLM error: {e}");
-                s.push(MessageVariant::model(msg));
+                s.push(MessageVariant::model_message(msg));
                 let _ = persist_session_to_disk(&s, iskin_config::storage_path());
             }
             return false;
@@ -2065,17 +2055,15 @@ pub async fn run_one_step(
         {
             let mut session = session_ptr.write().await;
 
-            // Push thinking block as a separate entry (visible in transcript).
+            // Push thinking as a separate block (before model response).
             if let Some(ref thinking_text) = response.thinking {
-                session.push(MessageVariant::Thinking {
-                    text: thinking_text.clone(),
-                });
+                session.push(MessageVariant::model_thinking(thinking_text.clone()));
             }
 
-            session.push(MessageVariant::model_with_thinking(
+            // Model response with tool calls — no reasoning_content (already in ModelThinking).
+            session.push(MessageVariant::model_tool_calls(
                 response.text.clone(),
-                response.thinking.clone(),
-                Some(response.tool_calls.clone()),
+                response.tool_calls.clone(),
             ));
 
             for tc in &response.tool_calls {
@@ -2207,18 +2195,13 @@ pub async fn run_one_step(
         // (ToolResult was a text-detection hack; function calling obsoletes it).
         let mut session = session_ptr.write().await;
 
-        // Push thinking block as a separate entry (visible in transcript).
+        // Push thinking as a separate block (before model response).
         if let Some(ref thinking_text) = response.thinking {
-            session.push(MessageVariant::Thinking {
-                text: thinking_text.clone(),
-            });
+            session.push(MessageVariant::model_thinking(thinking_text.clone()));
         }
 
-        session.push(MessageVariant::model_with_thinking(
-            response.text.clone(),
-            response.thinking.clone(),
-            None,
-        ));
+        // Model text response — no reasoning_content (already in ModelThinking).
+        session.push(MessageVariant::model_message(response.text.clone()));
 
         let new_pending = {
             let mut rs = session.run_state.lock().await;
