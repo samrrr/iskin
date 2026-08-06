@@ -187,7 +187,7 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   LOG("rendering", newEntries.length, "new entries");
   for (const e of newEntries) {
     const v = e.variant;
-    if (v.type === "user" || v.type === "model" || v.type === "system") {
+    if (v.type === "user" || v.type === "model") {
       renderLive(view, (v.text as string) || "", v.type, e.ts);
     }
     renderTranscript(view, e);
