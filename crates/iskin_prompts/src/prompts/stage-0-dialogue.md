@@ -20,7 +20,7 @@ every exchange.
 
 ## Plan
 
-Write the plan to `plan/stage_0/plan.md` inside storage. Use the `write` tool
+Write the plan to `plan/stage_0/plan.md` inside storage. Use tools
 with `overwrite: true`. Include ALL content in a single call — the
 full plan in markdown.
 
