@@ -1,0 +1,11 @@
+[package]
+name = "integration-test-with-llm"
+version.workspace = true
+edition.workspace = true
+description = "Integration tests that REQUIRE a real LLM API key"
+
+[dependencies]
+tempfile = "3"
+
+[dev-dependencies]
+serde_json.workspace = true

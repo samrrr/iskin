@@ -4,7 +4,7 @@
 //! on the same port. Verifies that iskin exits with code 1 (bind error)
 //! without hanging.
 //!
-//! Run: `cargo test --test port_conflict`
+//! Run: `cargo test -p integration-test --test port_conflict`
 
 mod common;
 
@@ -33,16 +33,27 @@ fn iskin_fails_immediately_when_port_is_occupied() {
     );
 
     // ── 2. Try to start iskin on the occupied port ────────────────
-    let mut child = Command::new(env!("CARGO_BIN_EXE_iskin"))
+    let binary = common::iskin_binary();
+
+    // Set up temp dir with api.json so iskin gets past config loading
+    // and fails specifically on the bind step (exit code 1, not 2).
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let data_config = temp.path().join("data").join("config");
+    std::fs::create_dir_all(&data_config).expect("create data/config");
+    std::fs::write(data_config.join("api.json"), r#"{"api_key":"sk-test"}"#).expect("write api.json");
+
+    let mut child = Command::new(&binary)
         .arg("--port")
         .arg(port.to_string())
+        .current_dir(temp.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|e| {
             panic!(
-                "failed to spawn iskin: {e}\n\
-                 (hint: run `cargo build --bin iskin` first)"
+                "failed to spawn iskin binary at {}: {e}\n\
+                 (hint: run `cargo build --bin iskin` first)",
+                binary.display()
             )
         });
 

@@ -388,7 +388,10 @@ fn stage0_full_dialogue_flow() {
     write_folders_config();
 
     // Copy API key into the test storage config dir.
+    // Copy API key from the iskin crate's data/config/api.json.
     let api_src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("iskin")
         .join("data")
         .join("config")
         .join("api.json");
@@ -408,7 +411,8 @@ fn stage0_full_dialogue_flow() {
         "port {port} is already occupied — cannot start iskin"
     );
 
-    let binary = env!("CARGO_BIN_EXE_iskin");
+    let binary = common::iskin_binary();
+    let binary_str = binary.display().to_string();
     let folders_config_path = test_root().join("folders-config.json");
     let child = Command::new(binary)
         .arg("--port")
@@ -420,7 +424,7 @@ fn stage0_full_dialogue_flow() {
         .spawn()
         .unwrap_or_else(|e| {
             panic!(
-                "failed to spawn iskin binary at {binary}:\n  {e}\n  \
+                "failed to spawn iskin binary at {binary_str}: {e}\n  \
                  (hint: run `cargo build --bin iskin` first)"
             )
         });

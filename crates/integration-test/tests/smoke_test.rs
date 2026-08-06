@@ -4,7 +4,7 @@
 //! the dialogue session appears in the global list.
 //! No LLM calls — fast (<5 seconds).
 //!
-//! Run: `cargo test --test smoke_test`
+//! Run: `cargo test -p integration-test --test smoke_test`
 
 mod common;
 
@@ -16,10 +16,8 @@ use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 #[tokio::test]
 async fn stage0_creates_dialogue_session() {
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-
     let port = common::find_free_port();
-    let mut guard = common::ProcessGuard::start(port, &manifest);
+    let mut guard = common::ProcessGuard::start(port);
 
     // Give Stage 0 time to create the dialogue session.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -97,9 +95,5 @@ async fn stage0_creates_dialogue_session() {
     );
 
     let _ = ws.close(None).await;
-
-    // ProcessGuard::drop kills and waits. No explicit cleanup needed.
-    // But we can explicitly kill before the guard drops to get a clean
-    // shutdown first.
     guard.kill_and_wait();
 }
