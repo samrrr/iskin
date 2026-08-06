@@ -417,14 +417,27 @@ fn stage0_full_dialogue_flow() {
     cleanup_test_data();
     write_folders_config();
 
-    // Copy API key into the test storage config dir.
-    // Copy API key from the iskin crate's data/config/api.json.
+    // Copy API key from the iskin crate's data/config/api.json,
+    // or from the workspace root data/config/api.json.
     let api_src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("iskin")
         .join("data")
         .join("config")
         .join("api.json");
+    let api_src_workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("data")
+        .join("config")
+        .join("api.json");
+    let api_src = if api_src.exists() {
+        api_src
+    } else if api_src_workspace.exists() {
+        api_src_workspace
+    } else {
+        api_src // will fail below with clear error
+    };
     if api_src.exists() {
         let api_dst = storage_dir().join("config");
         std::fs::create_dir_all(&api_dst).ok();
