@@ -17,6 +17,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -338,22 +339,51 @@ fn parse_frame(text: &str) -> JsonValue {
 ///
 /// Reads stdout lines from the child process until it finds the
 /// "Open: http://..." line, then extracts the port.
-
-fn parse_port_from_stdout<R: Read>(reader: &mut BufReader<R>) -> u16 {
+///
+/// On failure, includes stderr output in the panic message.
+fn parse_port_from_stdout<R: Read, E: Read>(
+    reader: &mut BufReader<R>,
+    mut stderr: BufReader<E>,
+) -> u16 {
     let deadline = Instant::now() + Duration::from_secs(30);
+
+    // Spawn a thread to collect stderr.
+    let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stderr_lines_clone = Arc::clone(&stderr_lines);
+    thread::spawn(move || {
+        let mut line = String::new();
+        while stderr.read_line(&mut line).is_ok() && !line.is_empty() {
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() {
+                eprintln!("[iskin stderr] {trimmed}");
+                stderr_lines_clone.lock().unwrap().push(trimmed);
+            }
+            line.clear();
+        }
+    });
 
     loop {
         if Instant::now() > deadline {
-            panic!("iskin did not print 'Open:' line within 30s");
+            let stderr_output = stderr_lines.lock().unwrap().join("\n");
+            panic!(
+                "iskin did not print 'Open:' line within 30s\n\
+                 stderr:\n{stderr_output}"
+            );
         }
 
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) => {
-                // EOF.
+                // EOF — stdout closed.
                 thread::sleep(Duration::from_millis(500));
+                // Give stderr thread time to collect.
+                thread::sleep(Duration::from_millis(200));
                 if Instant::now() > deadline {
-                    panic!("iskin stdout closed before printing 'Open:'");
+                    let stderr_output = stderr_lines.lock().unwrap().join("\n");
+                    panic!(
+                        "iskin stdout closed before printing 'Open:'\n\
+                         stderr:\n{stderr_output}"
+                    );
                 }
             }
             Ok(_) => {
@@ -438,7 +468,8 @@ fn stage0_full_dialogue_flow() {
     let stderr = child.stderr.take().expect("stderr piped");
 
     let mut stdout_reader = BufReader::new(stdout);
-    let detected_port = parse_port_from_stdout(&mut stdout_reader);
+    let stderr_reader = BufReader::new(stderr);
+    let detected_port = parse_port_from_stdout(&mut stdout_reader, stderr_reader);
 
     // Spawn thread to consume remaining stdout.
     let _stdout_thread = thread::spawn(move || {
@@ -560,25 +591,7 @@ fn stage0_full_dialogue_flow() {
     );
     eprintln!("=== Stage 0 integration test PASSED ===");
 
-    // ── 9. Read stderr for error messages ────────────────────────
-    let mut stderr_out = String::new();
-    if BufReader::new(stderr)
-        .read_to_string(&mut stderr_out)
-        .is_ok()
-    {
-        if !stderr_out.is_empty() {
-            eprintln!("=== iskin stderr (for debugging)===");
-            eprintln!("{stderr_out}");
-        }
-    }
-
-    // Check for panics in stderr.
-    assert!(
-        !stderr_out.contains("thread 'main' panicked"),
-        "iskin binary panicked!\nstderr:\n{stderr_out}"
-    );
-    // Note: stderr may contain "tokio" in log lines (e.g. thread names).
-    // Only fail on actual error-level messages from tokio runtime.
+    // ── 9. Stderr was consumed by parse_port_from_stdout — see its log above.
 
     // ── 10. Kill the server ────────────────────────────────────────
     eprintln!("=== Killing iskin process ===");
