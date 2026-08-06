@@ -16,6 +16,7 @@ pub mod tool;
 pub mod traits;
 
 pub use action::{Action, ActionResult, ActionTier, Transition};
+pub use config::{FoldersConfig, LayerSettings, Limits, ThinkingLevel};
 pub use env::{FileEntry, FileMetadata};
 pub use fact::{Entity, EntityId, Fact, FactId, FactKind, FactSource};
 pub use goal::{Goal, GoalId};

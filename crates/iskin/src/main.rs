@@ -40,6 +40,11 @@ struct Cli {
     /// WebSocket server port (default 8080).
     #[arg(long, default_value = "8080")]
     port: u16,
+
+    /// Path to folders-config.json. Defaults to cwd/folders-config.json.
+    /// Paths inside the file are resolved relative to the directory containing it.
+    #[arg(long)]
+    folders_config: Option<String>,
 }
 
 // ── Config types ─────────────────────────────────────────────────────────
@@ -69,16 +74,57 @@ fn default_model() -> String {
     "deepseek-v4-flash".to_string()
 }
 
+/// Resolve storage and workspace paths from config file or defaults.
+///
+/// 1. If `--folders-config <path>` given, load from that file.
+///    Paths inside are resolved relative to the directory containing the config.
+/// 2. Else if `cwd/folders-config.json` exists, load from it.
+/// 3. Else fallback to `cwd/data` and `cwd/project`.
+fn resolve_paths(
+    cwd: &std::path::Path,
+    config_path: Option<&str>,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config_dir: std::path::PathBuf;
+    let config: Option<iskin_types::FoldersConfig>;
+
+    if let Some(provided) = config_path {
+        let path = std::path::Path::new(provided);
+        config_dir = path.parent().unwrap_or(cwd).to_path_buf();
+        config = load_folders_config(path);
+    } else {
+        let default_path = cwd.join("folders-config.json");
+        if default_path.exists() {
+            config_dir = cwd.to_path_buf();
+            config = load_folders_config(&default_path);
+        } else {
+            config = None;
+            config_dir = cwd.to_path_buf();
+        }
+    }
+
+    match config {
+        Some(cfg) => (
+            config_dir.join(&cfg.storage_path),
+            config_dir.join(&cfg.workspace_path),
+        ),
+        None => (cwd.join("data"), cwd.join("project")),
+    }
+}
+
+fn load_folders_config(path: &std::path::Path) -> Option<iskin_types::FoldersConfig> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
 // ── main ─────────────────────────────────────────────────────────────────
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
 
-    // Resolve storage and workspace directories from cwd (fixed defaults).
+    // Resolve storage and workspace directories.
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let storage_path = cwd.join("data");
-    let workspace_path = cwd.join("project");
+    let (storage_path, workspace_path) = resolve_paths(&cwd, cli.folders_config.as_deref());
 
     // Set process-wide paths before anything else needs them.
     iskin_config::set_storage_path(storage_path.clone());

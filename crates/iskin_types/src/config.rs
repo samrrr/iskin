@@ -7,6 +7,21 @@
 //! M4.1: `WorkspacePaths` replaced by `FoldersConfig` (2 fields: storage_path,
 //! workspace_path) loaded from `bin/folders-config.json`.
 
+use serde::{Deserialize, Serialize};
+
+/// Directory layout configuration.
+///
+/// Loaded from `folders-config.json`. Both paths are resolved relative
+/// to the directory containing the config file. Overridable via
+/// `--folders-config <path>` CLI flag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoldersConfig {
+    /// Agent-owned state: sessions, plans, config, logs.
+    pub storage_path: String,
+    /// Session sandbox: where tools operate, cwd at startup.
+    pub workspace_path: String,
+}
+
 /// Default batch size for FactFeed — max facts injected per system message.
 const DEFAULT_FACT_FEED_BATCH_SIZE: usize = 10;
 /// Default tail bytes for FactFeed query-LLM window.

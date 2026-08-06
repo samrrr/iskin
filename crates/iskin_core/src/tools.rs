@@ -23,24 +23,24 @@ struct WriteFile;
 #[async_trait]
 impl ToolHandler for WriteFile {
     async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
-        let path = args["path"].as_str().ok_or("path is required")?;
+        let path_str = args["path"].as_str().ok_or("path is required")?;
         let content = args["content"].as_str().ok_or("content is required")?;
         let overwrite = args
             .get("overwrite")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if !overwrite && std::path::Path::new(path).exists() {
+        if !overwrite && std::path::Path::new(path_str).exists() {
             return Err("file exists and overwrite is false".into());
         }
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        if let Some(parent) = std::path::Path::new(path_str).parent() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        tokio::fs::write(path, content)
+        tokio::fs::write(path_str, content)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(format!("wrote {} bytes to {path}", content.len()))
+        Ok(format!("wrote {} bytes to {path_str}", content.len()))
     }
 }
 

@@ -4,7 +4,7 @@
 //! through the dialogue session, and verifies that the LLM responds
 //! and writes plan.md when `advance_from_0_to_next_stage` is triggered.
 //!
-//! ⚠️ Requires a real LLM API key in `data/config/api.json`.
+//! ⚠️ Requires a real LLM API key at `crates/iskin/data/config/api.json` —
 //!    Run from `crates/iskin/` (CARGO_MANIFEST_DIR).
 //!
 //! ```text
@@ -48,27 +48,46 @@ const DIALOGUE_SESSION_ID: &str = "dialogue";
 // Helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Path to the data directory used by the iskin binary.
-fn data_dir() -> PathBuf {
+/// Path to a temporary directory used for this test run.
+fn test_root() -> PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("data")
+    manifest.join("test_data")
+}
+
+fn storage_dir() -> PathBuf {
+    test_root().join("storage")
+}
+
+fn workspace_dir() -> PathBuf {
+    test_root().join("workspace")
 }
 
 /// Where plan.md is written by Stage 0 when `advance_from_0_to_next_stage`
-/// is called. Matches `write_plan_md` in `crates/iskin_core/src/stages/stage0.rs`.
+/// is called. Path matches `storage/state/plan/stage_0/plan.md`.
 fn plan_md_path() -> PathBuf {
-    data_dir()
+    storage_dir()
         .join("state")
         .join("plan")
         .join("stage_0")
         .join("plan.md")
 }
 
-/// Clean up any data left over from previous test runs.
-fn cleanup_plan_md() {
-    let path = plan_md_path();
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
+/// Write a foldrs-config.json so the binary uses our test paths.
+fn write_folders_config() {
+    let config = serde_json::json!({
+        "storage_path": storage_dir().to_string_lossy(),
+        "workspace_path": workspace_dir().to_string_lossy(),
+    });
+    let path = test_root().join("folders-config.json");
+    std::fs::create_dir_all(test_root()).ok();
+    std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+}
+
+/// Clean up test data from previous runs.
+fn cleanup_test_data() {
+    let root = test_root();
+    if root.exists() {
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -366,15 +385,29 @@ fn parse_port_from_stdout<R: Read>(reader: &mut BufReader<R>) -> u16 {
 #[test]
 #[ignore = "needs data/config/api.json with real API key; uses LLM tokens"]
 fn stage0_full_dialogue_flow() {
-    cleanup_plan_md();
+    cleanup_test_data();
+    write_folders_config();
+
+    // Copy API key into the test storage config dir.
+    let api_src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("data")
+        .join("config")
+        .join("api.json");
+    if api_src.exists() {
+        let api_dst = storage_dir().join("config");
+        std::fs::create_dir_all(&api_dst).ok();
+        std::fs::copy(&api_src, api_dst.join("api.json")).ok();
+    }
 
     // ── 1. Start iskin binary ──────────────────────────────────────
     eprintln!("=== Starting iskin on port {PORT} ===");
     let binary = env!("CARGO_BIN_EXE_iskin");
+    let folders_config_path = test_root().join("folders-config.json");
     let mut child = Command::new(binary)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .arg("--port")
         .arg(PORT.to_string())
+        .arg("--folders-config")
+        .arg(folders_config_path.to_string_lossy().to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -583,5 +616,5 @@ fn stage0_full_dialogue_flow() {
     let _ = child.wait();
 
     // ── 12. Cleanup ────────────────────────────────────────────────
-    cleanup_plan_md();
+    cleanup_test_data();
 }
