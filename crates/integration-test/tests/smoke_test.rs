@@ -94,6 +94,63 @@ async fn stage0_creates_dialogue_session() {
         "system prompt must mention 'stage'"
     );
 
+    // ── Send a user message and verify it appears immediately ───
+    let send_msg = serde_json::json!({"type":"send","session_id":"dialogue","text":"привет"});
+    ws.send(WsMsg::Text(send_msg.to_string().into()))
+        .await
+        .expect("send message");
+
+    // Give Stage0 one tick to process (push_and_persist is immediate).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Request transcript again — must now contain system + user.
+    let req2 = serde_json::json!({"type":"transcript","session_id":"dialogue"});
+    ws.send(WsMsg::Text(req2.to_string().into()))
+        .await
+        .expect("transcript2 send");
+
+    let frame2 = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("timeout2")
+        .expect("closed2")
+        .expect("error2");
+    let transcript2: JsonValue = match frame2 {
+        WsMsg::Text(t) => serde_json::from_str(&t).expect("json2"),
+        other => panic!("expected text, got: {other:?}"),
+    };
+
+    let entries2 = transcript2["entries"]
+        .as_array()
+        .expect("entries2 must be array");
+
+    eprintln!("Transcript entries after user message:");
+    for (i, entry) in entries2.iter().enumerate() {
+        let vt = entry["variant"]["type"].as_str().unwrap_or("?");
+        let body = entry["variant"]["text"]
+            .as_str()
+            .unwrap_or(&entry["variant"]["message"]
+                .as_str()
+                .unwrap_or("-"));
+        eprintln!("  [{i}] {vt}: {body}");
+    }
+
+    // Must have at least 2 entries: system + user.
+    assert!(
+        entries2.len() >= 2,
+        "expected at least 2 entries (system + user), got {}: {:?}",
+        entries2.len(),
+        entries2.iter().map(|e| e["variant"]["type"].as_str().unwrap_or("?")).collect::<Vec<_>>()
+    );
+
+    // Second entry must be the user message.
+    let user_type = entries2[1]["variant"]["type"].as_str().unwrap();
+    assert_eq!(user_type, "user", "entry 1 must be user, got: {user_type}");
+
+    let user_text = entries2[1]["variant"]["text"].as_str().unwrap();
+    assert_eq!(user_text, "привет", "user text must match");
+
+    eprintln!("✓ user message 'привет' appears in transcript immediately");
+
     let _ = ws.close(None).await;
     guard.kill_and_wait();
 }
