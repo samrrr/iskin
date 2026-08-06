@@ -1,11 +1,11 @@
-//! report_to_user tool — sends a message to the user.
+//! message_to_user tool — sends a message to the user.
 
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
 
 pub fn definition() -> Tool {
     Tool {
-        name: "report_to_user".into(),
+        name: "message_to_user".into(),
         description: "Send a message to the user. Set wait=true when you need an answer, \
                      wait=false when you are just informing and will continue working."
             .into(),

@@ -609,7 +609,7 @@ impl Session {
                     // Only emit role: "tool" when tool_call_id links back to
                     // a preceding assistant message with tool_calls (real
                     // function calling).  Metadata-only ToolResult entries
-                    // (tool_call_id: None, e.g. implicit report_to_user)
+                    // (tool_call_id: None, e.g. implicit message_to_user)
                     // are skipped here — they stay in the in-memory transcript
                     // but don't break the API message structure.
                     let Some(ref tcid) = tool_call_id else {
@@ -1893,7 +1893,7 @@ pub fn expand_tools(template: &str) -> String {
 /// Rules:
 /// - LLM response with tool_calls → execute each tool.
 /// - Only the LAST tool decides stop/continue (via should_stop).
-/// - LLM response with no tool_calls → treat as implicit report_to_user, stop.
+/// - LLM response with no tool_calls → treat as implicit message_to_user, stop.
 /// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
 pub async fn run_one_step(
     session_ptr: &Arc<RwLock<Session>>,
@@ -2008,7 +2008,7 @@ pub async fn run_one_step(
         response.tool_calls.len()
     );
 
-    // 5. Process tool_calls or implicit report_to_user.
+    // 5. Process tool_calls or implicit message_to_user.
     if !response.tool_calls.is_empty() {
         // LLM called tools — execute each one.
         let mut last_should_stop = false;
@@ -2089,7 +2089,7 @@ pub async fn run_one_step(
                                     "advance_from_0_to_next_stage" | "implementation_complete" => {
                                         true
                                     }
-                                    "report_to_user" => {
+                                    "message_to_user" => {
                                         // Heuristic: if wait is true → stop; if false → continue.
                                         args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)
                                     }

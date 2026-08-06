@@ -1030,7 +1030,7 @@ mod tests {
                         "id": "call_abc123",
                         "type": "function",
                         "function": {
-                            "name": "report_to_user",
+                            "name": "message_to_user",
                             "arguments": "{\"message\":\"Hello!\",\"wait\":true}"
                         }
                     }]
@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(response.tool_calls.len(), 1);
         assert_eq!(response.tool_calls[0].id, "call_abc123");
         assert_eq!(response.tool_calls[0].call_type, "function");
-        assert_eq!(response.tool_calls[0].function.name, "report_to_user");
+        assert_eq!(response.tool_calls[0].function.name, "message_to_user");
         assert_eq!(
             response.tool_calls[0].function.arguments,
             "{\"message\":\"Hello!\",\"wait\":true}"
@@ -1129,7 +1129,7 @@ mod tests {
         let tools = serde_json::json!([{
             "type": "function",
             "function": {
-                "name": "report_to_user",
+                "name": "message_to_user",
                 "description": "Send a message to the user.",
                 "parameters": {
                     "type": "object",
@@ -1154,8 +1154,8 @@ mod tests {
             "request should include tools field"
         );
         assert!(
-            json.contains("\"report_to_user\""),
-            "tools should include report_to_user"
+            json.contains("\"message_to_user\""),
+            "tools should include message_to_user"
         );
     }
 }

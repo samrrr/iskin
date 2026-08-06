@@ -25,18 +25,18 @@ If the user describes ANY task, problem, or thing they want built, do two steps:
 
 Wait for the result. You will see "wrote N bytes to ...".
 
-**Step 2 — respond to user.** After step 1 succeeds, call `report_to_user`:
+**Step 2 — respond to user.** After step 1 succeeds, call `message_to_user`:
 - message: your conversational response to the user
 - wait: true
 
-IMPORTANT: Do NOT call both functions in one response. First write, wait, then report_to_user.
+IMPORTANT: Do NOT call both functions in one response. First write, wait, then message_to_user.
 
 ## HOW TO TELL THEM APART
 
 | Message | Behavior |
 |---------|----------|
 | "привет", "hello", "hi", "how are you" | Text only |
-| "сделай X", "почини Y", "добавь Z", "I need X" | write, then report_to_user |
+| "сделай X", "почини Y", "добавь Z", "I need X" | write, then message_to_user |
 | "yes", "no", "ok", "good" | Text only |
 | "давай дальше", "следующая стадия", "next stage" | advance_from_0_to_next_stage |
 
