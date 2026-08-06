@@ -1,7 +1,7 @@
 //! advance_from_0_to_next_stage tool — transitions from Stage 0 to Stage 1.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{Tool, ToolHandler};
 
 pub fn definition() -> Tool {
     Tool {
@@ -10,12 +10,7 @@ pub fn definition() -> Tool {
                      Call this when the user indicates they are satisfied with the plan. \
                      The current plan.md will be saved and execution will proceed to the next stage."
             .into(),
-        arguments: vec![ToolArgument {
-            name: "summary".into(),
-            kind: ArgumentKind::String,
-            required: false,
-            description: "Brief summary of the plan being advanced".to_string(),
-        }],
+        arguments: vec![],
         handler: Box::new(AdvanceFrom0ToNextStageHandler),
     }
 }
