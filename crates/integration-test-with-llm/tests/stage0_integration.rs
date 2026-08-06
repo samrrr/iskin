@@ -30,7 +30,7 @@ use serde_json::Value as JsonValue;
 const TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Poll interval when waiting for file / transcript changes.
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const _POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// After sending a message, wait this long before checking
 /// results (LLM needs time to process).
@@ -38,7 +38,7 @@ const LLM_RESPONSE_WAIT: Duration = Duration::from_secs(20);
 
 /// After sending advance message, wait up to this long for
 /// plan.md to appear.
-const PLAN_MD_TIMEOUT: Duration = Duration::from_secs(60);
+const _PLAN_MD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The session id used by Stage 0 dialogue.
 const DIALOGUE_SESSION_ID: &str = "dialogue";

@@ -56,6 +56,7 @@ impl LlmCaller for MockLlmCaller {
 }
 
 /// LLM caller that always produces an error.
+#[allow(dead_code)]
 pub(crate) struct MockLlmCallerError;
 
 #[async_trait::async_trait]
@@ -66,10 +67,12 @@ impl LlmCaller for MockLlmCallerError {
 }
 
 /// Tool executor that records every action and returns a fixed ok result.
+#[allow(dead_code)]
 pub(crate) struct MockToolExecutor {
     calls: Vec<Action>,
 }
 
+#[allow(dead_code)]
 impl MockToolExecutor {
     pub(crate) fn new() -> Self {
         Self { calls: Vec::new() }

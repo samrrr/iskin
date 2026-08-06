@@ -248,8 +248,6 @@ impl Stage for Stage0 {
 mod tests {
     use super::*;
     use crate::test_support::MockLlmCaller;
-    use iskin_types::SessionState as StreamSessionState;
-    use iskin_types::ToolRegistry;
     use std::sync::OnceLock;
 
     use tokio::sync::mpsc;

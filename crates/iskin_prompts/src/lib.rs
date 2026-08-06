@@ -198,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn test_all_placeholders_replaced() {
         let rendered_prompts = [
             render_ingress_prompt("some message"),
