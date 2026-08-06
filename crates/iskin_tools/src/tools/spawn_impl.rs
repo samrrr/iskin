@@ -1,4 +1,4 @@
-//! spawn_impl tool — spawns an implementation sub-agent.
+//! spawn_impl tool -- spawns an implementation sub-agent.
 
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument};
 

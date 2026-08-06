@@ -1,4 +1,4 @@
-//! send_message tool — sends a message to another session.
+//! send_message tool -- sends a message to another session.
 
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument};
 

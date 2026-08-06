@@ -1,4 +1,4 @@
-//! `AutoSaveTranscript` — a `Transcript` wrapper that persists to disk
+//! `AutoSaveTranscript` -- a `Transcript` wrapper that persists to disk
 //! on every `push`. Eliminates manual `persist_transcript(...)` calls.
 
 use std::ops::{Deref, DerefMut};
@@ -44,7 +44,7 @@ impl AutoSaveTranscript {
     }
 
     /// Push a message AND persist the transcript to disk (unless
-    /// `stream_id` is empty — e.g. for jobs with no stream).
+    /// `stream_id` is empty -- e.g. for jobs with no stream).
     pub fn push(&mut self, variant: MessageVariant) -> u64 {
         let idx = self.transcript.push(variant);
         if !self.stream_id.is_empty() {

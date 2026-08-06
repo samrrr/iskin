@@ -1,4 +1,4 @@
-//! iskin_session — session persistence and transcript management.
+//! iskin_session -- session persistence and transcript management.
 //!
 //! Owns the Session model, Transcript, persistence logic, and the
 //! SessionRegistry. Depends on iskin_types for shared domain types
@@ -18,7 +18,7 @@ pub use transcript::Transcript;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::RwLock;
 
-/// Global session registry — all active sessions live here.
+/// Global session registry -- all active sessions live here.
 /// Initialised on first access. Thread-safe via tokio::sync::RwLock.
 pub static SESSIONS: LazyLock<Arc<RwLock<SessionRegistry>>> =
     LazyLock::new(|| Arc::new(RwLock::new(SessionRegistry::new())));

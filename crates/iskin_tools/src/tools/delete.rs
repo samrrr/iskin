@@ -1,4 +1,4 @@
-//! delete tool — deletes a file.
+//! delete tool -- deletes a file.
 
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};

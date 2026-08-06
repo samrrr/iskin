@@ -1,4 +1,4 @@
-//! write tool — writes content to a file.
+//! write tool -- writes content to a file.
 
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};

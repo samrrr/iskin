@@ -4,7 +4,7 @@
 //! through the dialogue session, and verifies that the LLM responds
 //! and writes plan.md when `advance_from_0_to_next_stage` is triggered.
 //!
-//! ⚠️ Requires a real LLM API key at `crates/iskin/data/config/api.json` —
+//! ⚠️ Requires a real LLM API key at `crates/iskin/data/config/api.json` --
 //!    Run from `crates/iskin/` (CARGO_MANIFEST_DIR).
 //!
 //! ```text
@@ -27,7 +27,7 @@ use serde_json::Value as JsonValue;
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Total test timeout — 3 minutes to allow multiple LLM calls.
+/// Total test timeout -- 3 minutes to allow multiple LLM calls.
 const TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Poll interval when waiting for file / transcript changes.
@@ -123,7 +123,7 @@ fn connect_ws(port: u16) -> TcpStream {
         .flush()
         .unwrap_or_else(|e| panic!("WS handshake flush: {e}"));
 
-    // Read response — expect HTTP 101 Switching Protocols.
+    // Read response -- expect HTTP 101 Switching Protocols.
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut response_line = String::new();
     reader
@@ -263,7 +263,7 @@ fn ws_recv_text(stream: &mut TcpStream) -> Option<String> {
                 return None;
             }
             0x9 => {
-                // Ping — respond with pong.
+                // Ping -- respond with pong.
                 let mut pong = vec![0x8au8]; // FIN + Pong opcode
                 if payload_len < 126 {
                     pong.push(payload_len as u8);
@@ -280,10 +280,10 @@ fn ws_recv_text(stream: &mut TcpStream) -> Option<String> {
                 // Continue reading.
             }
             0xa => {
-                // Pong — ignore.
+                // Pong -- ignore.
             }
             _ => {
-                // Unknown — skip.
+                // Unknown -- skip.
             }
         }
     }
@@ -374,7 +374,7 @@ fn parse_port_from_stdout<R: Read, E: Read + Send + 'static>(
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) => {
-                // EOF — stdout closed.
+                // EOF -- stdout closed.
                 thread::sleep(Duration::from_millis(500));
                 // Give stderr thread time to collect.
                 thread::sleep(Duration::from_millis(200));
@@ -451,7 +451,7 @@ fn stage0_full_dialogue_flow() {
     // Pre-check: port must be free before we spawn.
     assert!(
         common::port_is_free(port),
-        "port {port} is already occupied — cannot start iskin"
+        "port {port} is already occupied -- cannot start iskin"
     );
 
     let binary = common::iskin_binary();
@@ -472,7 +472,7 @@ fn stage0_full_dialogue_flow() {
             )
         });
 
-    // Wrap in RAII guard — process WILL be killed on drop, even on panic.
+    // Wrap in RAII guard -- process WILL be killed on drop, even on panic.
     let mut child_guard = common::ChildGuard::new(child);
     let child = child_guard.child_mut();
 
@@ -525,7 +525,7 @@ fn stage0_full_dialogue_flow() {
 
     // NOTE: At this point, the dialogue session may or may not be visible
     // in the sessions list yet (Stage0 creates it on first tick). We'll
-    // proceed anyway — sending messages will trigger session creation.
+    // proceed anyway -- sending messages will trigger session creation.
 
     // ── 5. Send first user message: "привет" (casual greeting) ──
     let msg1 = json_send("привет");
@@ -556,7 +556,7 @@ fn stage0_full_dialogue_flow() {
     eprintln!("=== Waiting for LLM to respond to message 2 ===");
     thread::sleep(LLM_RESPONSE_WAIT);
 
-    // plan.md SHOULD now exist — "сделай Hello World" is a real requirement.
+    // plan.md SHOULD now exist -- "сделай Hello World" is a real requirement.
     assert!(
         plan_path.exists(),
         "plan.md does NOT exist at {} after requirement 'сделай Hello World на Rust'! \
@@ -587,7 +587,7 @@ fn stage0_full_dialogue_flow() {
 
     assert!(
         !plan_content.trim().is_empty(),
-        "plan.md is empty — LLM should have written conversation content"
+        "plan.md is empty -- LLM should have written conversation content"
     );
 
     // Plan should contain the requirement from message 2.
@@ -604,7 +604,7 @@ fn stage0_full_dialogue_flow() {
     );
     eprintln!("=== Stage 0 integration test PASSED ===");
 
-    // ── 9. Stderr was consumed by parse_port_from_stdout — see its log above.
+    // ── 9. Stderr was consumed by parse_port_from_stdout -- see its log above.
 
     // ── 10. Kill the server ────────────────────────────────────────
     eprintln!("=== Killing iskin process ===");

@@ -1,4 +1,4 @@
-//! Tool definitions — one module per tool, each exporting a `definition() -> Tool`.
+//! Tool definitions -- one module per tool, each exporting a `definition() -> Tool`.
 //!
 //! Tool handlers and their LLM-facing definitions live together:
 //! the handler knows how to execute, the definition says what the LLM sees.

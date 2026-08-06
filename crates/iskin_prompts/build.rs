@@ -27,7 +27,7 @@ fn main() {
 
     for (name, value) in &consts {
         if is_tool_related_prompt(value) && !value.contains("{TOOLS}") {
-            // Emit a compile error — this prompt appears to be tool-related
+            // Emit a compile error -- this prompt appears to be tool-related
             // but is missing the {TOOLS} placeholder.
             panic!(
                 "BUILD ERROR: prompt constant `{name}` appears to reference \
@@ -73,7 +73,7 @@ fn extract_pub_consts(source: &str) -> Vec<(String, String)> {
         };
         let name = after_pub[..colon].trim().to_string();
 
-        // Find the string value — look for `= r#"` or `= "`.
+        // Find the string value -- look for `= r#"` or `= "`.
         let after_colon = &after_pub[colon + 1..];
         let equals = match after_colon.find('=') {
             Some(i) => i,
@@ -90,7 +90,7 @@ fn extract_pub_consts(source: &str) -> Vec<(String, String)> {
         } else if after_equals.starts_with('"') {
             extract_regular_string(after_equals)
         } else {
-            // Not a string constant — skip.
+            // Not a string constant -- skip.
             (None, 1)
         };
 
@@ -131,7 +131,7 @@ fn extract_regular_string(input: &str) -> (Option<String>, usize) {
     while i < chars.len() {
         match chars[i] {
             '\\' => {
-                // Escaped char — skip the backslash and the next char.
+                // Escaped char -- skip the backslash and the next char.
                 i += 2;
             }
             '"' => {

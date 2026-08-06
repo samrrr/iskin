@@ -1,8 +1,8 @@
-//! Integration test for iskin_logger — verifies file output, multi-level
+//! Integration test for iskin_logger -- verifies file output, multi-level
 //! logging, and the uninitialised fallback path.
 //!
 //! The logger is a process-global singleton (OnceLock), so all test logic
-//! touching `init` must run in one `#[test]` function — parallel tests
+//! touching `init` must run in one `#[test]` function -- parallel tests
 //! would race on `init` (same approach as iskin_logger's own unit tests).
 
 use std::io::Read;
@@ -107,7 +107,7 @@ fn integration_logger_full_lifecycle() {
     assert!(contents2.contains("\"second batch message\""));
     assert!(contents2.contains("\"another error 42\""));
 
-    // Lines are newline-separated — expect all 7 post-init entries.
+    // Lines are newline-separated -- expect all 7 post-init entries.
     let lines: Vec<&str> = contents2.lines().collect();
     assert_eq!(
         lines.len(),
@@ -154,11 +154,11 @@ fn integration_logger_full_lifecycle() {
     //
     // A write-and-flush logger must survive process crashes. Write a
     // final error ("crash reason") and open the file with a fresh
-    // handle — the same view a post-mortem inspector would get after
+    // handle -- the same view a post-mortem inspector would get after
     // std::process::exit killed the process.
     log!(Level::Critical, "crash: out of memory in allocator");
 
-    // Fresh read — no cached descriptor, no drop/close of the logger.
+    // Fresh read -- no cached descriptor, no drop/close of the logger.
     let mut postmortem = String::new();
     std::fs::File::open(path)
         .unwrap()

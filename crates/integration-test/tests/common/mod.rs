@@ -1,15 +1,15 @@
 //! Shared test harness for iskin integration tests.
 //!
 //! Provides:
-//! - `ProcessGuard` — RAII wrapper that kills the iskin process on drop,
+//! - `ProcessGuard` -- RAII wrapper that kills the iskin process on drop,
 //!   even if the test panics. Guarantees no hanging processes.
-//! - `ChildGuard` — lightweight RAII wrapper for pre-spawned children.
-//! - `find_free_port()` — OS-assigned free port.
-//! - `port_is_free()` — explicit availability check.
-//! - `iskin_binary()` — locate the compiled iskin binary.
+//! - `ChildGuard` -- lightweight RAII wrapper for pre-spawned children.
+//! - `find_free_port()` -- OS-assigned free port.
+//! - `port_is_free()` -- explicit availability check.
+//! - `iskin_binary()` -- locate the compiled iskin binary.
 //!
 //! This module is shared across multiple test files. Not all symbols are
-//! used in every file — dead_code warnings are suppressed at module level.
+//! used in every file -- dead_code warnings are suppressed at module level.
 
 #![allow(dead_code)]
 
@@ -119,7 +119,7 @@ pub fn wait_for_port(port: u16, timeout: Duration) -> bool {
 pub struct ProcessGuard {
     child: Child,
     port: u16,
-    /// Temp directory containing data/config/api.json — cleaned up on drop.
+    /// Temp directory containing data/config/api.json -- cleaned up on drop.
     _temp: tempfile::TempDir,
 }
 
@@ -140,7 +140,7 @@ impl ProcessGuard {
     pub fn start_with_llm_base(port: u16, api_json: &str, llm_base_url: Option<&str>) -> Self {
         assert!(
             port_is_free(port),
-            "port {port} is already occupied — cannot start iskin"
+            "port {port} is already occupied -- cannot start iskin"
         );
 
         // Create temp dir with data/config/api.json.

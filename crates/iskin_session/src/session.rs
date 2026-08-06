@@ -1,4 +1,4 @@
-//! Session model — persistent, resumable reasoning unit.
+//! Session model -- persistent, resumable reasoning unit.
 //!
 //! Replaces the flat `Transcript` with a structured message log where every
 //! entry carries a monotonic index, explicit variant, and a rich timestamp.
@@ -19,7 +19,7 @@ use iskin_types::SessionState;
 use crate::transcript::Transcript;
 
 /// Crude token estimator: bytes ÷ 4 ≈ tokens.
-/// Used for compaction decisions — exact token count is not required.
+/// Used for compaction decisions -- exact token count is not required.
 const BYTES_PER_TOKEN_ESTIMATE: usize = 4;
 
 // ── ID ──────────────────────────────────────────────────────────────
@@ -29,7 +29,7 @@ pub struct SessionId(pub String);
 
 // ── SessionKind ─────────────────────────────────────────────────────
 
-/// Opaque session type tag — defined by the creating stage.
+/// Opaque session type tag -- defined by the creating stage.
 /// The registry does not know its meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionKind(String);
@@ -71,7 +71,7 @@ pub struct SessionConfig {
 
 // ── Session ─────────────────────────────────────────────────────────
 
-/// Runtime state for a session — pending messages and worker flag.
+/// Runtime state for a session -- pending messages and worker flag.
 ///
 /// Kept under a single `Mutex<RunState>` per session.
 #[derive(Debug, Default)]
@@ -82,7 +82,7 @@ pub struct RunState {
 
 /// A session is the data you send to the LLM, plus its on-disk transcript.
 ///
-/// REPLACEMENT for Transcript — Session owns message index + persistence paths.
+/// REPLACEMENT for Transcript -- Session owns message index + persistence paths.
 ///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
@@ -104,7 +104,7 @@ pub struct Session {
     // ── Runtime state ──
     pub run_state: tokio::sync::Mutex<RunState>,
 
-    /// Resolved tool list string — set after the first LLM call so
+    /// Resolved tool list string -- set after the first LLM call so
     /// `resolved_system_prompt()` can show the actual tools the LLM sees.
     /// Empty until the first `run_one_step` populates it.
     pub resolved_tools: String,
@@ -131,7 +131,7 @@ impl Clone for Session {
 
 // ── Message ─────────────────────────────────────────────────────────
 
-/// One entry in a session log — replaces the old `TranscriptEntry`.
+/// One entry in a session log -- replaces the old `TranscriptEntry`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     /// Monotonic, unique per-session index (from `next_message_index`).
@@ -149,7 +149,7 @@ impl Message {
         }
     }
 
-    /// Render the message for the LLM prompt — role prefix + content.
+    /// Render the message for the LLM prompt -- role prefix + content.
     pub fn render(&self) -> String {
         let prefix = self.variant.role_prefix();
         let body = self.variant.body();
@@ -177,7 +177,7 @@ pub enum MessageVariant {
         tool_calls: Vec<ToolCall>,
     },
 
-    /// Model responded with plain text — no tools called.
+    /// Model responded with plain text -- no tools called.
     /// In conversation sessions this is the reply to the user.
     /// In worker sessions it may be an internal note for the model itself.
     ModelMessage { text: String },
@@ -191,7 +191,7 @@ pub enum MessageVariant {
     /// - First message of transcript-N.json (N > 0): compaction summary
     ///   of everything above the keep limit.
     ///
-    /// No special metadata — the transcript file index IS the compaction marker.
+    /// No special metadata -- the transcript file index IS the compaction marker.
     Compaction { text: String },
 
     /// One or more facts injected by the memory layer (selector).
@@ -199,7 +199,7 @@ pub enum MessageVariant {
     /// individual fact-insertion noise.
     Facts { items: Vec<FactItem> },
 
-    /// Result of a tool execution — ok or error.
+    /// Result of a tool execution -- ok or error.
     ///
     /// `ok: false` means the tool call was REJECTED before execution:
     /// - Unknown tool name
@@ -217,7 +217,7 @@ pub enum MessageVariant {
         /// of why the tool call was rejected.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// Runtime flag — set by tool logic, NOT serialised into transcript.
+        /// Runtime flag -- set by tool logic, NOT serialised into transcript.
         /// Only the LAST tool in a batch is checked.
         #[serde(skip, default)]
         should_stop: bool,
@@ -230,7 +230,7 @@ pub enum MessageVariant {
 }
 
 impl MessageVariant {
-    /// Model responded with plain text — no tools called.
+    /// Model responded with plain text -- no tools called.
     pub fn model_message(text: impl Into<String>) -> Self {
         MessageVariant::ModelMessage { text: text.into() }
     }
@@ -431,7 +431,7 @@ impl Session {
     /// Push a message variant and persist the session to disk immediately.
     ///
     /// Every message added to the transcript is written to disk on the spot.
-    /// No deferred saves — what you push is durable before the call returns.
+    /// No deferred saves -- what you push is durable before the call returns.
     pub fn push_and_persist(&mut self, variant: MessageVariant) -> io::Result<u64> {
         let index = self.push(variant);
         persist_session_to_disk(self, iskin_config::storage_path())?;
@@ -441,7 +441,7 @@ impl Session {
     /// Enqueue a message variant into the pending messages queue.
     /// Used to deliver inbound user messages to the session's inbox.
     pub fn enqueue_message(&self, variant: MessageVariant) {
-        // Use try_lock — in practice the RunState mutex is never
+        // Use try_lock -- in practice the RunState mutex is never
         // contended because it's only locked briefly for push/drain.
         let mut state = self.run_state.try_lock().expect("run_state contended");
         state.pending_messages.push(variant);
@@ -529,7 +529,7 @@ impl Session {
                     });
                 }
                 MessageVariant::ModelThinking { text } => {
-                    // Don't emit — just hold for the next Assistant message.
+                    // Don't emit -- just hold for the next Assistant message.
                     pending_thinking = Some(text.clone());
                 }
                 MessageVariant::Facts { items } => {
@@ -650,7 +650,7 @@ impl Session {
     /// Approximate number of tokens consumed by all messages.
     ///
     /// Uses a crude bytes-based estimate: tokens ≈ bytes / 4.
-    /// Exact token count is not required — this is a heuristic for
+    /// Exact token count is not required -- this is a heuristic for
     /// triggering compaction decisions.
     pub fn messages_token_estimate(&self) -> usize {
         self.messages
@@ -728,14 +728,14 @@ pub fn default_compaction_text(layout: &CompactionLayout) -> String {
         "session start".to_string()
     } else {
         format!(
-            "Compacted {} messages (indices 0–{}). Transcript continues at message {}.",
+            "Compacted {} messages (indices 0-{}). Transcript continues at message {}.",
             layout.compacted_count, layout.last_compacted_index, layout.first_kept_index
         )
     }
 }
 
 /// Build a new [`Session`] from a compaction layout and summary text.
-/// Internal helper — callers use [`compact_session`] or
+/// Internal helper -- callers use [`compact_session`] or
 /// [`compact_session_with_text`].
 fn build_compacted_session(
     session: &Session,
@@ -788,7 +788,7 @@ fn build_compacted_session(
 /// - All other fields (id, kind, state, system_prompt, pinned_data,
 ///   next_message_index) preserved from the original
 ///
-/// The old transcript file on disk is NOT touched — it becomes
+/// The old transcript file on disk is NOT touched -- it becomes
 /// immutable history.
 pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session {
     let layout = compute_compaction_layout(session, keep_recent_tokens);
@@ -799,7 +799,7 @@ pub fn compact_session(session: &Session, keep_recent_tokens: usize) -> Session 
 /// Like [`compact_session`], but with caller-provided compaction summary
 /// text (e.g. LLM-generated).
 ///
-/// The caller is responsible for generating the summary — typically via
+/// The caller is responsible for generating the summary -- typically via
 /// an explicit LLM call with a summarization prompt over the compacted
 /// messages (see [`compute_compaction_layout`] to identify them).
 pub fn compact_session_with_text(
@@ -826,7 +826,7 @@ pub fn session_needs_compaction(session: &Session, max_context_tokens: usize) ->
 
 // ── Session index (on-disk metadata) ─────────────────────────────━
 
-/// Serialised form of `index.json` — the on-disk metadata for a session.
+/// Serialised form of `index.json` -- the on-disk metadata for a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionIndex {
     kind: SessionKind,
@@ -855,7 +855,7 @@ impl SessionRegistry {
 
     /// Scan `{base_path}/sessions/` and load every session found on disk into
     /// the registry. Only the latest `transcript-NNN.json` is loaded into
-    /// memory — full history stays on disk.
+    /// memory -- full history stays on disk.
     ///
     /// Returns an empty registry if no sessions directory exists, or a
     /// registry populated with all valid sessions found on disk.
@@ -866,7 +866,7 @@ impl SessionRegistry {
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                // No sessions directory yet — return empty registry.
+                // No sessions directory yet -- return empty registry.
                 return Ok(registry);
             }
             Err(err) => return Err(err),
@@ -896,14 +896,14 @@ impl SessionRegistry {
             let index_json = match std::fs::read_to_string(&index_path) {
                 Ok(json) => json,
                 Err(_) => {
-                    // No readable index.json — skip this session.
+                    // No readable index.json -- skip this session.
                     continue;
                 }
             };
             let index: SessionIndex = match serde_json::from_str(&index_json) {
                 Ok(idx) => idx,
                 Err(_) => {
-                    // Invalid index.json — skip this session.
+                    // Invalid index.json -- skip this session.
                     continue;
                 }
             };
@@ -916,7 +916,7 @@ impl SessionRegistry {
             let messages = match load_transcript_file(&transcript_path) {
                 Ok(msgs) => msgs,
                 Err(_) => {
-                    // Could not load transcript — skip this session.
+                    // Could not load transcript -- skip this session.
                     continue;
                 }
             };
@@ -954,7 +954,7 @@ impl SessionRegistry {
         let session_dir = sessions_dir.join(&session_id.0);
         let archive_dir = sessions_dir.join("archive").join(&session_id.0);
 
-        // Remove from in-memory registry first — if the move fails, the
+        // Remove from in-memory registry first -- if the move fails, the
         // session is still on disk and can be re-loaded.
         self.sessions.remove(session_id);
 
@@ -1027,7 +1027,7 @@ impl SessionRegistry {
 
     /// Atomically replace a session in the registry with a new value.
     ///
-    /// Uses `*lock = new_session` — the Arc pointer stays, the inner
+    /// Uses `*lock = new_session` -- the Arc pointer stays, the inner
     /// Session is replaced. All holders see the new data on their next
     /// `read()`.
     ///
@@ -1153,7 +1153,7 @@ fn load_transcript_file(path: &Path) -> io::Result<Vec<Message>> {
 /// Write the full session transcript to disk: `index.json` + the latest
 /// `transcript-NNN.json`.
 ///
-/// Format: `{ "messages": [...] }` — a single JSON document.
+/// Format: `{ "messages": [...] }` -- a single JSON document.
 /// Creates the session directory and parent dirs as needed.
 /// Persist a session to `{base_path}/sessions/{id}/`.
 /// Writes `index.json` and the latest `transcript-NNN.json`.
@@ -1292,7 +1292,7 @@ mod tests {
         assert!(removed.is_some());
         assert!(reg.get(&SessionId("s1".into())).is_none());
 
-        // ptr still valid — Arc strong count > 0
+        // ptr still valid -- Arc strong count > 0
         drop(ptr);
     }
 
@@ -1476,7 +1476,7 @@ mod tests {
         }
         assert_eq!(session.transcript_file_index, 0);
 
-        let compacted = compact_session(&session, 1000); // tiny keep budget — will compact
+        let compacted = compact_session(&session, 1000); // tiny keep budget -- will compact
 
         // transcript_file_index incremented.
         assert_eq!(compacted.transcript_file_index, 1);
@@ -1601,7 +1601,7 @@ mod tests {
         // keep_recent_tokens high enough not to compact.
         let compacted = compact_session(&session, 100_000);
 
-        // No messages compacted — keep_from_idx stays at 0.
+        // No messages compacted -- keep_from_idx stays at 0.
         // But the Compaction marker is still prepended.
         assert_eq!(compacted.messages.len(), 2); // compaction marker + original
         assert!(matches!(
@@ -1656,7 +1656,7 @@ mod tests {
             std::fs::read_to_string(data_dir.join("sessions/roundtrip/index.json")).unwrap();
         assert!(index_json.contains("transcript-001.json"));
 
-        // Reload from disk — should load the latest (compacted) version.
+        // Reload from disk -- should load the latest (compacted) version.
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
         let loaded = registry.get(&SessionId("roundtrip".into())).expect("get");
@@ -1711,7 +1711,7 @@ mod tests {
         }
         registry.insert(session);
 
-        // Call compact_sync from within a tokio async task — must not panic.
+        // Call compact_sync from within a tokio async task -- must not panic.
         let did_compact = registry.compact_sync(&SessionId("big".into()), 100);
         assert!(did_compact, "compact_sync should succeed");
 
@@ -1758,7 +1758,7 @@ pub async fn run_one_step(
         sid
     );
 
-    // 0. Consume pending_messages as signal — messages already in
+    // 0. Consume pending_messages as signal -- messages already in
     //    transcript via push_and_persist in Stage0::tick().
     let had_pending = {
         let session = session_ptr.read().await;
@@ -1852,7 +1852,7 @@ pub async fn run_one_step(
 
     // 5. Process tool_calls or implicit message_to_user.
     if !response.tool_calls.is_empty() {
-        // LLM called tools — execute each one.
+        // LLM called tools -- execute each one.
         let mut last_should_stop = false;
 
         {
@@ -1864,7 +1864,7 @@ pub async fn run_one_step(
                     session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
             }
 
-            // Model response with tool calls — no reasoning_content (already in ModelThinking).
+            // Model response with tool calls -- no reasoning_content (already in ModelThinking).
             let _ = session.push_and_persist(MessageVariant::model_tool_calls(
                 response.text.clone(),
                 response.tool_calls.clone(),
@@ -1906,7 +1906,7 @@ pub async fn run_one_step(
                         Err(iskin_types::tool::ValidationError::new(
                             iskin_types::tool::ValidationStage::ToolExists,
                             format!(
-                                "plan.md not found at {} — no plan to advance",
+                                "plan.md not found at {} -- no plan to advance",
                                 plan_path.display()
                             ),
                         ))
@@ -1930,7 +1930,7 @@ pub async fn run_one_step(
                                     tool_name.as_str(),
                                     "advance_from_0_to_next_stage" | "implementation_complete"
                                 );
-                                // Set last_should_stop — only the last tool matters.
+                                // Set last_should_stop -- only the last tool matters.
                                 last_should_stop = should_stop;
 
                                 // Notify the callback AFTER successful validation.
@@ -1983,13 +1983,13 @@ pub async fn run_one_step(
 
         should_continue
     } else {
-        // No explicit tool calls — LLM responded with text only.
+        // No explicit tool calls -- LLM responded with text only.
         iskin_logger::log!(
             iskin_logger::Level::Debug,
             "[session {}] text response (no tool_calls), stopping",
             sid
         );
-        // Push the response and stop — no ToolResult marker needed
+        // Push the response and stop -- no ToolResult marker needed
         // (ToolResult was a text-detection hack; function calling obsoletes it).
         let mut session = session_ptr.write().await;
 
@@ -1998,7 +1998,7 @@ pub async fn run_one_step(
             let _ = session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
         }
 
-        // Model text response — no reasoning_content (already in ModelThinking).
+        // Model text response -- no reasoning_content (already in ModelThinking).
         let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
 
         let new_pending = {
@@ -2019,7 +2019,7 @@ pub async fn run_one_step(
 /// Run the session in a loop until it stops.
 ///
 /// Calls `run_one_step` repeatedly. After each stop, checks for
-/// newly arrived messages — continues if found.
+/// newly arrived messages -- continues if found.
 #[allow(clippy::type_complexity)]
 pub async fn spawn_session_worker(
     session_ptr: Arc<RwLock<Session>>,

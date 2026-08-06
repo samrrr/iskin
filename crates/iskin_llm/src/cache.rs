@@ -1,4 +1,4 @@
-//! iskin_llm::cache — transparent LLM call cache, SQLite-backed.
+//! iskin_llm::cache -- transparent LLM call cache, SQLite-backed.
 //!
 //! Wraps any [`LlmCaller`](iskin_types::traits::LlmCaller). On cache hit
 //! returns the cached response immediately (0 tokens) and bumps the entry's
@@ -8,12 +8,12 @@
 //! Cache key: SHA-256 over all request parameters (serialised as
 //! deterministic JSON) + the prompt text. Two identical calls produce the
 //! same key and hit the cache. A change in any parameter (model,
-//! temperature, etc.) produces a different key — a cache miss.
+//! temperature, etc.) produces a different key -- a cache miss.
 //!
 //! Storage: a single SQLite database file (or in-memory for tests).
 //! SQLite handles concurrent access from multiple connections to the same
 //! file, so several `CacheLayer` instances (one per LLM caller) can share
-//! one database. Lookups are indexed by primary key — no full-file parsing
+//! one database. Lookups are indexed by primary key -- no full-file parsing
 //! regardless of cache size.
 
 use async_trait::async_trait;
@@ -70,7 +70,7 @@ impl CacheLayer {
     /// with different parameters do not collide.
     ///
     /// When `db_path` is `Some`, the SQLite database at that path is opened
-    /// (created if missing). When `None`, an in-memory database is used —
+    /// (created if missing). When `None`, an in-memory database is used --
     /// caching works for the lifetime of the layer only (tests).
     pub fn new(
         inner: Box<dyn LlmCaller + Send + Sync>,
@@ -136,7 +136,7 @@ impl CacheLayer {
 
     /// Look up a cached response by key. On hit, increments the entry's
     /// hit counter. Database errors are logged to stderr and treated as a
-    /// miss — a broken cache must never break the LLM call itself.
+    /// miss -- a broken cache must never break the LLM call itself.
     fn lookup(&self, key: &str) -> Option<String> {
         let conn = self.conn.lock().expect("cache mutex must not be poisoned");
 
@@ -169,7 +169,7 @@ impl CacheLayer {
     }
 
     /// Insert a new cache entry. Database errors are logged to stderr but
-    /// do not affect the caller — a failed write does not lose the response.
+    /// do not affect the caller -- a failed write does not lose the response.
     fn insert(&self, key: &str, prompt: &str, response: &str) {
         let params_json = match serde_json::to_string(&self.params) {
             Ok(json) => json,
@@ -231,12 +231,12 @@ impl CacheLayer {
 #[async_trait]
 impl LlmCaller for CacheLayer {
     async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        // Use serialized messages as cache key — captures the full prompt content.
+        // Use serialized messages as cache key -- captures the full prompt content.
         let messages_json =
             serde_json::to_string(&request.messages).unwrap_or_else(|_| String::new());
         let key = Self::make_key(&self.params, &messages_json);
 
-        // Cache hit — return immediately, zero tokens.
+        // Cache hit -- return immediately, zero tokens.
         if let Some(cached) = self.lookup(&key) {
             return Ok(LlmResponse {
                 text: cached,
@@ -246,7 +246,7 @@ impl LlmCaller for CacheLayer {
             });
         }
 
-        // Cache miss — call inner, then persist.
+        // Cache miss -- call inner, then persist.
         let response = self.inner.call(request).await?;
         self.insert(&key, &messages_json, &response.text);
 
@@ -359,7 +359,7 @@ mod tests {
 
     #[tokio::test]
     async fn different_temperature_are_separate_calls() {
-        // Both layers share ONE database file — only the params differ.
+        // Both layers share ONE database file -- only the params differ.
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("cache.db");
 
@@ -437,7 +437,7 @@ mod tests {
         let req2 = LlmRequest::from_prompt("persist me".to_string());
         let response2 = layer2.call(req2).await.expect("cached call must succeed");
         assert_eq!(response2.text, "saved response");
-        // Inner must NOT be called — hit from the database.
+        // Inner must NOT be called -- hit from the database.
         assert_eq!(count2.load(Ordering::SeqCst), 0);
     }
 
@@ -543,7 +543,7 @@ mod tests {
         let stats = layer.stats().expect("stats");
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.hits, 2);
-        assert_eq!(stats.tokens_saved, 20, "10 tokens × 2 hits");
+        assert_eq!(stats.tokens_saved, 20, "10 tokens x 2 hits");
     }
 
     // ── edge cases ─────────────────────────────────────────────────────

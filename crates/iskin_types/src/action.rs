@@ -53,20 +53,20 @@ pub enum Action {
         goal: String,
         files: Option<Vec<String>>,
     },
-    /// Pause execution. Range: 1–300 seconds. MAIN SESSION ONLY.
+    /// Pause execution. Range: 1-300 seconds. MAIN SESSION ONLY.
     Sleep { seconds: u64 },
 }
 
-/// How destructive an action is — drives the two-level confirmation flow
+/// How destructive an action is -- drives the two-level confirmation flow
 /// (plan-model.md: "Destructive Action Confirmation").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionTier {
-    /// Read-only operations — never ask for confirmation.
+    /// Read-only operations -- never ask for confirmation.
     Safe,
     /// Mutations inside the workspace (e.g. single Write within
-    /// workspace root) — plan-level confirmation is enough.
+    /// workspace root) -- plan-level confirmation is enough.
     DestructiveLocal,
-    /// Shell commands, bulk operations, writes outside workspace —
+    /// Shell commands, bulk operations, writes outside workspace --
     /// requires per-action confirmation at the Tools level.
     DestructiveSuspicious,
 }
@@ -121,7 +121,7 @@ pub enum ActionResult {
     SpawnImpl(String),
     /// Sleep executed.
     Sleep(String),
-    /// The action was NOT executed — the [`ToolExecutor`] classified it as
+    /// The action was NOT executed -- the [`ToolExecutor`] classified it as
     /// `DestructiveSuspicious` and returned this instead. The implementation session
     /// escalates to the main session, which shows the [`reason`] to the user and
     /// waits for confirmation before retrying.

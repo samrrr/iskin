@@ -5,15 +5,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValidationStage {
-    /// Stage 1 — tool name not found in registry.
+    /// Stage 1 -- tool name not found in registry.
     ToolExists,
-    /// Stage 2 — at least one argument name is not declared on the tool.
+    /// Stage 2 -- at least one argument name is not declared on the tool.
     ArgsKnown,
-    /// Stage 3 — at least one required argument is missing.
+    /// Stage 3 -- at least one required argument is missing.
     RequiredPresent,
-    /// Stage 4 — at least one argument value does not match its declared type.
+    /// Stage 4 -- at least one argument value does not match its declared type.
     TypesMatch,
-    /// Stage 5 — tool-specific precondition failed (handled by executor).
+    /// Stage 5 -- tool-specific precondition failed (handled by executor).
     Preconditions,
 }
 

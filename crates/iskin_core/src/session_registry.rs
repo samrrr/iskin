@@ -1,4 +1,4 @@
-//! Session registry integration — loads sessions from disk, wires them
+//! Session registry integration -- loads sessions from disk, wires them
 //! into the orchestrator, and archives completed sessions.
 //!
 //! Re-exports `SessionRegistry` from `iskin_types` and provides

@@ -1,4 +1,4 @@
-//! Relations between entities — the edges of the world-model graph.
+//! Relations between entities -- the edges of the world-model graph.
 
 use serde::{Deserialize, Serialize};
 

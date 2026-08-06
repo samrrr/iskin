@@ -1,4 +1,4 @@
-//! iskin_llm — LLM caller (L4 interface).
+//! iskin_llm -- LLM caller (L4 interface).
 //!
 //! Pure transport: DeepSeek client over HTTP. Sends an assembled prompt,
 //! returns the raw completion text. Does not know why it is being called
@@ -9,9 +9,9 @@
 //! models and temperatures.
 //!
 //! Retry-with-backoff: on 5xx / 429 / network errors, retries up to 3 times
-//! with 10 s + 0–1 s jitter between attempts. On 4xx (non-429) errors,
+//! with 10 s + 0-1 s jitter between attempts. On 4xx (non-429) errors,
 //! fails immediately. After 3 exhausted attempts, returns
-//! [`IskinError::Unavailable`] — a signal to halt and wait for manual retry.
+//! [`IskinError::Unavailable`] -- a signal to halt and wait for manual retry.
 
 use async_trait::async_trait;
 
@@ -38,7 +38,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RETRIES: u32 = 3;
 
 /// Base delay between retries (10 seconds in production, 0 in tests).
-/// A random jitter of 0–1 second is added on top to spread out retries
+/// A random jitter of 0-1 second is added on top to spread out retries
 /// across multiple concurrent streams.
 #[cfg(not(test))]
 const BASE_DELAY_SECS: u64 = 10;
@@ -52,24 +52,24 @@ struct RawHttpResponse {
 }
 
 /// One message in the chat-completions request format (serialized to API).
-/// Always includes `reasoning_content` when present — DeepSeek requires it
+/// Always includes `reasoning_content` when present -- DeepSeek requires it
 /// for thinking-mode multi-turn requests.
 #[derive(Debug, Serialize)]
 struct RequestChatMessage {
     role: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     content: String,
-    /// Reasoning/thinking tokens. Serialized unconditionally — DeepSeek
+    /// Reasoning/thinking tokens. Serialized unconditionally -- DeepSeek
     /// requires this field on every assistant message in thinking mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
     /// Tool calls (function calling). Only present on assistant messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<serde_json::Value>>,
-    /// Tool call ID — required for `role: "tool"` messages.
+    /// Tool call ID -- required for `role: "tool"` messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
-    /// Tool name — optional for `role: "tool"` messages.
+    /// Tool name -- optional for `role: "tool"` messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -138,7 +138,7 @@ pub struct DeepSeekClient {
     /// Override with [`with_max_tokens`](Self::with_max_tokens).
     max_tokens: u32,
     /// Optional channel for API interaction log entries (one line per
-    /// request/response). Sent after each API call—success or failure.
+    /// request/response). Sent after each API call--success or failure.
     log_sender: Option<mpsc::UnboundedSender<String>>,
 }
 
@@ -147,7 +147,7 @@ impl DeepSeekClient {
     /// request timeout. Fails only if the underlying HTTP client (TLS
     /// backend) cannot be initialized.
     ///
-    /// `settings` come from the caller's config — injected, not global (D5).
+    /// `settings` come from the caller's config -- injected, not global (D5).
     pub fn new(api_key: String, settings: Arc<LayerSettings>) -> Result<Self, IskinError> {
         let http_client = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
         Ok(Self {
@@ -183,7 +183,7 @@ impl DeepSeekClient {
     /// Sends the prompt to DeepSeek with retry-with-backoff.
     ///
     /// Retryable: 5xx, 429, network errors. Non-retryable: 4xx (except 429).
-    /// After 3 failed attempts returns [`IskinError::Unavailable`] — a signal
+    /// After 3 failed attempts returns [`IskinError::Unavailable`] -- a signal
     /// that IskIn should halt and wait for manual retry.
     fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         if request.messages.is_empty() {
@@ -206,25 +206,25 @@ impl DeepSeekClient {
                 Ok(raw) => match interpret_http_response(raw.status_code, &raw.body_text) {
                     Ok(response) => return Ok(response),
                     Err(error) if (200..300).contains(&raw.status_code) => {
-                        // 2xx with an unparseable body — not transport, fail now
+                        // 2xx with an unparseable body -- not transport, fail now
                         return Err(error);
                     }
                     Err(error)
                         if (400..500).contains(&raw.status_code) && raw.status_code != 429 =>
                     {
-                        // 4xx (except 429) — NOT retryable
+                        // 4xx (except 429) -- NOT retryable
                         return Err(error);
                     }
                     Err(error) => {
-                        // 5xx, 429 — retryable; 1xx, 3xx — unexpected, retry too
+                        // 5xx, 429 -- retryable; 1xx, 3xx -- unexpected, retry too
                         last_error = Some(error);
                     }
                 },
                 Err(e) => {
-                    // Network / transport error — retryable
+                    // Network / transport error -- retryable
                     iskin_logger::log!(
                         iskin_logger::Level::Warning,
-                        "[iskin_llm] attempt {}/{MAX_RETRIES}: network error — {e}",
+                        "[iskin_llm] attempt {}/{MAX_RETRIES}: network error: {e}",
                         attempt
                     );
                     last_error = Some(IskinError::Llm(format!(
@@ -258,7 +258,7 @@ impl DeepSeekClient {
 /// Maps an HTTP status + body into a typed result. Non-2xx becomes an
 /// [`IskinError::Llm`] with a CLEAN message ("DeepSeek API returned HTTP N").
 /// The raw response body (HTML, JSON) is logged to stderr for debugging
-/// but NEVER appears in the error string — error strings flow into facts
+/// but NEVER appears in the error string -- error strings flow into facts
 /// and future LLM prompts.
 fn interpret_http_response(
     status_code: u16,
@@ -299,7 +299,7 @@ impl DeepSeekClient {
             REQUEST_LOG_MAX_CHARS,
         );
         self.emit_log(&format!(
-            "→ REQ  model={} prompt={}…",
+            "REQ  model={} prompt={}...",
             request_body.model, prompt_snippet
         ));
 
@@ -353,13 +353,13 @@ impl DeepSeekClient {
             };
             let snippet = truncate_for_log(source, RESPONSE_LOG_MAX_CHARS);
             self.emit_log(&format!(
-                "← RES  HTTP {}  {}ms  {}",
+                "RES  HTTP {}  {}ms  {}",
                 status_code, elapsed_ms, snippet
             ));
         } else {
             let body_snippet = truncate_for_log(&response_body_text, RESPONSE_LOG_MAX_CHARS);
             self.emit_log(&format!(
-                "← ERR  HTTP {}  {}ms  {}",
+                "ERR  HTTP {}  {}ms  {}",
                 status_code, elapsed_ms, body_snippet
             ));
         }
@@ -482,7 +482,7 @@ pub(crate) fn truncate_for_log(text: &str, max_chars: usize) -> String {
         text.to_string()
     } else {
         let truncated: String = text.chars().take(max_chars).collect();
-        format!("{truncated}…")
+        format!("{truncated}...")
     }
 }
 
@@ -493,7 +493,7 @@ fn truncate_chars_for_log(text: &str, max_chars: usize) -> String {
         text.to_string()
     } else {
         let truncated: String = text.chars().take(max_chars).collect();
-        format!("{truncated}… [truncated]")
+        format!("{truncated}... [truncated]")
     }
 }
 
@@ -532,7 +532,7 @@ mod tests {
             429 => HttpRetryDecision::Retryable,
             s if (500..600).contains(&s) => HttpRetryDecision::Retryable,
             s if (400..500).contains(&s) => HttpRetryDecision::NonRetryable,
-            _ => HttpRetryDecision::Retryable, // 1xx, 3xx — unexpected, retry
+            _ => HttpRetryDecision::Retryable, // 1xx, 3xx -- unexpected, retry
         }
     }
 
@@ -684,11 +684,11 @@ mod tests {
         // Must not panic on multi-byte UTF-8 (byte slicing would).
         let text = "\u{044d}\u{044f}".repeat(300);
         let truncated = truncate_chars_for_log(&text, 200);
-        assert!(truncated.ends_with("… [truncated]"), "got: {truncated}");
+        assert!(truncated.ends_with("... [truncated]"), "got: {truncated}");
         assert!(truncated.chars().count() < text.chars().count());
         // Short text passes through untouched.
         assert_eq!(truncate_chars_for_log("short", 200), "short");
-        // Exactly at the limit — unchanged, no truncation marker.
+        // Exactly at the limit -- unchanged, no truncation marker.
         let exact = "д".repeat(10);
         assert_eq!(truncate_chars_for_log(&exact, 10), exact);
         // Cyrillic chars are 2 bytes each in UTF-8; truncation counts
@@ -726,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn test_html_error_body_does_not_leak() {
         // 503 with an HTML body: the error string must be exactly the clean
-        // message — no HTML fragments anywhere.
+        // message -- no HTML fragments anywhere.
         let body = "<html><head><title>503 Service Unavailable</title></head>\
                     <body><h1>Service Unavailable</h1></body></html>";
         let error = interpret_http_response(503, body).expect_err("503 must be an error");
@@ -747,7 +747,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_non_retryable_error_body_does_not_leak() {
-        // 4xx via interpret_http_response — error string must be clean.
+        // 4xx via interpret_http_response -- error string must be clean.
         let body = r#"{"error": {"message": "Invalid API key"}}"#;
         let error = interpret_http_response(401, body).expect_err("401 must be an error");
         match error {
@@ -764,7 +764,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_retryable_error_body_does_not_leak() {
-        // 5xx via interpret_http_response — the error string must be clean.
+        // 5xx via interpret_http_response -- the error string must be clean.
         let html_body = "<html><head><title>503 Service Unavailable</title></head>\
                         <body><h1>Service Unavailable</h1></body></html>";
         let error = interpret_http_response(503, html_body).expect_err("503 must be an error");
@@ -855,7 +855,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_classify_http_status_3xx_is_retryable() {
-        // 3xx (redirection) — unexpected from LLM API, treat as retryable
+        // 3xx (redirection) -- unexpected from LLM API, treat as retryable
         assert_eq!(
             classify_http_status_for_retry(301),
             HttpRetryDecision::Retryable

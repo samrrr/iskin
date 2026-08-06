@@ -1,4 +1,4 @@
-//! Environment types — file entries, metadata, and related structures.
+//! Environment types -- file entries, metadata, and related structures.
 //! Used by `iskin_env` to describe the filesystem and consumed by other crates.
 
 use serde::{Deserialize, Serialize};

@@ -1,10 +1,10 @@
-//! iskin_recorder — memory write path (L7).
+//! iskin_recorder -- memory write path (L7).
 //!
 //! After every action+result pair decides: is anything worth remembering?
 //! Classifies (world fact / experience / procedural rule / belief) and
 //! writes to iskin_memory. Routine actions are discarded.
 //!
-//! For milestone 1, classification uses simple rules — no LLM call.
+//! For milestone 1, classification uses simple rules -- no LLM call.
 //! Each observation is inspected and either recorded as a structured fact
 //! or discarded.
 
@@ -15,7 +15,7 @@ use iskin_types::fact::{Fact, FactId, FactKind, FactSource};
 
 use iskin_types::{EntityId, Timestamp};
 
-/// Output length threshold in chars — results longer than this are
+/// Output length threshold in chars -- results longer than this are
 /// worth recording as observations.
 const SIGNIFICANT_OUTPUT_THRESHOLD: usize = 100;
 
@@ -28,12 +28,12 @@ const INFERRED_RULE_CONFIDENCE: f32 = 0.7;
 
 /// Memory write path: after each action+result pair decides whether
 /// anything is worth remembering long-term and writes it to the fact store.
-/// Routine actions are discarded — the agent doesn't remember every
+/// Routine actions are discarded -- the agent doesn't remember every
 /// keystroke.
 pub struct MemoryRecorder {
     /// Confidence threshold: facts with confidence below this are discarded
     /// before recording. Direct observations are 1.0, inferred patterns are
-    /// 0.7 — raising this above 0.7 will suppress unconfirmed pattern
+    /// 0.7 -- raising this above 0.7 will suppress unconfirmed pattern
     /// recognition.
     pub min_confidence: f32,
 }
@@ -49,7 +49,7 @@ impl MemoryRecorder {
     /// - Everything else → discard
     ///
     /// Analyze an action+result pair and decide which facts to record.
-    /// Returns the facts that would be stored (does not persist — caller
+    /// Returns the facts that would be stored (does not persist -- caller
     /// handles storage). Superseded by the future ENV model.
     pub fn record(
         &self,
@@ -79,7 +79,7 @@ impl MemoryRecorder {
             }
 
             let rule_statement = format!(
-                "Action `{}` produced an error — verify preconditions before retrying",
+                "Action `{}` produced an error -- verify preconditions before retrying",
                 action_summary(action)
             );
             if INFERRED_RULE_CONFIDENCE >= self.min_confidence {
@@ -165,7 +165,7 @@ fn current_timestamp() -> Timestamp {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
-        .expect("system clock is before Unix epoch — impossible on any real system")
+        .expect("system clock is before Unix epoch -- impossible on any real system")
 }
 
 #[cfg(test)]
@@ -235,7 +235,7 @@ mod tests {
 
         let facts = recorder.record(&action, &result, &test_entities());
 
-        // Empty successful output is routine — nothing to record.
+        // Empty successful output is routine -- nothing to record.
         assert!(facts.is_empty());
     }
 

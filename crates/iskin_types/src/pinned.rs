@@ -1,4 +1,4 @@
-//! Pinned context — uncompressable context for implementation sessions (M2.5).
+//! Pinned context -- uncompressable context for implementation sessions (M2.5).
 //!
 //! The selector pre-fills an implementation session's context at creation time with
 //! the files, instructions, and facts it needs. This context is marked

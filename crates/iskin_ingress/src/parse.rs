@@ -1,7 +1,7 @@
 //! Parsing of LLM fact-extraction responses into intermediate structures.
 //!
 //! This module is the trust boundary for LLM output (P16): raw JSON text
-//! comes in, validated `ParsedFact` values come out. No LLM dependency —
+//! comes in, validated `ParsedFact` values come out. No LLM dependency --
 //! fully unit-testable in isolation.
 
 use iskin_types::{FactKind, FactSource};
@@ -48,10 +48,10 @@ struct RawFact {
 
 /// Parse the LLM fact-extraction response (a JSON array of fact objects).
 ///
-/// Structural problems — malformed JSON, missing fields, unknown `kind` or
-/// `source` values — fail the whole response with [`ParseError`].
-/// Semantic problems in an individual fact — empty statement, confidence
-/// outside `0.0..=1.0` — skip that fact and add a warning.
+/// Structural problems -- malformed JSON, missing fields, unknown `kind` or
+/// `source` values -- fail the whole response with [`ParseError`].
+/// Semantic problems in an individual fact -- empty statement, confidence
+/// outside `0.0..=1.0` -- skip that fact and add a warning.
 pub fn parse_fact_extraction_response(json_text: &str) -> Result<FactExtraction, ParseError> {
     let raw_facts: Vec<RawFact> = serde_json::from_str(json_text)
         .map_err(|json_error| ParseError::MalformedJson(sanitize_error(json_error)))?;
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn test_parse_error_syntax_errors_are_preserved() {
-        // Syntax errors only describe positions — they must still flow
+        // Syntax errors only describe positions -- they must still flow
         // through so the caller can see what went wrong structurally.
         let error_message = parse_fact_extraction_response("[invalid")
             .expect_err("syntax error must fail")

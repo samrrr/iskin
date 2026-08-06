@@ -1,5 +1,5 @@
-//! WebSocket API transport — transcript-based protocol (2026-08-04).
-//! Single `/ws` endpoint. No broadcast — transcript is on disk.
+//! WebSocket API transport -- transcript-based protocol (2026-08-04).
+//! Single `/ws` endpoint. No broadcast -- transcript is on disk.
 //! WebUI requests what it needs, when it needs it.
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -193,7 +193,7 @@ async fn handle_client_frame(
                 let err = serde_json::json!({"type":"error","text":"orchestrator offline"});
                 return send_json(socket, &err).await;
             }
-            // No response sent — transcript is on disk.
+            // No response sent -- transcript is on disk.
             // WebUI will poll transcript to see the response.
             ControlFlow::Continue(())
         }

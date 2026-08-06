@@ -1,4 +1,4 @@
-//! Stage 0 — Initial dialogue between user and LLM.
+//! Stage 0 -- Initial dialogue between user and LLM.
 //!
 //! The user forms a baseline plan through free-form conversation. The LLM
 //! asks clarifying questions, records the plan, and calls
@@ -24,7 +24,7 @@ use iskin_types::traits::LlmCaller;
 pub struct Stage0 {
     /// System prompt for the dialogue LLM.
     prompt: String,
-    /// Session registry — the dialogue session is stored here.
+    /// Session registry -- the dialogue session is stored here.
     registry: Arc<RwLock<SessionRegistry>>,
     /// Optional Web UI event fan-out.
     event_tx: Option<broadcast::Sender<StreamEvent>>,
@@ -32,14 +32,14 @@ pub struct Stage0 {
     session_id: Option<SessionId>,
     /// Whether the session has been created.
     spawned: bool,
-    /// Inbound channel — user messages arrive here.
+    /// Inbound channel -- user messages arrive here.
     inbound: mpsc::Receiver<InboundUserMessage>,
-    /// Outbound channel — agent responses leave here.
+    /// Outbound channel -- agent responses leave here.
     #[allow(dead_code)]
     outbound: mpsc::Sender<OutboundAgentMessage>,
-    /// LLM caller — the dialogue LLM backend.
+    /// LLM caller -- the dialogue LLM backend.
     llm: Arc<dyn LlmCaller + Send + Sync>,
-    /// Shared result slot — the worker writes `Advance(1)` here when the
+    /// Shared result slot -- the worker writes `Advance(1)` here when the
     /// `advance_from_0_to_next_stage` tool is called. `tick()` reads it.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
 }
@@ -87,7 +87,7 @@ impl Stage0 {
 
         // on_tool callback: when advance_from_0_to_next_stage executes,
         // set the advance signal to transition to Stage 1.
-        // plan.md is NOT written by the stage — it is the implementer's
+        // plan.md is NOT written by the stage -- it is the implementer's
         // responsibility in Stage 4 to persist the final plan if needed.
         let advance = advance_signal.clone();
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
@@ -184,7 +184,7 @@ impl Stage for Stage0 {
                 registry.get(sid)
             }
             Err(_) => {
-                // Lock is busy — try again next tick.
+                // Lock is busy -- try again next tick.
                 return StageResult::Running;
             }
         };
@@ -223,7 +223,7 @@ impl Stage for Stage0 {
                 }
             }
             Err(mpsc::error::TryRecvError::Empty) => {
-                // No message — check if we should spawn worker for queued messages.
+                // No message -- check if we should spawn worker for queued messages.
                 let should_spawn = {
                     let session = session_ptr.read().await;
                     let rs = session.run_state.try_lock().expect("run_state contended");
@@ -234,7 +234,7 @@ impl Stage for Stage0 {
                 }
             }
             Err(mpsc::error::TryRecvError::Disconnected) => {
-                // Channel closed — nothing to do.
+                // Channel closed -- nothing to do.
             }
         }
 
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(registry.read().await.len(), 0);
 
         // Tick: creates session (and may try to spawn worker, but that's OK
-        // — tokio::spawn will simply fail silently if no runtime, which is
+        // -- tokio::spawn will simply fail silently if no runtime, which is
         // fine for this test).
         let _result = stage.tick().await;
         assert_eq!(registry.read().await.len(), 1);
@@ -414,7 +414,7 @@ mod tests {
         let adv = advance_signal.clone();
         stage0.advance_signal = adv;
 
-        // First tick — spawn session.
+        // First tick -- spawn session.
         assert!(matches!(stage0.tick().await, StageResult::Running));
 
         // plan.md must NOT exist (advance_from_0_to_next_stage does NOT write it).

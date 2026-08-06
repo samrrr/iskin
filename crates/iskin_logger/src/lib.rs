@@ -1,8 +1,8 @@
-//! iskin_logger — singleton, write-and-flush logger for all IskIn streams.
+//! iskin_logger -- singleton, write-and-flush logger for all IskIn streams.
 //!
 //! Call [`init`] once at startup with the log file path. Then use the
 //! [`log!`] macro from any crate. Every entry is written and flushed
-//! immediately — safe for crash forensics.
+//! immediately -- safe for crash forensics.
 //!
 //! ```ignore
 //! iskin_logger::init("iskin.log");
@@ -76,7 +76,7 @@ macro_rules! log {
     };
 }
 
-/// Emit a log entry. Called by the `log!` macro — you can also call it
+/// Emit a log entry. Called by the `log!` macro -- you can also call it
 /// directly when the format string is built by the caller.
 ///
 /// Format: `[SEC.MSEC] [THREAD] [FILE:LINE] [LEVEL] "MESSAGE"\n`
@@ -84,7 +84,7 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
     let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration,
         Err(error) => {
-            // Clock is before the Unix epoch — cannot produce a timestamp.
+            // Clock is before the Unix epoch -- cannot produce a timestamp.
             // Leave a trace on stderr (TR2) instead of silently dropping.
             eprintln!("iskin_logger: system clock before Unix epoch ({error}); entry dropped: {file}:{line} [{level}] {message}");
             return;
@@ -110,7 +110,7 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
             logger.write(&entry);
         }
         None => {
-            // Logger not initialised — leave a trace on stderr (TR2) so the
+            // Logger not initialised -- leave a trace on stderr (TR2) so the
             // entry is not lost without a witness.
             eprint!("iskin_logger (uninitialised): {entry}");
         }
@@ -132,7 +132,7 @@ impl LoggerInner {
     }
 
     fn write(&mut self, entry: &str) {
-        // A failing log write has no recovery path — the log IS the error
+        // A failing log write has no recovery path -- the log IS the error
         // channel. Leave a trace on stderr (TR2) and carry on.
         if let Err(error) = self.writer.write_all(entry.as_bytes()) {
             eprintln!("iskin_logger: write failed: {error}");
@@ -152,7 +152,7 @@ mod tests {
     use std::io::Read;
 
     // The logger is a process-global singleton (`OnceLock`), so every test
-    // touching it must run in one deterministic sequence — parallel
+    // touching it must run in one deterministic sequence -- parallel
     // `#[test]` functions would race on `init`. A single lifecycle test
     // drives: log-before-init → init → log → read-back (same approach as
     // iskin_config).
@@ -162,7 +162,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
 
         // 1. Logging before init must not panic (entry goes to stderr).
-        log!(Level::Debug, "before init — dropped to stderr");
+        log!(Level::Debug, "before init -- dropped to stderr");
 
         // 2. Init opens the file and installs the singleton.
         init(path);
@@ -172,7 +172,7 @@ mod tests {
         log!(Level::Error, "error: {}", "disk full");
         log!(Level::Warning, "{} plus {} equals {}", 1, 2, 1 + 2);
 
-        // 4. Read back — flush already happened, no drop/close needed.
+        // 4. Read back -- flush already happened, no drop/close needed.
         let mut contents = String::new();
         std::fs::File::open(path)
             .unwrap()

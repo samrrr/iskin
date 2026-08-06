@@ -1,4 +1,4 @@
-//! iskin_core — the assembler.
+//! iskin_core -- the assembler.
 //!
 //! Main loop, state machine, goal decomposition, parallel reasoning
 //! streams (tokio tasks), monitors (merge/continue/kill), expected-vs-
@@ -28,7 +28,7 @@ use iskin_types::{Action, IskinError, Transition};
 
 /// Parsed LLM response: the typed [`Transition`] plus the raw tool name and
 /// arguments extracted before serde deserialization. These raw fields are used
-/// by [`ToolRegistry::validate`] to check exactly what the LLM provided — not
+/// by [`ToolRegistry::validate`] to check exactly what the LLM provided -- not
 /// what Rust filled in as defaults after deserialization.
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -56,13 +56,13 @@ pub(crate) fn parse_transition(raw_text: &str) -> Result<ParsedLlmResponse, Iski
     })?;
 
     let action_value = value.get("action").ok_or_else(|| {
-        // Do not embed the raw response in the error string — error
+        // Do not embed the raw response in the error string -- error
         // strings flow into facts and future prompts.
         IskinError::Llm("transition response missing \"action\" field".to_string())
     })?;
 
     // Extract raw tool name + arguments BEFORE normalization and deserialization
-    // so ToolRegistry::validate() sees exactly what the LLM provided — not
+    // so ToolRegistry::validate() sees exactly what the LLM provided -- not
     // what Rust filled in after deserialization.
     // Falls back to empty tool_name for legacy non-object action values ("NoOp").
     let (tool_name, tool_arguments) = extract_tool_name_and_args(action_value)
@@ -116,8 +116,8 @@ fn extract_tool_name_and_args(
 ///
 /// Syntax and EOF errors only describe input positions and are safe to
 /// surface. Data errors (unknown variant, invalid type, ...) embed
-/// fragments of the input in their message — and error strings flow into
-/// facts and future prompts — so those are replaced with a generic
+/// fragments of the input in their message -- and error strings flow into
+/// facts and future prompts -- so those are replaced with a generic
 /// schema-mismatch message.
 #[allow(dead_code)]
 fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
@@ -136,7 +136,7 @@ fn sanitize_serde_json_error(error: &serde_json::Error) -> String {
 /// when emitted as bare strings by legacy-trained LLMs.
 #[allow(dead_code)]
 fn normalize_action_value(value: serde_json::Value) -> serde_json::Value {
-    // Legacy LLM emits bare "NoOp" string — convert to ReportToMain.
+    // Legacy LLM emits bare "NoOp" string -- convert to ReportToMain.
     if let serde_json::Value::String(ref s) = value {
         if s == "NoOp" {
             return serde_json::json!({"report_to_main": {"kind_or_status": "solved", "text": ""}});
@@ -184,7 +184,7 @@ pub(crate) fn extract_json_block(text: &str) -> &str {
     }
 
     // Find the outermost { ... } block. Guard against inverted braces
-    // (LLM might emit } before { in malformed output — P16: never trust
+    // (LLM might emit } before { in malformed output -- P16: never trust
     // input data).
     if let Some(start) = text.find('{') {
         if let Some(end) = text.rfind('}') {
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn test_parse_transition_syntax_errors_are_preserved() {
         // Syntax-category errors only describe positions (line/column)
-        // — they must flow through so the caller can see what went wrong
+        // -- they must flow through so the caller can see what went wrong
         // structurally. The generic Data-category placeholder must NOT
         // appear in the message.
         let error_message = format!(
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn test_parse_transition_inverted_braces_does_not_panic() {
-        // LLM might emit } before { in malformed output — must not panic (P16).
+        // LLM might emit } before { in malformed output -- must not panic (P16).
         let result = parse_transition("closing } comes before opening {");
         assert!(result.is_err());
     }

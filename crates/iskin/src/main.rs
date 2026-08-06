@@ -1,11 +1,11 @@
-//! iskin — binary entry point.
+//! iskin -- binary entry point.
 //!
 //! Two modes:
-//! - `--demo` — M1 hardcoded end-to-end pipeline run (hello-world project).
-//! - default  — WebSocket API server (single `ws://…/ws` endpoint, JSON
+//! - `--demo` -- M1 hardcoded end-to-end pipeline run (hello-world project).
+//! - default  -- WebSocket API server (single `ws://…/ws` endpoint, JSON
 //!   envelope protocol; see `docs/design/interface.md`). M2.3b wires
 //!   the server to the Conversation stream (`api::spawn_conversation_stream`),
-//!   a simple acknowledging loop — LLM intent decomposition and forwarding
+//!   a simple acknowledging loop -- LLM intent decomposition and forwarding
 //!   to the main session arrive in M2.6.
 
 mod api;
@@ -161,7 +161,7 @@ async fn main() {
         }
     };
 
-    // Logger init — log file resolves to an absolute path under storage.
+    // Logger init -- log file resolves to an absolute path under storage.
     let log_path = storage_path.join(LOG_FILE_NAME);
     let log_path_abs = log_path.canonicalize().unwrap_or_else(|_| log_path.clone());
     iskin_logger::init(log_path_abs.to_str().unwrap_or(LOG_FILE_NAME));
@@ -180,7 +180,7 @@ async fn main() {
         "git: {} {}",
         env!("GIT_COMMIT"),
         if env!("GIT_DIRTY") == "true" {
-            "(dirty — uncommitted changes)"
+            "(dirty -- uncommitted changes)"
         } else {
             "(clean)"
         }
@@ -225,7 +225,7 @@ async fn main() {
         iskin_logger::Level::Info,
         "WebSocket API listening on ws://{bind_address}/ws"
     );
-    // ⚠️ DO NOT REMOVE — this is the only way the user knows where to open the browser.
+    // ⚠️ DO NOT REMOVE -- this is the only way the user knows where to open the browser.
     println!("Open: http://{bind_address}");
 
     let listener = match tokio::net::TcpListener::bind(&bind_address).await {
@@ -250,7 +250,7 @@ async fn main() {
 /// Load user settings from `{storage_path}/config/api.json`.
 ///
 /// Required: `storage/config/api.json` with at least `provider` and `api_key`.
-/// Optional: `storage/config/config.json.user` — merged on top (deep merge).
+/// Optional: `storage/config/config.json.user` -- merged on top (deep merge).
 fn load_user_config(storage_path: &std::path::Path) -> Result<UserConfig, String> {
     let api_json_path = storage_path.join("config").join("api.json");
     let api_path_str = api_json_path.to_string_lossy();
@@ -374,7 +374,7 @@ fn build_orchestrator_components(
         llm_base_url,
     )?;
 
-    // Tool executor — all world-mutating code and its safety policy.
+    // Tool executor -- all world-mutating code and its safety policy.
     std::env::set_current_dir(workspace_path).map_err(|error| {
         IskinError::Env(format!(
             "cannot enter workspace directory '{}': {error}",
@@ -386,7 +386,7 @@ fn build_orchestrator_components(
         ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
     )));
 
-    // Stage 0 creates the dialogue session — no need to pre-seed
+    // Stage 0 creates the dialogue session -- no need to pre-seed
     // conversation/main sessions.
 
     Ok(OrchestratorComponents {

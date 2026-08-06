@@ -1,4 +1,4 @@
-//! iskin_prompts — centralised LLM prompt templates.
+//! iskin_prompts -- centralised LLM prompt templates.
 //!
 //! Every prompt sent to an LLM lives as a `.md` file in `src/prompts/`
 //! and is embedded into the binary via `include_str!()`.
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// Normalize platform line endings: `\r\n` → `\n`.
-/// `include_str!` preserves the file's raw bytes — on Windows (git autocrlf)
+/// `include_str!` preserves the file's raw bytes -- on Windows (git autocrlf)
 /// this means `\r\n`. Normalizing once at first access makes behaviour
 /// deterministic regardless of build platform.
 fn normalize_lf(raw: &str) -> String {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn test_mandatory_placeholders_present() {
-        // Every prompt must contain these — enforced at build time.
+        // Every prompt must contain these -- enforced at build time.
         // If a prompt is missing one, this test fails and CI blocks the PR.
         let prompts: &[(&str, &str)] = &[
             ("INGRESS_FACT_EXTRACTION", INGRESS_FACT_EXTRACTION.as_str()),
@@ -253,7 +253,7 @@ mod tests {
                     count == 1,
                     "prompt {name}: {placeholder} must appear exactly once, found {count} times. \
                      Each placeholder (path, storage dir, etc.) must be defined in exactly ONE \
-                     place in the prompt. Never duplicate paths — it creates divergence risk \
+                     place in the prompt. Never duplicate paths -- it creates divergence risk \
                      when one occurrence gets updated and the other doesn't."
                 );
             }

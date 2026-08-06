@@ -36,7 +36,7 @@ fn main() {
         let css_path = webui.join("style.css");
 
         if !css_path.exists() {
-            panic!("webui/style.css is missing — HTML references it via <link>. Run `git checkout webui/style.css` or restore the file.");
+            panic!("webui/style.css is missing -- HTML references it via <link>. Run `git checkout webui/style.css` or restore the file.");
         }
 
         let html = std::fs::read_to_string(&html_path).expect("webui/index.html must exist");
@@ -48,25 +48,25 @@ fn main() {
             ("</html>", "closing html tag"),
             (
                 "<header>",
-                "opening header — contains connection dot and API base",
+                "opening header -- contains connection dot and API base",
             ),
             ("</header>", "closing header"),
             (
                 "id=\"message-input\"",
-                "message input — user can't send messages without it",
+                "message input -- user can't send messages without it",
             ),
             ("id=\"send-button\"", "send button"),
-            ("id=\"content-area\"", "content area — streams render here"),
-            ("id=\"stream-list\"", "stream list — session navigation"),
+            ("id=\"content-area\"", "content area -- streams render here"),
+            ("id=\"stream-list\"", "stream list -- session navigation"),
             ("id=\"tab-live\"", "Live tab"),
             ("id=\"tab-transcript\"", "Transcript tab"),
-            ("id=\"status-line\"", "status line — errors shown here"),
+            ("id=\"status-line\"", "status line -- errors shown here"),
         ];
 
         let mut missing = Vec::new();
         for (tag, desc) in &required {
             if !html.contains(tag) {
-                missing.push(format!("  MISSING: '{}' — {desc}", tag));
+                missing.push(format!("  MISSING: '{}' -- {desc}", tag));
             }
         }
 
@@ -79,11 +79,11 @@ fn main() {
         }
     }
 
-    // Detect npm — try `npm`, then `npm.cmd` (Windows).
+    // Detect npm -- try `npm`, then `npm.cmd` (Windows).
     let (npm_cmd, npm_check) = find_command("npm");
     if let Err(e) = npm_check {
         println!(
-            "cargo:warning=webui: npm not found ({}) — Web UI won't be available",
+            "cargo:warning=webui: npm not found ({}) -- Web UI won't be available",
             e
         );
         return;

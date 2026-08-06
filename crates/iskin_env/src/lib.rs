@@ -1,6 +1,6 @@
-//! iskin_env — environment representative (observation only).
+//! iskin_env -- environment representative (observation only).
 //!
-//! Reads files, lists directories, checks existence and metadata — all within a
+//! Reads files, lists directories, checks existence and metadata -- all within a
 //! sandboxed workspace root. Every path is validated before any filesystem
 //! access: paths that escape the root are rejected with an error.
 //!
@@ -57,7 +57,7 @@ impl Env {
 
 impl Environment for Env {
     fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
-        // TODO: produce structured facts about the workspace — file tree,
+        // TODO: produce structured facts about the workspace -- file tree,
         // installed programs, system info. For M1 the snapshot is empty;
         // callers use the granular methods (read_file, list_directory, etc.)
         // directly.
@@ -67,7 +67,7 @@ impl Environment for Env {
     fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
         let candidate = self.workspace_root.join(relative_path);
 
-        // Fast path: the full path exists — canonicalize it directly.
+        // Fast path: the full path exists -- canonicalize it directly.
         // This is the most reliable check (symlinks, `..`, drive prefixes).
         let canonical_candidate = if let Ok(canonical) = candidate.canonicalize() {
             canonical
@@ -102,7 +102,7 @@ impl Environment for Env {
             })?;
 
             // The non-existent remainder cannot contain symlinks, but it
-            // could still contain `..` components — reject those outright.
+            // could still contain `..` components -- reject those outright.
             if remainder
                 .components()
                 .any(|component| component == std::path::Component::ParentDir)
@@ -242,7 +242,7 @@ impl Environment for Env {
 }
 
 /// Check whether the file or directory at `path` is readable by the
-/// current process — not whether metadata permission bits suggest it
+/// current process -- not whether metadata permission bits suggest it
 /// might be.
 ///
 /// `!metadata.permissions().readonly()` tests writability (the opposite
@@ -331,7 +331,7 @@ mod tests {
         // falls mid-character). Must get exactly 2 chars (4 bytes), not a split
         // byte sequence.
         let result = env.read_file("cyrillic.txt", 5).expect("read_file failed");
-        assert_eq!(result, "пр"); // 2 chars × 2 bytes = 4 bytes ≤ 5
+        assert_eq!(result, "пр"); // 2 chars x 2 bytes = 4 bytes ≤ 5
                                   // Verify it is valid UTF-8 by checking we can iterate chars.
         let char_count: Vec<char> = result.chars().collect();
         assert_eq!(char_count.len(), 2);
@@ -358,7 +358,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
-        // A single ".." goes to the parent of the temp dir — outside the root.
+        // A single ".." goes to the parent of the temp dir -- outside the root.
         let result = env.read_file("..", 1024);
         assert!(result.is_err());
         let error_message = result.unwrap_err().to_string();
@@ -436,7 +436,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
-        // File does not exist — must still resolve inside the workspace.
+        // File does not exist -- must still resolve inside the workspace.
         let resolved = env
             .resolve_safe("newfile.txt")
             .expect("resolve_safe should succeed for a non-existent file");
@@ -480,7 +480,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         fs::create_dir(temp_dir.path().join("subdir")).expect("mkdir");
         let env = Env::new(temp_dir.path().to_path_buf());
-        // The parent directory exists but the file does not — this is the
+        // The parent directory exists but the file does not -- this is the
         // exact WriteFile("Cargo.toml") demo-bug shape one level down.
         let resolved = env
             .resolve_safe("subdir/newfile.txt")
@@ -495,7 +495,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
         // `ghost/` does not exist, so canonicalize() cannot resolve the `..`
-        // components — the parent-dir check on the remainder must catch it.
+        // components -- the parent-dir check on the remainder must catch it.
         let result = env.resolve_safe("ghost/../../escape.txt");
         assert!(result.is_err());
         let error_message = result.unwrap_err().to_string();
@@ -512,7 +512,7 @@ mod tests {
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
         // Path::join replaces the base entirely when given an absolute path,
-        // so "/etc/passwd" bypasses the root join — the prefix guard must
+        // so "/etc/passwd" bypasses the root join -- the prefix guard must
         // reject it.
         let result = env.resolve_safe("/etc/passwd");
         assert!(result.is_err());
@@ -540,7 +540,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
-        // join("") keeps the root itself — must resolve to the workspace
+        // join("") keeps the root itself -- must resolve to the workspace
         // root, never escape and never error.
         let resolved = env
             .resolve_safe("")
@@ -570,7 +570,7 @@ mod tests {
         let temp_dir =
             tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
         let env = Env::new(temp_dir.path().to_path_buf());
-        // Path escapes outside root — must return false, not panic.
+        // Path escapes outside root -- must return false, not panic.
         assert!(!env.file_exists("../../../etc/passwd"));
     }
 
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn file_metadata_mode_000_is_not_readable() {
         if running_as_root() {
-            eprintln!("SKIP: running as root — mode bits don't apply");
+            eprintln!("SKIP: running as root -- mode bits don't apply");
             return;
         }
 
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn file_metadata_mode_444_is_readable() {
         if running_as_root() {
-            eprintln!("SKIP: running as root — mode bits don't apply");
+            eprintln!("SKIP: running as root -- mode bits don't apply");
             return;
         }
 
@@ -662,7 +662,7 @@ mod tests {
         std::fs::set_permissions(&file_path, perms).expect("chmod 444");
 
         let metadata = env.file_metadata("readonly.txt").expect("file_metadata");
-        // Old !readonly() bug returned false for mode 444 — verify the fix.
+        // Old !readonly() bug returned false for mode 444 -- verify the fix.
         assert!(metadata.is_readable, "mode 444 must be readable");
 
         let mut restore = std::fs::metadata(&file_path)
@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn file_metadata_mode_644_is_readable() {
         if running_as_root() {
-            eprintln!("SKIP: running as root — mode bits don't apply");
+            eprintln!("SKIP: running as root -- mode bits don't apply");
             return;
         }
 

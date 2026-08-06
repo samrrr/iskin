@@ -1,8 +1,8 @@
-//! iskin_ingress — input to facts (L1).
+//! iskin_ingress -- input to facts (L1).
 //!
 //! Parses raw input (user messages, tool results, LLM output) into
 //! structured facts: statement, epistemic kind, source, confidence.
-//! The chat transcript is ephemeral — facts persist in the world model.
+//! The chat transcript is ephemeral -- facts persist in the world model.
 
 mod parse;
 

@@ -68,7 +68,7 @@ impl ToolRegistry {
     /// Validate a tool call through all 5 stages.
     ///
     /// Returns `Ok(())` if the call is valid through stage 4.
-    /// Stage 5 (preconditions) always passes here — tool-specific checks
+    /// Stage 5 (preconditions) always passes here -- tool-specific checks
     /// are performed by the executor, not the registry.
     pub fn validate(
         &self,
@@ -84,7 +84,7 @@ impl ToolRegistry {
             )
         })?;
 
-        // Stage 2: ARGS KNOWN — no hallucinated argument names
+        // Stage 2: ARGS KNOWN -- no hallucinated argument names
         if let serde_json::Value::Object(args_map) = arguments {
             let declared_names: Vec<&str> =
                 tool.arguments.iter().map(|a| a.name.as_str()).collect();
@@ -171,18 +171,18 @@ impl ToolRegistry {
             }
         }
 
-        // Stage 5: PRECONDITIONS — registy always passes; executor handles this.
+        // Stage 5: PRECONDITIONS -- registy always passes; executor handles this.
         Ok(())
     }
 
     /// Returns a [`ToolRegistry`] pre-populated with the tools for a given stage.
     ///
     /// Stage 0: `advance_from_0_to_next_stage` + `report_to_main`
-    /// Stage 1–5: same as `for_session(SessionKind::Impl)`
+    /// Stage 1-5: same as `for_session(SessionKind::Impl)`
     /// Generate an LLM-facing description of all tools in this registry.
     ///
     /// One line per tool in the format:
-    /// `tool_name { arg: Type, opt_arg?: Type } — description`
+    /// `tool_name { arg: Type, opt_arg?: Type } -- description`
     pub fn format_for_llm(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         for tool in self.tools.values() {
@@ -203,7 +203,7 @@ impl ToolRegistry {
                 })
                 .collect();
             lines.push(format!(
-                "{} {{ {} }} — {}",
+                "{} {{ {} }} -- {}",
                 tool.name,
                 args.join(", "),
                 tool.description
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn test_stage3_missing_required() {
         let reg = registry_with_read_write();
-        // write requires path and content — provide neither.
+        // write requires path and content -- provide neither.
         let result = reg.validate("write", &serde_json::json!({}));
         match result {
             Err(e) => {
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn test_stage3_partial_required() {
         let reg = registry_with_read_write();
-        // write requires path AND content — provide only path.
+        // write requires path AND content -- provide only path.
         let result = reg.validate("write", &serde_json::json!({"path": "out.txt"}));
         match result {
             Err(e) => {
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn test_stage3_optional_arg_missing_is_ok() {
         let reg = registry_with_read();
-        // read has optional offset/limit — providing only path is fine.
+        // read has optional offset/limit -- providing only path is fine.
         let result = reg.validate("read", &serde_json::json!({"path": "src/main.rs"}));
         assert!(result.is_ok());
     }
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn test_stage4_type_mismatch_string() {
         let reg = registry_with_read_write();
-        // write requires path (string) — provide integer.
+        // write requires path (string) -- provide integer.
         let result = reg.validate(
             "write",
             &serde_json::json!({"path": 42, "content": "hello"}),
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn test_stage4_type_mismatch_integer() {
         let reg = registry_with_read();
-        // read offset requires integer — provide string.
+        // read offset requires integer -- provide string.
         let result = reg.validate(
             "read",
             &serde_json::json!({"path": "src/main.rs", "offset": "three"}),
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn test_stage5_always_passes_in_registry() {
         let reg = registry_with_read();
-        // Stage 5 is handled by the executor — registry always returns Ok.
+        // Stage 5 is handled by the executor -- registry always returns Ok.
         let result = reg.validate("read", &serde_json::json!({"path": "nonexistent/file.txt"}));
         assert!(result.is_ok());
     }
@@ -631,7 +631,7 @@ mod tests {
             }],
             handler: Box::new(TestHandler),
         });
-        // Non-object with no required args — should pass.
+        // Non-object with no required args -- should pass.
         assert!(reg
             .validate("ping", &serde_json::json!("irrelevant"))
             .is_ok());
@@ -702,6 +702,6 @@ mod tests {
             handler: Box::new(TestHandler),
         });
         let formatted = reg.format_for_llm();
-        assert!(formatted.contains("read { path: String } — Read a file"));
+        assert!(formatted.contains("read { path: String } -- Read a file"));
     }
 }

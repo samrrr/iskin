@@ -1,6 +1,6 @@
-//! run_command tool — executes a shell command.
+//! run_command tool -- executes a shell command.
 //!
-//! No `cwd` parameter — if the LLM needs a different working directory,
+//! No `cwd` parameter -- if the LLM needs a different working directory,
 //! it includes `cd /path &&` in the command string.
 //!
 //! Returns at most 5000 characters of stdout. Larger output is truncated.

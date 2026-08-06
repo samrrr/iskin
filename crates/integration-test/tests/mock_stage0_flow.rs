@@ -117,7 +117,7 @@ async fn start_mock_server() -> (u16, Arc<MockState>) {
         MockResponse {
             body: tool_call_response("write", r#"{"path":"hello.txt","content":"Hello World"}"#),
         },
-        // After tool result — confirm
+        // After tool result -- confirm
         MockResponse {
             body: text_response(
                 "Я создал файл hello.txt с содержимым «Hello World».",
@@ -128,7 +128,7 @@ async fn start_mock_server() -> (u16, Arc<MockState>) {
         MockResponse {
             body: tool_call_response("advance_from_0_to_next_stage", "{}"),
         },
-        // After advance — final message
+        // After advance -- final message
         MockResponse {
             body: text_response(
                 "Отлично! Переходим к Stage 1.",

@@ -20,7 +20,7 @@ fn iskin_fails_immediately_when_port_is_occupied() {
     // ── 1. Occupy a free port ─────────────────────────────────────
     let occupy = TcpListener::bind("127.0.0.1:0").expect("bind occupying listener");
     let port = occupy.local_addr().expect("local_addr").port();
-    eprintln!("Occupied port {port} — iskin should fail to bind");
+    eprintln!("Occupied port {port} -- iskin should fail to bind");
 
     // Double-check: port is indeed occupied from OS perspective.
     assert!(
@@ -61,12 +61,12 @@ fn iskin_fails_immediately_when_port_is_occupied() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if start.elapsed() >= PORT_CONFLICT_TIMEOUT {
-                    // iskin is hanging on occupied port — kill and fail.
+                    // iskin is hanging on occupied port -- kill and fail.
                     child.kill().ok();
                     child.wait().ok();
                     panic!(
                         "iskin did NOT exit within {PORT_CONFLICT_TIMEOUT:?} \
-                         when port {port} was occupied — it hung!"
+                         when port {port} was occupied -- it hung!"
                     );
                 }
                 std::thread::sleep(Duration::from_millis(100));

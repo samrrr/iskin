@@ -1,4 +1,4 @@
-//! advance_from_0_to_next_stage tool — transitions from Stage 0 to Stage 1.
+//! advance_from_0_to_next_stage tool -- transitions from Stage 0 to Stage 1.
 
 use async_trait::async_trait;
 use iskin_types::tool::{Tool, ToolHandler};

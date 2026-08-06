@@ -1,4 +1,4 @@
-//! edit tool — edit a file by replacing exact text.
+//! edit tool -- edit a file by replacing exact text.
 
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};

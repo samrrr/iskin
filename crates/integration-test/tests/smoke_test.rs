@@ -2,7 +2,7 @@
 //!
 //! Starts the binary, connects via WebSocket, and verifies
 //! the dialogue session appears in the global list.
-//! No LLM calls — fast (<5 seconds).
+//! No LLM calls -- fast (<5 seconds).
 //!
 //! Run: `cargo test -p integration-test --test smoke_test`
 
@@ -56,7 +56,7 @@ async fn stage0_creates_dialogue_session() {
     }
     assert!(found, "dialogue session not found after 10 attempts");
 
-    // Request transcript — verify system prompt is present.
+    // Request transcript -- verify system prompt is present.
     let req = serde_json::json!({"type":"transcript","session_id":"dialogue"});
     ws.send(WsMsg::Text(req.to_string().into()))
         .await
@@ -103,7 +103,7 @@ async fn stage0_creates_dialogue_session() {
     // Give Stage0 one tick to process (push_and_persist is immediate).
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // Request transcript again — must now contain system + user.
+    // Request transcript again -- must now contain system + user.
     let req2 = serde_json::json!({"type":"transcript","session_id":"dialogue"});
     ws.send(WsMsg::Text(req2.to_string().into()))
         .await

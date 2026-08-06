@@ -1,4 +1,4 @@
-//! Facts and entities — the atoms of IskIn memory.
+//! Facts and entities -- the atoms of IskIn memory.
 
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ pub struct Fact {
     pub entities: Vec<EntityId>,
     /// Human/LLM-readable statement of the fact.
     pub statement: String,
-    /// 0.0–1.0 — how sure are we.
+    /// 0.0-1.0 -- how sure are we.
     pub confidence: f32,
     /// Temporal binding: from when the fact holds. `None` = unknown/always.
     pub valid_from: Option<Timestamp>,

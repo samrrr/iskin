@@ -1,11 +1,11 @@
 //! Tool definitions, registry, and 5-stage validation pipeline.
 //!
 //! Every tool call passes through five stages:
-//! 1. TOOL EXISTS — is the tool name in the registry?
-//! 2. ARGS KNOWN — no hallucinated/unknown argument names?
-//! 3. REQUIRED PRESENT — all mandatory args provided?
-//! 4. TYPES MATCH — each arg value matches declared ArgumentKind?
-//! 5. PRECONDITIONS — tool-specific checks (handled by executor, not registry).
+//! 1. TOOL EXISTS -- is the tool name in the registry?
+//! 2. ARGS KNOWN -- no hallucinated/unknown argument names?
+//! 3. REQUIRED PRESENT -- all mandatory args provided?
+//! 4. TYPES MATCH -- each arg value matches declared ArgumentKind?
+//! 5. PRECONDITIONS -- tool-specific checks (handled by executor, not registry).
 //!
 //! See `docs/design/tools.md` for the full specification.
 
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 // ── ToolHandler trait ─────────────────────────────────────────────────
 
-/// Async handler for a tool — executes the tool and returns a result.
+/// Async handler for a tool -- executes the tool and returns a result.
 #[async_trait]
 pub trait ToolHandler: Send + Sync {
     /// Execute the tool. Returns `Ok(output)` or `Err(user-visible error message)`.
@@ -86,9 +86,9 @@ pub enum ArgumentKind {
     Float,
     /// A JSON boolean.
     Boolean,
-    /// A filesystem path — JSON string with additional preconditions.
+    /// A filesystem path -- JSON string with additional preconditions.
     Path,
-    /// Any JSON value — always passes type check.
+    /// Any JSON value -- always passes type check.
     Json,
 }
 
@@ -112,7 +112,7 @@ impl ArgumentKind {
             ArgumentKind::Integer => value.is_number() && is_integer(value),
             ArgumentKind::Float => value.is_number(),
             ArgumentKind::Boolean => value.is_boolean(),
-            // Json accepts anything — if the arg exists at all, it passes.
+            // Json accepts anything -- if the arg exists at all, it passes.
             ArgumentKind::Json => true,
         }
     }
@@ -193,7 +193,7 @@ impl Tool {
 
 // ── Session kind & availability matrix ────────────────────────────────
 
-/// Opaque session type tag — defined by the creating stage.
+/// Opaque session type tag -- defined by the creating stage.
 /// The registry does not know its meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionKind(String);

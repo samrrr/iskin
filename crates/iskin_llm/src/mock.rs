@@ -1,10 +1,10 @@
-//! Mock LLM provider — returns pre-loaded responses from a global queue.
+//! Mock LLM provider -- returns pre-loaded responses from a global queue.
 //!
 //! For integration tests: push responses via [`push`], then configure
 //! `api.json` with `"provider": "mock"`. The binary will consume them
 //! in order. When the queue is empty, returns an error.
 //!
-//! This is intentionally simplistic — a global singleton with a Mutex.
+//! This is intentionally simplistic -- a global singleton with a Mutex.
 //! It will be replaced with proper dependency injection when needed.
 
 use std::sync::Mutex;

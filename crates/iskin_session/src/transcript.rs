@@ -1,4 +1,4 @@
-//! Transcript types — accumulated chat history for reasoning streams.
+//! Transcript types -- accumulated chat history for reasoning streams.
 //!
 //! A transcript is a persistent chat between the model, tools, and the system.
 //! Facts are drip-fed into the transcript as system messages between turns,
@@ -12,7 +12,7 @@ use crate::session::{Message, MessageVariant};
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Transcript {
     pub entries: Vec<Message>,
-    /// Pinned context entries — always at the top, never compacted away.
+    /// Pinned context entries -- always at the top, never compacted away.
     pub pinned: Vec<Message>,
 }
 
@@ -45,7 +45,7 @@ impl Transcript {
                     (LlmRole::System, text.clone(), None)
                 }
                 MessageVariant::ModelThinking { text } => {
-                    // Don't emit — hold for the next Assistant message.
+                    // Don't emit -- hold for the next Assistant message.
                     pending_thinking = Some(text.clone());
                     continue;
                 }
@@ -118,7 +118,7 @@ impl Transcript {
         messages
     }
 
-    /// Render the transcript as a prompt for the LLM — compacted from the top if needed.
+    /// Render the transcript as a prompt for the LLM -- compacted from the top if needed.
     pub fn render_for_llm(&self, max_tokens: usize) -> String {
         let mut lines: Vec<String> = Vec::new();
 
@@ -137,10 +137,10 @@ impl Transcript {
         let full = lines.join("\n");
 
         // Compaction: truncate from the top if the prompt is too long.
-        // Crude byte-based approximation; tokens ≈ bytes / 4 → bytes ≈ tokens × 4.
+        // Crude byte-based approximation; tokens ≈ bytes / 4 → bytes ≈ tokens x 4.
         let max_bytes = max_tokens.saturating_mul(4);
         if full.len() > max_bytes && max_bytes > 0 {
-            // Keep the goal line — compact entries after it.
+            // Keep the goal line -- compact entries after it.
             let goal_marker = "GOAL:";
             let goal_idx = full.find(goal_marker).unwrap_or(0);
             let goal_line_end = full[goal_idx..]
@@ -169,7 +169,7 @@ impl Transcript {
         }
     }
 
-    /// Last N bytes of the transcript — for the FactFeed query LLM.
+    /// Last N bytes of the transcript -- for the FactFeed query LLM.
     pub fn tail(&self, bytes: usize) -> String {
         let full = self.render_for_llm(usize::MAX);
         if full.len() <= bytes {
@@ -313,7 +313,7 @@ mod tests {
 
         // Use a tiny token limit to force compaction.
         let compacted = transcript.render_for_llm(100);
-        // Should be compacted — the older messages are dropped.
+        // Should be compacted -- the older messages are dropped.
         assert!(compacted.contains("older messages compacted"));
     }
 

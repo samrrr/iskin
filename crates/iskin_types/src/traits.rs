@@ -1,4 +1,4 @@
-//! Traits — the seams between crates. `iskin_core` wires implementations together.
+//! Traits -- the seams between crates. `iskin_core` wires implementations together.
 
 use std::path::PathBuf;
 
@@ -38,7 +38,7 @@ pub enum LlmRole {
     Tool,
 }
 
-/// One structured message for the LLM API — replaces the flat prompt string.
+/// One structured message for the LLM API -- replaces the flat prompt string.
 ///
 /// Maps directly to the DeepSeek/OpenAI `messages` array wire format.
 /// `reasoning_content` is preserved across turns for thinking-mode streams:
@@ -56,11 +56,11 @@ pub struct LlmMessage {
     /// Populated from the LLM response and preserved for multi-turn context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
-    /// Tool call ID for `role: "tool"` messages — links a tool result
+    /// Tool call ID for `role: "tool"` messages -- links a tool result
     /// back to the assistant's tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// Tool name for `role: "tool"` messages — identifies which tool
+    /// Tool name for `role: "tool"` messages -- identifies which tool
     /// produced this result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

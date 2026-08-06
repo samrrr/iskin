@@ -1,4 +1,4 @@
-//! Orchestrator components — shared state passed to stages.
+//! Orchestrator components -- shared state passed to stages.
 //! The old three-session orchestrator (Conversation/Main/Impl)
 //! has been replaced by StageMachine (see `stage_machine.rs`).
 

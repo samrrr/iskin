@@ -1,4 +1,4 @@
-//! iskin_tools — action executor (mutations) + LLM tool definitions.
+//! iskin_tools -- action executor (mutations) + LLM tool definitions.
 //!
 //! Executes `Action` variants produced by the LLM transition. All
 //! world-mutating code and its safety policy live here.
@@ -7,7 +7,7 @@
 //! `iskin_env::Environment`, not through raw `std::fs`.
 //!
 //! The `tools` submodule defines the LLM-facing Tool catalog:
-//! one file per tool — definition (name, description, arguments) +
+//! one file per tool -- definition (name, description, arguments) +
 //! handler (execute) live together.
 
 pub mod tools;

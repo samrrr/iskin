@@ -1,9 +1,9 @@
-//! iskin_memory — fact database (L2).
+//! iskin_memory -- fact database (L2).
 //!
 //! World model: in-RAM storage, JSON persistence on disk, temporal decay,
 //! contradiction resolution, versioning ("as of date X"), entity graph,
 //! consolidation (dream cycles).
-//! Knows nothing about the LLM or goals — passive storage.
+//! Knows nothing about the LLM or goals -- passive storage.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -15,7 +15,7 @@ use iskin_types::traits::{EntityGraph, IskinError};
 use iskin_types::{Entity, EntityId, Fact, FactId, Relation, Timestamp};
 
 /* -------------------------------------------------------------------------- */
-/*  Snapshot — JSON-friendly intermediate struct with string map keys          */
+/*  Snapshot -- JSON-friendly intermediate struct with string map keys          */
 /* -------------------------------------------------------------------------- */
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -98,7 +98,7 @@ impl Snapshot {
         }
 
         // P16: validate next-id counters are ahead of all existing ids.
-        // Only check when the map is non-empty — an empty map with next_id=0
+        // Only check when the map is non-empty -- an empty map with next_id=0
         // is valid (model created, nothing inserted yet).
         if let Some(max_id) = max_fact_id {
             if self.next_fact_id <= max_id {
@@ -189,12 +189,12 @@ impl WorldModel {
     /// which reads the memory file path from the global
     /// `iskin_config::paths()` (D5).
     ///
-    /// Validates that the path has a file name component — a path ending in
+    /// Validates that the path has a file name component -- a path ending in
     /// `..` or a bare directory would cause panics during atomic save later.
     pub fn load_or_create(path: impl AsRef<Path>) -> Result<Self, IskinError> {
         let path_buf = path.as_ref().to_path_buf();
 
-        // P16: validate the path has a filename — temp_path() requires it.
+        // P16: validate the path has a filename -- temp_path() requires it.
         if path_buf.file_name().is_none() {
             return Err(IskinError::Storage(format!(
                 "path has no file name: {}",
@@ -231,7 +231,7 @@ impl WorldModel {
 
     /// Production entry point. Reads the memory file path from the global
     /// `iskin_config::paths().data_dir` (D5). For tests, use
-    /// `load_or_create(explicit_path)` — tests never require `init_paths`.
+    /// `load_or_create(explicit_path)` -- tests never require `init_paths`.
     ///
     /// # Panics
     ///
@@ -288,7 +288,7 @@ impl WorldModel {
         Ok(())
     }
 
-    /// Return all facts whose `valid_until` is in the past — expired
+    /// Return all facts whose `valid_until` is in the past -- expired
     /// facts hidden from normal selection. Tool-only retrieval path.
     pub fn get_expired_facts(&self, now: Timestamp) -> Vec<&Fact> {
         let mut expired: Vec<&Fact> = self
@@ -348,7 +348,7 @@ impl WorldModel {
                 ))
             })?;
         }
-        // fsync temp file using the already-open handle — no reopen race.
+        // fsync temp file using the already-open handle -- no reopen race.
         file.sync_all().map_err(|error| {
             IskinError::Storage(format!(
                 "failed to fsync {}: {}",

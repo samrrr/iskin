@@ -1,8 +1,8 @@
-//! iskin_config — process-wide infrastructure paths (M4.1 simplified).
+//! iskin_config -- process-wide infrastructure paths (M4.1 simplified).
 //!
 //! M4.1 replaces the old `WorkspacePaths` global mutex with simple
 //! `static` constants set once in `main()`. No locking, no guard,
-//! no reset — set once, read many times.
+//! no reset -- set once, read many times.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn test_config_paths_not_set_initially() {
-        // These tests share `OnceLock` — they can't set it since it's
+        // These tests share `OnceLock` -- they can't set it since it's
         // a global that can only be set once. Verify the try_ variants
         // return None when unset.
         assert!(try_storage_path().is_none());

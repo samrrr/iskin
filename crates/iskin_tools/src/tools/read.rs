@@ -1,4 +1,4 @@
-//! read tool — reads a file from the filesystem.
+//! read tool -- reads a file from the filesystem.
 //!
 //! Returns at most 5000 characters. If the file is larger,
 //! the output is truncated with a note. Use `offset` and `limit`
@@ -13,7 +13,7 @@ const MAX_CHARS: usize = 5000;
 pub fn definition() -> Tool {
     Tool {
         name: "read".into(),
-        description: "Read a file from the filesystem. Returns at most 5000 chars — \
+        description: "Read a file from the filesystem. Returns at most 5000 chars -- \
                      use offset/limit to paginate large files."
             .into(),
         arguments: vec![

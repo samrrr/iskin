@@ -1,4 +1,4 @@
-//! implementation_complete tool — signals that implementation is finished.
+//! implementation_complete tool -- signals that implementation is finished.
 
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};

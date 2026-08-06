@@ -1,4 +1,4 @@
-//! Stream model — the vocabulary of the three-session architecture.
+//! Stream model -- the vocabulary of the three-session architecture.
 //!
 //! See `docs/design/stream-model.md`: a conversation session talks to the user,
 //! a main session plans and delegates (never acts), and implementation sessions execute
@@ -14,11 +14,11 @@ pub type StreamId = uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamKind {
-    /// User conversation — receives messages, responds.
+    /// User conversation -- receives messages, responds.
     Conversation,
-    /// Orchestrator — plans, delegates, never acts.
+    /// Orchestrator -- plans, delegates, never acts.
     MainSession,
-    /// Worker — executes a single plan step with pinned context.
+    /// Worker -- executes a single plan step with pinned context.
     Implementation,
 }
 
@@ -30,7 +30,7 @@ pub enum StreamKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionState {
-    /// The stream is currently working — waiting for an LLM response or a
+    /// The stream is currently working -- waiting for an LLM response or a
     /// tool result. It holds an LLM slot and is pushing work forward.
     Active,
     /// The stream is idle. Nothing is running. Its transcript is persisted
@@ -78,7 +78,7 @@ pub enum StepResult {
     },
     /// One step completed successfully but more work remains.
     /// The orchestrator should call run_one_step() again.
-    /// Never serialized — internal to the orchestrator loop.
+    /// Never serialized -- internal to the orchestrator loop.
     #[serde(skip)]
     Continue,
 }

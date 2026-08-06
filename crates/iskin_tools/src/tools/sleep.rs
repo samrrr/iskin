@@ -1,4 +1,4 @@
-//! sleep tool — pauses execution for a number of seconds.
+//! sleep tool -- pauses execution for a number of seconds.
 
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument};
 

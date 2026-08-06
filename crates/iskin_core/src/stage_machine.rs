@@ -1,4 +1,4 @@
-//! Stage machine — drives the pipeline from analysis to completion.
+//! Stage machine -- drives the pipeline from analysis to completion.
 //!
 //! ```text
 //! Stage0 (dialogue) → Stage1 (strategy) → Stage2 (plan) → Stage3 (verify)
@@ -21,7 +21,7 @@ pub enum StageMachine {
 /// Result of one tick of a stage.
 #[derive(Debug, PartialEq)]
 pub enum StageResult {
-    /// Stage is running — check again next tick.
+    /// Stage is running -- check again next tick.
     Running,
     /// Advance to the specified stage number.
     Advance(u8),

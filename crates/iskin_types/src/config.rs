@@ -1,8 +1,8 @@
 //! Configuration vocabulary (D5).
 //!
 //! Structures deserialized from config files:
-//! - [`LayerSettings`] — per-stream LLM settings, passed through constructors.
-//! - [`Limits`] — system-wide limits, injected as `Arc<Limits>`.
+//! - [`LayerSettings`] -- per-stream LLM settings, passed through constructors.
+//! - [`Limits`] -- system-wide limits, injected as `Arc<Limits>`.
 //!
 //! M4.1: `WorkspacePaths` replaced by `FoldersConfig` (2 fields: storage_path,
 //! workspace_path) loaded from `bin/folders-config.json`.
@@ -22,7 +22,7 @@ pub struct FoldersConfig {
     pub workspace_path: String,
 }
 
-/// Default batch size for FactFeed — max facts injected per system message.
+/// Default batch size for FactFeed -- max facts injected per system message.
 const DEFAULT_FACT_FEED_BATCH_SIZE: usize = 10;
 /// Default tail bytes for FactFeed query-LLM window.
 const DEFAULT_FACT_FEED_TAIL_BYTES: usize = 2048;
@@ -58,7 +58,7 @@ pub enum ThinkingLevel {
 }
 
 /// LLM settings for one layer (role) or one reasoning stream.
-/// Varies between streams — always injected, never global (D5).
+/// Varies between streams -- always injected, never global (D5).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct LayerSettings {
     pub model: String,
@@ -68,7 +68,7 @@ pub struct LayerSettings {
 
 impl LayerSettings {
     /// Deterministic settings for unit tests: cheapest model, no thinking,
-    /// temperature 0. Not a `Default` impl on purpose — production code must
+    /// temperature 0. Not a `Default` impl on purpose -- production code must
     /// take settings from the config file, not from a silent default (P17).
     pub fn test_default() -> Self {
         Self {
@@ -86,7 +86,7 @@ pub struct Limits {
     pub max_context_facts: usize,
     pub max_response_tokens: usize,
     /// Allow the RunCommand action. Defaults to `false` (shell commands
-    /// disabled). Set to `true` only in trusted environments — RunCommand
+    /// disabled). Set to `true` only in trusted environments -- RunCommand
     /// executes arbitrary shell commands with no sandboxing, unlike
     /// WriteFile which is confined to the workspace root.
     #[serde(default)]
@@ -100,7 +100,7 @@ pub struct Limits {
     /// Maximum context window in tokens for transcript rendering.
     #[serde(default = "default_max_context_tokens")]
     pub max_context_tokens: usize,
-    /// Recent-token budget kept after compaction — messages from the tail
+    /// Recent-token budget kept after compaction -- messages from the tail
     /// that stay unchanged. Measured in tokens, not message count
     /// (session-structure.md §3.2).
     #[serde(default = "default_keep_recent_tokens")]

@@ -1,4 +1,4 @@
-//! create_plan tool — creates a goal plan.
+//! create_plan tool -- creates a goal plan.
 
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument};
 
