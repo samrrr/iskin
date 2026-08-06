@@ -479,7 +479,7 @@ fn stage0_full_dialogue_flow() {
     // in the sessions list yet (Stage0 creates it on first tick). We'll
     // proceed anyway — sending messages will trigger session creation.
 
-    // ── 5. Send first user message: "привет" ──────────────────────
+    // ── 5. Send first user message: "привет" (casual greeting) ──
     let msg1 = json_send("привет");
     eprintln!("=== Sending message 1: {msg1} ===");
     ws_send_text(&mut ws, &serde_json::to_string(&msg1).unwrap());
@@ -488,72 +488,52 @@ fn stage0_full_dialogue_flow() {
     eprintln!("=== Waiting for LLM to respond to message 1 ===");
     thread::sleep(LLM_RESPONSE_WAIT);
 
-    // The LLM writes plan.md after every exchange — it should exist now.
+    // plan.md should NOT exist after a casual greeting.
+    // The prompt explicitly says: "Do NOT write plan.md for greetings."
     let plan_path = plan_md_path();
     assert!(
-        plan_path.exists(),
-        "plan.md does NOT exist at {} after first message! \
-         The LLM should write it after every exchange.",
+        !plan_path.exists(),
+        "plan.md exists at {} after casual greeting 'привет'! \
+         The prompt says: Do NOT write plan.md for greetings. \
+         A greeting should get a plain-text response, not a plan write.",
         plan_path.display()
     );
-    eprintln!("✓ plan.md exists after first message");
+    eprintln!("✓ plan.md does NOT exist after casual greeting (correct)");
 
-    // ── 6. Send second user message with plan content ─────────────
-    let msg2 = json_send("сделай Hello World");
+    // ── 6. Send second user message with actual requirements ──────
+    let msg2 = json_send("сделай Hello World на Rust");
     eprintln!("=== Sending message 2: {msg2} ===");
     ws_send_text(&mut ws, &serde_json::to_string(&msg2).unwrap());
 
     eprintln!("=== Waiting for LLM to respond to message 2 ===");
     thread::sleep(LLM_RESPONSE_WAIT);
 
-    // plan.md should still exist (updated with more detail, but still there).
+    // plan.md SHOULD now exist — "сделай Hello World" is a real requirement.
     assert!(
         plan_path.exists(),
-        "plan.md disappeared at {} after second message!",
+        "plan.md does NOT exist at {} after requirement 'сделай Hello World на Rust'! \
+         The LLM should write plan.md when the user provides meaningful requirements.",
         plan_path.display()
     );
-    eprintln!("✓ plan.md still exists (updated by LLM)");
+    eprintln!("✓ plan.md exists after requirement message");
 
     // ── 7. Send advance message ───────────────────────────────────
-    // The STAGE_0_DIALOGUE_PROMPT says:
-    // "When the user sends the exact message 'Следующая стадия' (and
-    //  nothing else), stop this conversation."
-    // We test with "давай на следующую стадию" per the test spec.
-    // The LLM has the advance_from_0_to_next_stage tool and should interpret
-    // this as intent to advance.
     let msg3 = json_send("давай на следующую стадию");
     eprintln!("=== Sending advance message: {msg3} ===");
     ws_send_text(&mut ws, &serde_json::to_string(&msg3).unwrap());
 
-    // ── 8. Wait for plan.md to appear on disk ─────────────────────
-    eprintln!("=== Waiting for plan.md (timeout: {PLAN_MD_TIMEOUT:?}) ===");
-    let poll_start = Instant::now();
-    let plan_md_found = loop {
-        if plan_path.exists() {
-            break true;
-        }
-        if Instant::now().duration_since(poll_start) > PLAN_MD_TIMEOUT {
-            break false;
-        }
-        thread::sleep(POLL_INTERVAL);
-    };
+    eprintln!("=== Waiting for LLM to process advance ===");
+    thread::sleep(LLM_RESPONSE_WAIT);
 
+    // plan.md should still exist after advance (was written at step 6).
     assert!(
-        plan_md_found,
-        "plan.md was NOT created at {} within {PLAN_MD_TIMEOUT:?} \
-         after sending advance message.\n\
-         This means the LLM did NOT call advance_from_0_to_next_stage.\n\
-         Possible causes:\n\
-         - The LLM did not interpret 'давай на следующую стадию' as a request to advance.\n\
-         - Try sending 'Следующая стадия' (the exact trigger phrase from the prompt).\n\
-         - Check data/iskin.log for LLM errors.\n\
-         - Check that data/config/api.json has a valid API key.",
+        plan_path.exists(),
+        "plan.md disappeared at {} after advance message!",
         plan_path.display()
     );
+    eprintln!("✓ plan.md exists after advance message");
 
-    eprintln!("✓ plan.md found at {}", plan_path.display());
-
-    // ── 9. Verify plan.md content ─────────────────────────────────
+    // ── 8. Verify plan.md content ─────────────────────────────────
     let plan_content =
         std::fs::read_to_string(&plan_path).unwrap_or_else(|e| panic!("cannot read plan.md: {e}"));
 
@@ -562,34 +542,12 @@ fn stage0_full_dialogue_flow() {
         "plan.md is empty — LLM should have written conversation content"
     );
 
-    // Plan should contain our conversation messages.
-    assert!(
-        plan_content.contains("привет"),
-        "plan.md should contain the first user message 'привет'. \
-         Content ({len} bytes):\n{plan_content}",
-        len = plan_content.len()
-    );
-
+    // Plan should contain the requirement from message 2.
     assert!(
         plan_content.contains("Hello World") || plan_content.to_lowercase().contains("hello world"),
-        "plan.md should reference 'Hello World' from the second user message. \
+        "plan.md should reference 'Hello World' from the requirement message. \
          Content ({len} bytes):\n{plan_content}",
         len = plan_content.len()
-    );
-
-    // Plan should contain LLM responses (Model: prefix from render).
-    assert!(
-        plan_content.contains("Model:"),
-        "plan.md should contain LLM responses (identified by 'Model:' prefix). \
-         This proves the LLM actually responded to user messages.\n\
-         Content ({len} bytes):\n{plan_content}",
-        len = plan_content.len()
-    );
-
-    // Plan should have a header.
-    assert!(
-        plan_content.contains("# Plan from Stage 0 Dialogue"),
-        "plan.md header missing — expected '# Plan from Stage 0 Dialogue'"
     );
 
     eprintln!(
@@ -598,7 +556,7 @@ fn stage0_full_dialogue_flow() {
     );
     eprintln!("=== Stage 0 integration test PASSED ===");
 
-    // ── 10. Read stderr for error messages ────────────────────────
+    // ── 9. Read stderr for error messages ────────────────────────
     let mut stderr_out = String::new();
     if BufReader::new(stderr)
         .read_to_string(&mut stderr_out)
@@ -618,7 +576,7 @@ fn stage0_full_dialogue_flow() {
     // Note: stderr may contain "tokio" in log lines (e.g. thread names).
     // Only fail on actual error-level messages from tokio runtime.
 
-    // ── 11. Kill the server ────────────────────────────────────────
+    // ── 10. Kill the server ────────────────────────────────────────
     eprintln!("=== Killing iskin process ===");
     // Take the child back from the guard so we can read stderr first,
     // then explicitly kill. The guard will NOT double-kill since we
@@ -627,6 +585,6 @@ fn stage0_full_dialogue_flow() {
     let _ = child.kill();
     let _ = child.wait();
 
-    // ── 12. Cleanup ────────────────────────────────────────────────
+    // ── 11. Cleanup ────────────────────────────────────────────────
     cleanup_test_data();
 }

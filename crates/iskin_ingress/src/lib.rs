@@ -16,6 +16,12 @@ use crate::parse::{parse_fact_extraction_response, ParsedFact};
 
 /// Layer 1 of the cognitive architecture: turns raw input messages into
 /// structured [`Fact`] values via LLM extraction.
+///
+/// **Status: NOT YET WIRED.** This is a future integration point.
+/// Currently `spawn_orchestrated_stream` in `iskin::api` bypasses ingress
+/// and routes all messages directly to Stage 0. When connected, this will
+/// classify intent (small-talk vs planning) before the message reaches
+/// the stage machine, so casual greetings don't trigger plan.md writes.
 pub struct IngressEngine {
     llm_caller: Box<dyn LlmCaller>,
     default_entities: Vec<EntityId>,

@@ -240,7 +240,10 @@ mod tests {
                 let count = prompt.matches(placeholder).count();
                 assert!(
                     count == 1,
-                    "prompt {name}: {placeholder} must appear exactly once, found {count} times"
+                    "prompt {name}: {placeholder} must appear exactly once, found {count} times. \
+                     Each placeholder (path, storage dir, etc.) must be defined in exactly ONE \
+                     place in the prompt. Never duplicate paths — it creates divergence risk \
+                     when one occurrence gets updated and the other doesn't."
                 );
             }
         }
