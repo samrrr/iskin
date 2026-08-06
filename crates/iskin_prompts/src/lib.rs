@@ -183,7 +183,10 @@ mod tests {
     #[test]
     fn test_render_intent_decomposition_prompt() {
         let prompt = render_intent_decomposition_prompt("fix it");
-        assert!(prompt.contains("Conversation:\nfix it"));
+        // "Conversation:" + newline + "fix it" — newline is \n on Unix, \r\n on Windows.
+        let has_conversation = prompt.contains("Conversation:")
+            && (prompt.contains("\nfix it") || prompt.contains("\r\nfix it"));
+        assert!(has_conversation, "expected 'Conversation:\\nfix it' in prompt");
         assert!(prompt.contains("\"status\": \"ready\""));
         assert!(prompt.contains("\"status\": \"clarify\""));
         assert!(prompt.contains("intent decomposition front-end"));
