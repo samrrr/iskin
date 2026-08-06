@@ -19,8 +19,6 @@ pub const INGRESS_FACT_EXTRACTION: &str =
     include_str!("prompts/ingress-fact-extraction.md");
 pub const CORE_ACTION_SELECTION: &str =
     include_str!("prompts/core-action-selection.md");
-pub const ACTIONS_DESCRIPTION: &str =
-    include_str!("prompts/actions-description.md");
 pub const PLANNER_PLAN_GENERATION: &str =
     include_str!("prompts/planner-plan-generation.md");
 pub const INTENT_DECOMPOSITION: &str =
@@ -172,11 +170,10 @@ mod tests {
         let prompt = render_core_prompt(
             "Fix the build error",
             "- build.rs line 42 fails",
-            ACTIONS_DESCRIPTION,
+            "read, write, edit, report_to_main",
         );
         assert!(prompt.contains("Fix the build error"));
         assert!(prompt.contains("- build.rs line 42 fails"));
-        assert!(prompt.contains("read { path: String"));
         assert!(prompt.contains("expected_state"));
         assert!(prompt.contains("report_to_main"));
     }
@@ -209,15 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn test_actions_description_is_not_empty() {
-        assert!(!ACTIONS_DESCRIPTION.is_empty());
-        assert!(ACTIONS_DESCRIPTION.contains("read"));
-        assert!(ACTIONS_DESCRIPTION.contains("write"));
-        assert!(ACTIONS_DESCRIPTION.contains("edit"));
-        assert!(ACTIONS_DESCRIPTION.contains("delete"));
-        assert!(ACTIONS_DESCRIPTION.contains("run_command"));
-        assert!(ACTIONS_DESCRIPTION.contains("report_to_main"));
-    }
 
     #[test]
     fn test_all_placeholders_replaced() {
@@ -251,7 +239,6 @@ mod tests {
             ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
             ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT),
             ("RECORDER_CLASSIFICATION", RECORDER_CLASSIFICATION),
-            // ACTIONS_DESCRIPTION is tool docs, not a system prompt — exempt.
         ];
 
         const MANDATORY: &[&str] = &["{workspace_dir}", "{storage_dir}"];
