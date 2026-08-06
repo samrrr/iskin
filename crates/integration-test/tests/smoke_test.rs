@@ -150,7 +150,7 @@ async fn stage0_creates_dialogue_session() {
     let user_text = entries2[1]["variant"]["text"].as_str().unwrap();
     assert_eq!(user_text, "привет", "user text must match");
 
-    eprintln!("✓ user message 'привет' appears in transcript immediately");
+    eprintln!("[OK] user message 'привет' appears in transcript immediately");
 
     let _ = ws.close(None).await;
     guard.kill_and_wait();

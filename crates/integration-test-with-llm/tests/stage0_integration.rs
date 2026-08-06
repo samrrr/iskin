@@ -546,7 +546,7 @@ fn stage0_full_dialogue_flow() {
          A greeting should get a plain-text response, not a plan write.",
         plan_path.display()
     );
-    eprintln!("✓ plan.md does NOT exist after casual greeting (correct)");
+    eprintln!("[OK] plan.md does NOT exist after casual greeting (correct)");
 
     // ── 6. Send second user message with actual requirements ──────
     let msg2 = json_send("сделай Hello World на Rust");
@@ -563,7 +563,7 @@ fn stage0_full_dialogue_flow() {
          The LLM should write plan.md when the user provides meaningful requirements.",
         plan_path.display()
     );
-    eprintln!("✓ plan.md exists after requirement message");
+    eprintln!("[OK] plan.md exists after requirement message");
 
     // ── 7. Send advance message ───────────────────────────────────
     let msg3 = json_send("давай на следующую стадию");
@@ -579,7 +579,7 @@ fn stage0_full_dialogue_flow() {
         "plan.md disappeared at {} after advance message!",
         plan_path.display()
     );
-    eprintln!("✓ plan.md exists after advance message");
+    eprintln!("[OK] plan.md exists after advance message");
 
     // ── 8. Verify plan.md content ─────────────────────────────────
     let plan_content =
@@ -599,7 +599,7 @@ fn stage0_full_dialogue_flow() {
     );
 
     eprintln!(
-        "✓ plan.md content verified ({len} bytes)",
+        "[OK] plan.md content verified ({len} bytes)",
         len = plan_content.len()
     );
     eprintln!("=== Stage 0 integration test PASSED ===");

@@ -99,5 +99,5 @@ fn iskin_fails_immediately_when_port_is_occupied() {
         "port {port} must be free after both iskin and occupying listener dropped"
     );
 
-    eprintln!("✓ iskin correctly fails (exit 1) on occupied port {port}");
+    eprintln!("[OK] iskin correctly fails (exit 1) on occupied port {port}");
 }
