@@ -217,8 +217,18 @@ impl ToolRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::is_integer;
+    use super::super::types::{is_integer, ToolHandler};
     use super::*;
+    use async_trait::async_trait;
+
+    /// Test stub handler.
+    struct TestHandler;
+    #[async_trait]
+    impl ToolHandler for TestHandler {
+        async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+            Ok("test".into())
+        }
+    }
 
     /// Helper: build a simple read tool.
     fn read_tool() -> Tool {
@@ -245,6 +255,7 @@ mod tests {
                     description: "Max lines".into(),
                 },
             ],
+            handler: Box::new(TestHandler),
         }
     }
 
@@ -273,6 +284,7 @@ mod tests {
                     description: "Allow overwrite".into(),
                 },
             ],
+            handler: Box::new(TestHandler),
         }
     }
 
@@ -338,6 +350,7 @@ mod tests {
             name: "ping".into(),
             description: "Ping".into(),
             arguments: vec![],
+            handler: Box::new(TestHandler),
         });
         let result = reg.validate("ping", &serde_json::json!({"extra": 1}));
         match result {
@@ -466,6 +479,7 @@ mod tests {
                 required: true,
                 description: "Scale factor".into(),
             }],
+            handler: Box::new(TestHandler),
         });
         // Float should accept both integers and floats.
         assert!(reg
@@ -488,6 +502,7 @@ mod tests {
                 required: true,
                 description: "Seconds".into(),
             }],
+            handler: Box::new(TestHandler),
         });
         // Boolean should fail for integer arg.
         let result = reg.validate("sleep", &serde_json::json!({"seconds": true}));
@@ -507,6 +522,7 @@ mod tests {
                 required: true,
                 description: "Any json value".into(),
             }],
+            handler: Box::new(TestHandler),
         });
         assert!(reg
             .validate("generic", &serde_json::json!({"data": "string"}))
@@ -563,6 +579,7 @@ mod tests {
             name: "read".into(),
             description: "Updated read".into(),
             arguments: vec![],
+            handler: Box::new(TestHandler),
         };
         reg.register(new_read);
         let tool = reg.get("read").unwrap();
@@ -612,6 +629,7 @@ mod tests {
                 required: false,
                 description: "Timeout ms".into(),
             }],
+            handler: Box::new(TestHandler),
         });
         // Non-object with no required args — should pass.
         assert!(reg
@@ -681,6 +699,7 @@ mod tests {
                 required: true,
                 description: "File path".into(),
             }],
+            handler: Box::new(TestHandler),
         });
         let formatted = reg.format_for_llm();
         assert!(formatted.contains("read { path: String } — Read a file"));

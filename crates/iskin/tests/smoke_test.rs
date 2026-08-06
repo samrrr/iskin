@@ -18,7 +18,11 @@ use tokio_tungstenite::tungstenite::Message as WsMsg;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn find_free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 #[tokio::test]
@@ -47,8 +51,11 @@ async fn stage0_creates_dialogue_session() {
     let mut bound = false;
     while start.elapsed() < START_TIMEOUT {
         if let Ok(Some(status)) = child.try_wait() {
-            child.kill().ok(); child.wait().ok();
-            if !real_exists { fs::remove_file(&api_json).ok(); }
+            child.kill().ok();
+            child.wait().ok();
+            if !real_exists {
+                fs::remove_file(&api_json).ok();
+            }
             panic!("iskin exited with {status} before binding port");
         }
         if TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
@@ -58,8 +65,11 @@ async fn stage0_creates_dialogue_session() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !bound {
-        child.kill().ok(); child.wait().ok();
-        if !real_exists { fs::remove_file(&api_json).ok(); }
+        child.kill().ok();
+        child.wait().ok();
+        if !real_exists {
+            fs::remove_file(&api_json).ok();
+        }
         panic!("port not open after {START_TIMEOUT:?}");
     }
 
@@ -75,17 +85,20 @@ async fn stage0_creates_dialogue_session() {
     // Poll sessions until dialogue appears.
     let mut found = false;
     for attempt in 0..10 {
-        ws.send(WsMsg::Text(r#"{"type":"sessions"}"#.into())).await.expect("ws send");
+        ws.send(WsMsg::Text(r#"{"type":"sessions"}"#.into()))
+            .await
+            .expect("ws send");
 
         let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-            .await.expect("recv timeout")
+            .await
+            .expect("recv timeout")
             .expect("ws closed")
             .expect("ws error");
         if let WsMsg::Text(text) = frame {
             let v: JsonValue = serde_json::from_str(&text).expect("json");
-            let has_dialogue = v["sessions"].as_array().map_or(false, |arr| {
-                arr.iter().any(|s| s["id"] == "dialogue")
-            });
+            let has_dialogue = v["sessions"]
+                .as_array()
+                .map_or(false, |arr| arr.iter().any(|s| s["id"] == "dialogue"));
             if has_dialogue {
                 found = true;
                 break;
@@ -99,10 +112,13 @@ async fn stage0_creates_dialogue_session() {
 
     // Request transcript — verify system prompt is present.
     let req = serde_json::json!({"type":"transcript","session_id":"dialogue"});
-    ws.send(WsMsg::Text(req.to_string().into())).await.expect("transcript send");
+    ws.send(WsMsg::Text(req.to_string().into()))
+        .await
+        .expect("transcript send");
 
     let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await.expect("timeout")
+        .await
+        .expect("timeout")
         .expect("closed")
         .expect("error");
     let transcript: JsonValue = match frame {
@@ -122,9 +138,15 @@ async fn stage0_creates_dialogue_session() {
 
     let system_text = first["variant"]["text"].as_str().unwrap();
     assert!(!system_text.is_empty(), "system prompt must be non-empty");
-    assert!(system_text.contains("stage"), "system prompt must mention 'stage'");
+    assert!(
+        system_text.contains("stage"),
+        "system prompt must mention 'stage'"
+    );
 
     let _ = ws.close(None).await;
-    child.kill().ok(); child.wait().ok();
-    if !real_exists { fs::remove_file(&api_json).ok(); }
+    child.kill().ok();
+    child.wait().ok();
+    if !real_exists {
+        fs::remove_file(&api_json).ok();
+    }
 }

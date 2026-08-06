@@ -1891,24 +1891,36 @@ pub async fn run_one_step(
                 };
                 let (ok, output) = match validation {
                     Ok(()) => {
-                        // Determine should_stop from tool semantics.
-                        let should_stop = match tool_name.as_str() {
-                            "advance_from_0_to_next_stage" | "implementation_complete" => true,
-                            "report_to_user" => {
-                                // Heuristic: if wait is true → stop; if false → continue.
-                                args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)
+                        // Execute the real tool handler.
+                        let tool = tools
+                            .get(tool_name)
+                            .expect("tool must exist after validation");
+                        let exec_result = tool.handler.execute(args.clone()).await;
+                        match exec_result {
+                            Ok(out) => {
+                                // Determine should_stop from tool semantics.
+                                let should_stop = match tool_name.as_str() {
+                                    "advance_from_0_to_next_stage" | "implementation_complete" => {
+                                        true
+                                    }
+                                    "report_to_user" => {
+                                        // Heuristic: if wait is true → stop; if false → continue.
+                                        args.get("wait").and_then(|v| v.as_bool()).unwrap_or(true)
+                                    }
+                                    _ => false,
+                                };
+                                // Set last_should_stop — only the last tool matters.
+                                last_should_stop = should_stop;
+
+                                // Notify the callback AFTER successful validation.
+                                if let Some(cb) = on_tool {
+                                    cb(tool_name);
+                                }
+
+                                (true, out)
                             }
-                            _ => false,
-                        };
-                        // Set last_should_stop — only the last tool matters.
-                        last_should_stop = should_stop;
-
-                        // Notify the callback AFTER successful validation.
-                        if let Some(cb) = on_tool {
-                            cb(tool_name);
+                            Err(e) => (false, e),
                         }
-
-                        (true, format!("Executed {tool_name}"))
                     }
                     Err(e) => (false, e.to_string()),
                 };

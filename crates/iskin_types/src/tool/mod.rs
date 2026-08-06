@@ -5,5 +5,5 @@ pub mod types;
 pub mod validation;
 
 pub use registry::ToolRegistry;
-pub use types::{ArgumentKind, SessionKind, Tool, ToolArgument};
+pub use types::{ArgumentKind, SessionKind, Tool, ToolArgument, ToolHandler};
 pub use validation::{ValidationError, ValidationStage};

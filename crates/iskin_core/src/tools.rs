@@ -2,7 +2,146 @@
 //! Stages decide which tools to give their sessions — the registry
 //! is generic and knows nothing about session or stage types.
 
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolRegistry};
+use async_trait::async_trait;
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolRegistry};
+
+// ── Tool handlers ─────────────────────────────────────────────────────
+
+struct ReadFile;
+#[async_trait]
+impl ToolHandler for ReadFile {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let path = args["path"].as_str().ok_or("path is required")?;
+        let content = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(content)
+    }
+}
+
+struct WriteFile;
+#[async_trait]
+impl ToolHandler for WriteFile {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let path = args["path"].as_str().ok_or("path is required")?;
+        let content = args["content"].as_str().ok_or("content is required")?;
+        let overwrite = args
+            .get("overwrite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !overwrite && std::path::Path::new(path).exists() {
+            return Err("file exists and overwrite is false".into());
+        }
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        tokio::fs::write(path, content)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("wrote {} bytes to {path}", content.len()))
+    }
+}
+
+struct RunCommand;
+#[async_trait]
+impl ToolHandler for RunCommand {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let command = args["command"].as_str().ok_or("command is required")?;
+        let output = if let Some(dir) = args.get("cwd").and_then(|v| v.as_str()) {
+            tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .current_dir(dir)
+                .output()
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .output()
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+}
+
+struct EditFile;
+#[async_trait]
+impl ToolHandler for EditFile {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let path = args["path"].as_str().ok_or("path is required")?;
+        let edits = args["edits"].as_array().ok_or("edits must be an array")?;
+        let mut content = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        for edit in edits {
+            let old = edit["old_text"].as_str().ok_or("old_text is required")?;
+            let new = edit["new_text"].as_str().ok_or("new_text is required")?;
+            if let Some(pos) = content.find(old) {
+                content.replace_range(pos..pos + old.len(), new);
+            } else {
+                return Err(format!("old_text not found: {old}"));
+            }
+        }
+        tokio::fs::write(path, &content)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok("file edited".into())
+    }
+}
+
+struct DeleteFile;
+#[async_trait]
+impl ToolHandler for DeleteFile {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let path = args["path"].as_str().ok_or("path is required")?;
+        tokio::fs::remove_file(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("deleted {path}"))
+    }
+}
+
+struct ReportToUserHandler;
+#[async_trait]
+impl ToolHandler for ReportToUserHandler {
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+        let message = args["message"].as_str().unwrap_or("");
+        Ok(message.to_string())
+    }
+}
+
+struct AdvanceFrom0ToNextStageHandler;
+#[async_trait]
+impl ToolHandler for AdvanceFrom0ToNextStageHandler {
+    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+        Ok("advancing to Stage 1".to_string())
+    }
+}
+
+struct ImplementationCompleteHandler;
+#[async_trait]
+impl ToolHandler for ImplementationCompleteHandler {
+    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+        Ok("implementation marked complete".to_string())
+    }
+}
+
+/// No-op handler for tools that aren't implemented yet (send_message, create_plan,
+/// spawn_impl, sleep).
+struct NoopHandler;
+#[async_trait]
+impl ToolHandler for NoopHandler {
+    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+        Ok("not implemented".to_string())
+    }
+}
+
+// ── Tool sets ─────────────────────────────────────────────────────────
 
 pub fn conversation_toolset() -> ToolRegistry {
     let mut reg = base_toolset();
@@ -25,6 +164,7 @@ pub fn conversation_toolset() -> ToolRegistry {
                 description: "true: wait for user reply. false: continue working.".into(),
             },
         ],
+        handler: Box::new(ReportToUserHandler),
     });
     reg.register(Tool {
         name: "advance_from_0_to_next_stage".into(),
@@ -37,6 +177,7 @@ pub fn conversation_toolset() -> ToolRegistry {
             required: false,
             description: "Brief summary of the plan being advanced".to_string(),
         }],
+        handler: Box::new(AdvanceFrom0ToNextStageHandler),
     });
     reg
 }
@@ -62,6 +203,7 @@ pub fn impl_toolset() -> ToolRegistry {
                 description: "true: wait for user reply. false: continue working.".into(),
             },
         ],
+        handler: Box::new(ReportToUserHandler),
     });
     reg.register(Tool {
         name: "implementation_complete".into(),
@@ -72,6 +214,7 @@ pub fn impl_toolset() -> ToolRegistry {
             required: false,
             description: "Summary of what was done".to_string(),
         }],
+        handler: Box::new(ImplementationCompleteHandler),
     });
     reg
 }
@@ -95,6 +238,7 @@ pub fn main_toolset() -> ToolRegistry {
                 description: "The message body.".into(),
             },
         ],
+        handler: Box::new(NoopHandler),
     });
     reg.register(Tool {
         name: "create_plan".into(),
@@ -105,6 +249,7 @@ pub fn main_toolset() -> ToolRegistry {
             required: true,
             description: "Goal description for the plan.".into(),
         }],
+        handler: Box::new(NoopHandler),
     });
     reg.register(Tool {
         name: "spawn_impl".into(),
@@ -123,6 +268,7 @@ pub fn main_toolset() -> ToolRegistry {
                 description: "Optional list of file paths the sub-agent should work with.".into(),
             },
         ],
+        handler: Box::new(NoopHandler),
     });
     reg.register(Tool {
         name: "sleep".into(),
@@ -133,6 +279,7 @@ pub fn main_toolset() -> ToolRegistry {
             required: true,
             description: "Number of seconds to sleep.".into(),
         }],
+        handler: Box::new(NoopHandler),
     });
     reg
 }
@@ -163,6 +310,7 @@ pub fn base_toolset() -> ToolRegistry {
                 description: "Maximum number of lines to read.".into(),
             },
         ],
+        handler: Box::new(ReadFile),
     });
     reg.register(Tool {
         name: "write".into(),
@@ -187,6 +335,7 @@ pub fn base_toolset() -> ToolRegistry {
                 description: "Whether to overwrite an existing file. Defaults to false.".into(),
             },
         ],
+        handler: Box::new(WriteFile),
     });
     reg.register(Tool {
         name: "edit".into(),
@@ -206,6 +355,7 @@ pub fn base_toolset() -> ToolRegistry {
                     "Array of edit operations, each with 'old_text' and 'new_text' fields.".into(),
             },
         ],
+        handler: Box::new(EditFile),
     });
     reg.register(Tool {
         name: "delete".into(),
@@ -216,6 +366,7 @@ pub fn base_toolset() -> ToolRegistry {
             required: true,
             description: "Path to the file to delete.".into(),
         }],
+        handler: Box::new(DeleteFile),
     });
     reg.register(Tool {
         name: "run_command".into(),
@@ -234,6 +385,7 @@ pub fn base_toolset() -> ToolRegistry {
                 description: "Working directory for the command.".into(),
             },
         ],
+        handler: Box::new(RunCommand),
     });
     reg
 }
@@ -274,5 +426,21 @@ mod tests {
         assert!(names.contains(&"run_command"));
         assert!(names.contains(&"report_to_user"));
         assert!(names.contains(&"implementation_complete"));
+    }
+
+    #[test]
+    fn base_toolset_has_real_handlers() {
+        let reg = base_toolset();
+        let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        // Verify handler is set by checking it doesn't return the stub error.
+        for tool in reg.iter() {
+            let result = rt.block_on(tool.handler.execute(serde_json::json!({})));
+            // real handlers should not return the stub error message
+            let err_msg = result.expect_err("handler should error with missing args");
+            assert_ne!(
+                err_msg,
+                "tool handler not set (deserialized or cloned Tool has no handler)"
+            );
+        }
     }
 }

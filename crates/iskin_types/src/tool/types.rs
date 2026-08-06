@@ -9,16 +9,75 @@
 //!
 //! See `docs/design/tools.md` for the full specification.
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+
+// ── ToolHandler trait ─────────────────────────────────────────────────
+
+/// Async handler for a tool — executes the tool and returns a result.
+#[async_trait]
+pub trait ToolHandler: Send + Sync {
+    /// Execute the tool. Returns `Ok(output)` or `Err(user-visible error message)`.
+    async fn execute(&self, args: serde_json::Value) -> Result<String, String>;
+}
 
 // ── Tool definition ──────────────────────────────────────────────────
 
 /// A named function with typed arguments that the LLM can call.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
     pub arguments: Vec<ToolArgument>,
+    #[serde(skip, default = "default_tool_handler")]
+    pub handler: Box<dyn ToolHandler>,
+}
+
+impl std::fmt::Debug for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tool")
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("arguments", &self.arguments)
+            .field("handler", &"<handler>")
+            .finish()
+    }
+}
+
+impl Clone for Tool {
+    fn clone(&self) -> Self {
+        // ToolHandler is trait-object — the real cloning would require
+        // a clone_box method. For now, cloning a Tool resets to the stub
+        // handler. Production code should register fresh tools rather
+        // than clone them.
+        Self {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            arguments: self.arguments.clone(),
+            handler: default_tool_handler(),
+        }
+    }
+}
+
+impl PartialEq for Tool {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.description == other.description
+            && self.arguments == other.arguments
+    }
+}
+
+/// Stub handler used as the default when a Tool is deserialized or cloned.
+struct StubToolHandler;
+#[async_trait]
+impl ToolHandler for StubToolHandler {
+    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+        Err("tool handler not set (deserialized or cloned Tool has no handler)".into())
+    }
+}
+
+fn default_tool_handler() -> Box<dyn ToolHandler> {
+    Box::new(StubToolHandler)
 }
 
 /// One argument a [`Tool`] accepts.
