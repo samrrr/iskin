@@ -232,7 +232,7 @@ Write the plan to `plan.md` using the `write` tool:
 
 ```
 write(
-    path: "state/plan/stage_0/plan.md",
+    path: "data/state/plan/stage_0/plan.md",
     content: <the full plan in markdown>,
     overwrite: true
 )

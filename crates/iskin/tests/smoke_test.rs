@@ -130,7 +130,12 @@ async fn stage0_creates_dialogue_session() {
         .as_array()
         .expect("entries must be array");
     assert!(!entries.is_empty(), "transcript is empty");
-    assert_eq!(entries.len(), 1, "expected exactly 1 entry (system prompt), got {}", entries.len());
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected exactly 1 entry (system prompt), got {}",
+        entries.len()
+    );
 
     let first = &entries[0];
     let variant_type = first["variant"]["type"].as_str().unwrap();
