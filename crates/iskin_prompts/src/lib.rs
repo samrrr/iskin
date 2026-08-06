@@ -239,6 +239,35 @@ mod tests {
     }
 
     #[test]
+    fn test_mandatory_placeholders_present() {
+        // Every prompt must contain these — enforced at build time.
+        // If a prompt is missing one, this test fails and CI blocks the PR.
+        const PROMPTS: &[(&str, &str)] = &[
+            ("INGRESS_FACT_EXTRACTION", INGRESS_FACT_EXTRACTION),
+            ("CORE_ACTION_SELECTION", CORE_ACTION_SELECTION),
+            ("PLANNER_PLAN_GENERATION", PLANNER_PLAN_GENERATION),
+            ("INTENT_DECOMPOSITION", INTENT_DECOMPOSITION),
+            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT),
+            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY),
+            ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT),
+            ("RECORDER_CLASSIFICATION", RECORDER_CLASSIFICATION),
+            // ACTIONS_DESCRIPTION is tool docs, not a system prompt — exempt.
+        ];
+
+        const MANDATORY: &[&str] = &["{workspace_dir}", "{storage_dir}"];
+
+        for (name, prompt) in PROMPTS {
+            assert!(!prompt.is_empty(), "prompt {name} is empty");
+            for placeholder in MANDATORY {
+                assert!(
+                    prompt.contains(placeholder),
+                    "prompt {name} is missing mandatory placeholder {placeholder}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_decomposer_assessment_is_not_empty() {
         assert!(!DECOMPOSER_ASSESSMENT.is_empty());
         assert!(DECOMPOSER_ASSESSMENT.contains("clarity"));
