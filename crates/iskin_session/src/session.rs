@@ -2127,12 +2127,13 @@ pub async fn run_one_step(
         let should_continue = {
             let session = session_ptr.read().await;
             let mut rs = session.run_state.lock().await;
-            let has_pending = !rs.pending_messages.is_empty();
+            let new_pending = !rs.pending_messages.is_empty();
             rs.pending_messages.clear();
             drop(rs);
             drop(session);
 
-            let cont = has_pending || !last_should_stop;
+            // Continue if: pending at start, new messages during LLM, or tool says so.
+            let cont = had_pending || new_pending || !last_should_stop;
             if !cont {
                 let session = session_ptr.read().await;
                 let mut rs = session.run_state.lock().await;
@@ -2166,18 +2167,18 @@ pub async fn run_one_step(
             None,
         ));
 
-        let has_pending = {
+        let new_pending = {
             let mut rs = session.run_state.lock().await;
             let had = !rs.pending_messages.is_empty();
             rs.pending_messages.clear();
-            if !had {
+            if !had && !had_pending {
                 rs.is_running = false;
             }
             had
         };
 
         let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        has_pending
+        had_pending || new_pending
     }
 }
 
