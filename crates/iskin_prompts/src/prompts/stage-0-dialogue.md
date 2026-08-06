@@ -20,17 +20,18 @@ every exchange.
 
 ## Plan
 
-Write the plan to `plan.md` using the `write` tool:
+Write the plan using the `write` tool. The plan goes into **storage**
+(not workspace):
 
 ```
 write(
-    path: "state/plan/stage_0/plan.md",
+    path: "{storage_dir}/plan/stage_0/plan.md",
     content: <the full plan in markdown>,
     overwrite: true
 )
 ```
 
-Update `plan.md` after EVERY user message — even a short reply. The file
+Update the plan after EVERY user message — even a short reply. The file
 must always reflect the current state of the plan.
 
 ## Tools
@@ -42,7 +43,7 @@ You MUST use these tools:
 ## Rules
 
 - Ask one question at a time.
-- Write plan.md after EVERY exchange (both the LLM response AND the user reply).
+- Write plan.md (in storage) after EVERY exchange (both the LLM response AND the user reply).
 - Use `report_to_user(message, wait: true)` for every response. Set wait=true.
 - Use `advance_from_0_to_next_stage` ONLY when the user explicitly asks to
   advance (e.g. "Следующая стадия", "давай дальше", "давай на следующую стадию",
