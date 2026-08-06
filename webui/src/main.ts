@@ -173,8 +173,21 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
   content.className = "transcript-content";
   let text = (v.text as string) || "";
   if (v.type === "model_tool_calls") {
-    const calls: Array<{function?: {name?: string}}> = v.tool_calls as Array<{function?: {name?: string}}> || [];
-    text = text || `[calling: ${calls.map(c => c.function?.name || "?").join(", ")}]`;
+    const calls: Array<{function?: {name?: string; arguments?: string}; id?: string}> = v.tool_calls as Array<{function?: {name?: string; arguments?: string}; id?: string}> || [];
+    if (calls.length === 1 && calls[0].function) {
+      const f = calls[0].function;
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(f.arguments || "{}"); } catch { /* raw string */ }
+      const argsStr = JSON.stringify(args, null, 2);
+      text = `${f.name}\n${argsStr}`;
+    } else {
+      text = calls.map(c => {
+        const f = c.function;
+        let args: Record<string, unknown> = {};
+        try { args = JSON.parse(f?.arguments || "{}"); } catch { /* raw */ }
+        return `${f?.name || "?"}: ${JSON.stringify(args)}`;
+      }).join("\n---\n");
+    }
   } else if (v.type === "model_thinking") {
     text = `[think] ${text}`;
   } else if (v.type === "tool_result")
