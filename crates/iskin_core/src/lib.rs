@@ -1,14 +1,8 @@
 //! iskin_core -- the assembler.
 //!
-//! Main loop, state machine, goal decomposition, parallel reasoning
-//! streams (tokio tasks), monitors (merge/continue/kill), expected-vs-
-//! actual state verification. Wires everything through iskin_types traits.
+//! Stage machine, session orchestration, and planning pipeline.
+//! Wires everything through iskin_types traits.
 //! All knowledge of the whole system lives here and only here.
-//!
-//! The [`orchestrator`] module runs three sessions (conversation / main /
-//! implementation) over tokio channels. The implementation session is transcript-based: a
-//! persistent chat transcript accumulates model thinking and tool results,
-//! `docs/design/fact-feed.md`).
 //!
 //! This crate also owns the shared LLM-response plumbing: parsing typed
 //! [`Transition`]s out of raw model text ([`parse_transition`]) and the

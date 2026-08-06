@@ -1,12 +1,8 @@
 //! iskin -- binary entry point.
 //!
-//! Two modes:
-//! - `--demo` -- M1 hardcoded end-to-end pipeline run (hello-world project).
-//! - default  -- WebSocket API server (single `ws://…/ws` endpoint, JSON
-//!   envelope protocol; see `docs/design/interface.md`). M2.3b wires
-//!   the server to the Conversation stream (`api::spawn_conversation_stream`),
-//!   a simple acknowledging loop -- LLM intent decomposition and forwarding
-//!   to the main session arrive in M2.6.
+//! WebSocket API server (single `ws://…/ws` endpoint, JSON
+//! envelope protocol). Stage machine drives the planning pipeline
+//! across stages 0-5.
 
 mod api;
 

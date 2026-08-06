@@ -7,7 +7,7 @@
 //! 4. TYPES MATCH -- each arg value matches declared ArgumentKind?
 //! 5. PRECONDITIONS -- tool-specific checks (handled by executor, not registry).
 //!
-//! See `docs/design/tools.md` for the full specification.
+//! See `docs/specs/tools/tools.md` for the full specification.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

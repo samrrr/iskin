@@ -2,7 +2,7 @@
 //!
 //! A transcript is a persistent chat between the model, tools, and the system.
 //! Facts are drip-fed into the transcript as system messages between turns,
-//! per the Fact Feed design (`docs/design/fact-feed.md`).
+//! per the Fact Feed design.
 
 use crate::session::{Message, MessageVariant};
 
