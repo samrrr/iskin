@@ -217,6 +217,8 @@ pub struct Stage1 {
     advance_signal: Arc<Mutex<Option<StageResult>>>,
     /// Whether dialogue session is set up.
     dialogue_spawned: bool,
+    /// Whether generation has been launched (prevent double-spawn).
+    generation_started: bool,
     /// Dialogue session id.
     dialogue_session_id: Option<SessionId>,
 }
@@ -246,6 +248,7 @@ impl Stage1 {
             outbound,
             advance_signal: Arc::new(Mutex::new(None)),
             dialogue_spawned: false,
+            generation_started: false,
             dialogue_session_id: None,
         }
     }
@@ -925,23 +928,13 @@ impl Stage for Stage1 {
 
         match self.phase {
             Stage1Phase::Generating => {
-                // Start generation on first tick.
-                if self.strategies_slot.lock().unwrap().is_none() {
-                    // Check if we need to start (first tick).
-                    // Use a generation_started flag.
+                // Guard: spawn only once.
+                if !self.generation_started {
+                    self.generation_started = true;
+                    self.start_generation();
+                    return StageResult::Running;
                 }
-                // Check if done.
-                let done = {
-                    let guard = self.strategies_slot.lock().unwrap();
-                    if guard.is_some() {
-                        true
-                    } else {
-                        // Not started yet — start now.
-                        drop(guard);
-                        self.start_generation();
-                        return StageResult::Running;
-                    }
-                };
+                let done = { self.strategies_slot.lock().unwrap().is_some() };
                 if done {
                     let strategies = self.strategies_slot.lock().unwrap().take().unwrap();
                     if strategies.is_empty() {
