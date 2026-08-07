@@ -10,6 +10,7 @@
 //! Non-blocking tick() drives the internal state machine. Each phase
 //! spawns tokio tasks; results land in shared slots polled by tick().
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -194,10 +195,6 @@ pub struct Stage1 {
     phase: Stage1Phase,
     llm: Arc<dyn LlmCaller + Send + Sync>,
     model: String,
-    /// Plan from Stage 0.
-    plan_md: String,
-    /// Shared slot: generated strategies.
-    strategies_slot: StrategySlot,
     /// Shared slot: deduplicated strategies.
     deduped_slot: StrategySlot,
     /// Shared slot: reviewed strategies + verdicts.
@@ -219,6 +216,10 @@ pub struct Stage1 {
     dialogue_spawned: bool,
     /// Whether generation has been launched (prevent double-spawn).
     generation_started: bool,
+    /// Completion signals for the 3 strategy generation sessions.
+    stream_done: [Arc<AtomicBool>; 3],
+    /// Output dirs for the 3 streams (used to read generated plans).
+    stream_dirs: [std::path::PathBuf; 3],
     /// Dialogue session id.
     dialogue_session_id: Option<SessionId>,
 }
@@ -232,13 +233,10 @@ impl Stage1 {
         inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
         #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
     ) -> Self {
-        let plan_md = Self::load_plan_md();
         Self {
             phase: Stage1Phase::Generating,
             llm,
             model,
-            plan_md,
-            strategies_slot: Arc::new(Mutex::new(None)),
             deduped_slot: Arc::new(Mutex::new(None)),
             reviewed_slot: Arc::new(Mutex::new(None)),
             ranked_slot: Arc::new(Mutex::new(None)),
@@ -249,25 +247,18 @@ impl Stage1 {
             advance_signal: Arc::new(Mutex::new(None)),
             dialogue_spawned: false,
             generation_started: false,
+            stream_done: [
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            ],
+            stream_dirs: [
+                std::path::PathBuf::new(),
+                std::path::PathBuf::new(),
+                std::path::PathBuf::new(),
+            ],
             dialogue_session_id: None,
         }
-    }
-
-    /// Load plan.md from Stage 0 output.
-    fn load_plan_md() -> String {
-        let path = iskin_config::storage_path()
-            .join("state")
-            .join("plan")
-            .join("stage_0")
-            .join("plan.md");
-        std::fs::read_to_string(&path).unwrap_or_else(|_| {
-            iskin_logger::log!(
-                iskin_logger::Level::Warning,
-                "[stage1] plan.md not found at {}",
-                path.display()
-            );
-            String::from("No plan was provided from Stage 0.")
-        })
     }
 
     // ── LLM helpers ────────────────────────────────────────────────────
@@ -297,165 +288,141 @@ impl Stage1 {
 
     // ── Phase 1: Strategy generation ───────────────────────────────────
 
-    fn start_generation(&self) {
-        let llm = Arc::clone(&self.llm);
-        let model = self.model.clone();
-        let plan_md = self.plan_md.clone();
-        let slot = Arc::clone(&self.strategies_slot);
-
+    fn start_generation(&mut self) {
         let strategy_prompt = iskin_prompts::STAGE_1_STRATEGY.to_string();
 
         let directives = [
             (
-                "Minimal Fix",
+                "stage1_minimal_fix",
+                "minimal_fix",
                 "Find 1-3 solutions with the **smallest possible change**. Minimize code delta, risk, and side effects.",
             ),
             (
-                "Balanced",
+                "stage1_balanced",
+                "balanced",
                 "Find 1-3 **reasonable solutions** that balance effort and quality. Pragmatic, well-scoped.",
             ),
             (
-                "Deep Fix",
+                "stage1_deep_fix",
+                "deep_fix",
                 "Find 1-3 solutions that address the **root cause**, not just the symptom. Consider refactoring, architectural changes, or systemic improvements.",
             ),
         ];
 
-        let slots: Vec<Arc<Mutex<Option<Vec<Strategy>>>>> =
-            (0..3).map(|_| Arc::new(Mutex::new(None))).collect();
+        for (i, (session_name, dir_name, directive)) in directives.iter().enumerate() {
+            let sid = SessionId(session_name.to_string());
+            let output_dir = iskin_config::storage_path()
+                .join("state")
+                .join("plan")
+                .join("stage_1")
+                .join("0_base_variants")
+                .join(dir_name);
 
-        let dirs = ["minimal_fix", "balanced", "deep_fix"];
-
-        for (i, (name, directive)) in directives.iter().enumerate() {
-            let llm = Arc::clone(&llm);
-            let model = model.clone();
-            let plan = plan_md.clone();
-            let prompt = strategy_prompt.clone();
-            let dir = directive.to_string();
-            let stream_slot = Arc::clone(&slots[i]);
-            let stream_name = name.to_string();
-            let variant_dir = dirs[i].to_string();
-
-            tokio::spawn(async move {
+            // Create output directory.
+            if let Err(e) = std::fs::create_dir_all(&output_dir) {
                 iskin_logger::log!(
-                    iskin_logger::Level::Info,
-                    "[stage1] strategy stream '{stream_name}' started"
+                    iskin_logger::Level::Warning,
+                    "[stage1] cannot create output dir {}: {e}",
+                    output_dir.display()
                 );
-                let system = prompt.replace("{GOAL_DIRECTIVE}", &dir);
-                let mut strategies: Vec<Strategy> = Vec::new();
-                let mut attempts = 0;
-                while attempts < 20 {
-                    attempts += 1;
-                    let request = LlmRequest {
-                        messages: vec![
-                            LlmMessage::system(&system),
-                            LlmMessage::user(format!(
-                                "Requirements:\n\n{plan}\n\nGenerate strategy (attempt {attempts}/20):",
-                            )),
-                        ],
-                        model: model.clone(),
-                        temperature: 0.4,
-                        max_tokens: 65536,
-                        thinking: ThinkingLevel::High,
-                        top_p: None,
-                        frequency_penalty: None,
-                        presence_penalty: None,
-                        stop_tokens: vec![],
-                        tools: None,
-                    };
-                    match llm.call(request).await {
-                        Ok(response) => {
-                            let text = response.text.trim().to_string();
-                            if text.is_empty() {
-                                iskin_logger::log!(
-                                    iskin_logger::Level::Info,
-                                    "[stage1] '{stream_name}': empty (no viable strategies)"
-                                );
-                                break;
-                            }
-                            strategies = parse_strategies(&text);
-                            if !strategies.is_empty() {
-                                iskin_logger::log!(
-                                    iskin_logger::Level::Info,
-                                    "[stage1] '{stream_name}': {} strategies generated (attempt {attempts})",
-                                    strategies.len()
-                                );
-                                // Persist to disk immediately.
-                                let base = iskin_config::storage_path()
-                                    .join("state")
-                                    .join("plan")
-                                    .join("stage_1")
-                                    .join("0_base_variants")
-                                    .join(&variant_dir);
-                                if let Err(e) = std::fs::create_dir_all(&base) {
-                                    iskin_logger::log!(
-                                        iskin_logger::Level::Warning,
-                                        "[stage1] '{stream_name}': cannot create dir {}: {e}",
-                                        base.display()
-                                    );
-                                } else {
-                                    let md = strategies
-                                        .iter()
-                                        .map(|s| s.to_markdown())
-                                        .collect::<Vec<_>>()
-                                        .join("\n---\n");
-                                    if let Err(e) = std::fs::write(base.join("plan.md"), &md) {
-                                        iskin_logger::log!(
-                                            iskin_logger::Level::Warning,
-                                            "[stage1] '{stream_name}': cannot write plan.md: {e}"
-                                        );
-                                    }
-                                }
-                                break;
-                            }
-                            iskin_logger::log!(
-                                iskin_logger::Level::Debug,
-                                "[stage1] '{stream_name}': parse failed, retry {attempts}/20"
-                            );
-                        }
-                        Err(e) => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Warning,
-                                "[stage1] '{stream_name}': LLM error (attempt {attempts}): {e}"
-                            );
-                        }
-                    }
-                }
-                let mut guard = stream_slot.lock().unwrap();
-                *guard = Some(strategies);
-            });
-        }
+            }
 
-        // Collector task: wait for all 3, merge, write to main slot.
-        let main_slot = Arc::clone(&slot);
-        tokio::spawn(async move {
-            let mut all: Vec<Strategy> = Vec::new();
-            for s in &slots {
-                loop {
-                    let done = {
-                        let guard = s.lock().unwrap();
-                        guard.is_some()
-                    };
-                    if done {
-                        let mut guard = s.lock().unwrap();
-                        if let Some(strategies) = guard.take() {
-                            all.extend(strategies);
-                        }
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+            // Build system prompt with directive and output path.
+            let system_prompt = strategy_prompt
+                .replace("{GOAL_DIRECTIVE}", directive)
+                .replace("{OUTPUT_DIR}", &output_dir.to_string_lossy());
+
+            let mut session = Session::new(
+                sid.clone(),
+                SessionKind::new(SessionKind::IMPLEMENTATION),
+                SessionState::Passive,
+            );
+            session.system_prompt = system_prompt;
+            session.resolved_tools = crate::tools::strategy_generation_toolset().format_for_llm();
+
+            let session_ptr = {
+                let mut registry = self.registry.try_write().expect("registry lock");
+                registry.insert(session)
+            };
+
+            // Persist.
+            let storage = iskin_config::storage_path();
+            {
+                let guard = session_ptr.try_read().expect("session just created");
+                if let Err(e) = persist_session_to_disk(&guard, storage) {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage1] failed to persist {}: {e}",
+                        session_name
+                    );
                 }
             }
+
+            // Announce to WebUI.
+            if let Some(ref tx) = self.event_tx {
+                let _ = tx.send(StreamEvent::StreamCreated {
+                    stream_id: sid.0.clone(),
+                    label: format!("Strategy: {}", dir_name),
+                    stream_type: "strategy".to_string(),
+                    state: SessionState::Passive,
+                });
+            }
+
+            self.stream_dirs[i] = output_dir;
+
+            // Spawn worker with completion callback.
+            let llm = Arc::clone(&self.llm);
+            let tools = Arc::new(crate::tools::strategy_generation_toolset());
+            let prompt = session_ptr
+                .try_read()
+                .expect("available")
+                .resolved_system_prompt();
+            let done_flag = Arc::clone(&self.stream_done[i]);
+            let stream_label = session_name.to_string();
+
+            let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
+                if name == "strategy_generation_complete" {
+                    done_flag.store(true, Ordering::SeqCst);
+                    iskin_logger::log!(
+                        iskin_logger::Level::Info,
+                        "[stage1] '{stream_label}': complete"
+                    );
+                }
+            });
+
+            tokio::spawn(async move {
+                iskin_session::session::spawn_session_worker(
+                    session_ptr,
+                    prompt,
+                    llm,
+                    tools,
+                    Some(on_tool),
+                )
+                .await;
+            });
+
             iskin_logger::log!(
                 iskin_logger::Level::Info,
-                "[stage1] generation complete: {} total strategies from 3 streams",
-                all.len()
+                "[stage1] strategy session '{session_name}' started"
             );
-            *main_slot.lock().unwrap() = Some(all);
-        });
+        }
     }
 
-    // ── Phase 2: Dedup ──────────────────────────────────────────────────
-
+    /// Read generated strategies from disk for one stream.
+    fn load_stream_strategies(dir: &std::path::Path) -> Vec<Strategy> {
+        let mut strategies = Vec::new();
+        for i in 1..=3 {
+            let path = dir.join(format!("plan_{}.md", i));
+            if path.exists() {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Some(s) = parse_strategy(&content) {
+                        strategies.push(s);
+                    }
+                }
+            }
+        }
+        strategies
+    }
     fn start_dedup(&self, strategies: Vec<Strategy>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
@@ -963,15 +930,27 @@ impl Stage for Stage1 {
                     self.start_generation();
                     return StageResult::Running;
                 }
-                let done = { self.strategies_slot.lock().unwrap().is_some() };
-                if done {
-                    let strategies = self.strategies_slot.lock().unwrap().take().unwrap();
+                // Check if all 3 sessions completed.
+                let all_done = self.stream_done.iter().all(|f| f.load(Ordering::SeqCst));
+                if all_done {
+                    // Read generated strategies from disk.
+                    let mut strategies: Vec<Strategy> = Vec::new();
+                    for dir in &self.stream_dirs {
+                        let loaded = Self::load_stream_strategies(dir);
+                        if loaded.is_empty() {
+                            iskin_logger::log!(
+                                iskin_logger::Level::Warning,
+                                "[stage1] no strategies found in {}",
+                                dir.display()
+                            );
+                        }
+                        strategies.extend(loaded);
+                    }
                     if strategies.is_empty() {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
                             "[stage1] no strategies generated — advancing to dialogue with empty list"
                         );
-                        // Go directly to dialogue.
                         let fallback = r#"[{"rank":1,"title":"No strategies found","summary":"The LLM was unable to generate any strategies.","strength":"N/A","flag":"All three streams returned empty"}]"#;
                         self.spawn_dialogue_session(fallback);
                         self.phase = Stage1Phase::Dialoguing;
@@ -986,7 +965,6 @@ impl Stage for Stage1 {
                     self.phase = Stage1Phase::Deduping;
                 }
             }
-
             Stage1Phase::Deduping => {
                 let done = {
                     let guard = self.deduped_slot.lock().unwrap();

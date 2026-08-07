@@ -15,6 +15,7 @@ pub mod run_command;
 pub mod send_message;
 pub mod sleep;
 pub mod spawn_impl;
+pub mod strategy_generation_complete;
 pub mod write;
 
 use iskin_types::tool::ToolRegistry;
