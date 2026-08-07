@@ -323,6 +323,8 @@ impl Stage1 {
         let slots: Vec<Arc<Mutex<Option<Vec<Strategy>>>>> =
             (0..3).map(|_| Arc::new(Mutex::new(None))).collect();
 
+        let dirs = ["minimal_fix", "balanced", "deep_fix"];
+
         for (i, (name, directive)) in directives.iter().enumerate() {
             let llm = Arc::clone(&llm);
             let model = model.clone();
@@ -331,6 +333,7 @@ impl Stage1 {
             let dir = directive.to_string();
             let stream_slot = Arc::clone(&slots[i]);
             let stream_name = name.to_string();
+            let variant_dir = dirs[i].to_string();
 
             tokio::spawn(async move {
                 iskin_logger::log!(
@@ -376,6 +379,32 @@ impl Stage1 {
                                     "[stage1] '{stream_name}': {} strategies generated (attempt {attempts})",
                                     strategies.len()
                                 );
+                                // Persist to disk immediately.
+                                let base = iskin_config::storage_path()
+                                    .join("state")
+                                    .join("plan")
+                                    .join("stage_1")
+                                    .join("0_base_variants")
+                                    .join(&variant_dir);
+                                if let Err(e) = std::fs::create_dir_all(&base) {
+                                    iskin_logger::log!(
+                                        iskin_logger::Level::Warning,
+                                        "[stage1] '{stream_name}': cannot create dir {}: {e}",
+                                        base.display()
+                                    );
+                                } else {
+                                    let md = strategies
+                                        .iter()
+                                        .map(|s| s.to_markdown())
+                                        .collect::<Vec<_>>()
+                                        .join("\n---\n");
+                                    if let Err(e) = std::fs::write(base.join("plan.md"), &md) {
+                                        iskin_logger::log!(
+                                            iskin_logger::Level::Warning,
+                                            "[stage1] '{stream_name}': cannot write plan.md: {e}"
+                                        );
+                                    }
+                                }
                                 break;
                             }
                             iskin_logger::log!(
