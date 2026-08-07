@@ -44,7 +44,7 @@ async fn stage0_creates_dialogue_session() {
             let v: JsonValue = serde_json::from_str(&text).expect("json");
             let has_dialogue = v["sessions"]
                 .as_array()
-                .map_or(false, |arr| arr.iter().any(|s| s["id"] == "dialogue"));
+                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "dialogue"));
             if has_dialogue {
                 found = true;
                 break;
@@ -128,7 +128,7 @@ async fn stage0_creates_dialogue_session() {
         let vt = entry["variant"]["type"].as_str().unwrap_or("?");
         let body = entry["variant"]["text"]
             .as_str()
-            .unwrap_or(&entry["variant"]["message"].as_str().unwrap_or("-"));
+            .unwrap_or(entry["variant"]["message"].as_str().unwrap_or("-"));
         eprintln!("  [{i}] {vt}: {body}");
     }
 

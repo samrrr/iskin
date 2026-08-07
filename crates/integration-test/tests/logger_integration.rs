@@ -170,7 +170,7 @@ fn integration_logger_full_lifecycle() {
         "crash message must be on disk before process exit is simulated"
     );
     assert!(
-        postmortem.len() > 0,
+        !postmortem.is_empty(),
         "log file must be non-empty after crash simulation"
     );
 

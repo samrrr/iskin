@@ -229,10 +229,10 @@ where
             .expect("ws closed")
             .expect("ws error");
         if let WsMsg::Text(text) = &frame {
-            let v: JsonValue = serde_json::from_str(&text).expect("json");
+            let v: JsonValue = serde_json::from_str(text).expect("json");
             if v["sessions"]
                 .as_array()
-                .map_or(false, |arr| arr.iter().any(|s| s["id"] == "dialogue"))
+                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "dialogue"))
             {
                 return;
             }

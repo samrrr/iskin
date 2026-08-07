@@ -1184,6 +1184,339 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
     Ok(())
 }
 
+/// Expand `{TOOLS}` placeholder in a prompt template by removing it.
+/// With function calling, tools are sent through the API `tools` array,
+/// so the prompt only needs the placeholder removed.
+pub fn expand_tools(template: &str) -> String {
+    template.replace("{TOOLS}", "")
+}
+
+/// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.
+///
+/// Returns `true` if the session should continue, `false` if it should stop.
+///
+/// Rules:
+/// - LLM response with tool_calls → execute each tool.
+/// - Only the LAST tool decides stop/continue (via should_stop).
+/// - LLM response with no tool_calls → treat as implicit message_to_user, stop.
+/// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
+pub async fn run_one_step(
+    session_ptr: &Arc<RwLock<Session>>,
+    _system_prompt_template: &str,
+    llm: &Arc<dyn LlmCaller + Send + Sync>,
+    tools: &ToolRegistry,
+    on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> bool {
+    let sid = {
+        let s = session_ptr.read().await;
+        s.id.0.clone()
+    };
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] run_one_step: start",
+        sid
+    );
+
+    // 0. Consume pending_messages as signal -- messages already in
+    //    transcript via push_and_persist in Stage0::tick().
+    {
+        let session = session_ptr.read().await;
+        let mut rs = session.run_state.lock().await;
+        rs.pending_messages.clear();
+    }
+
+    // 1. Build tool list from session (set at session creation time).
+    let tool_list = {
+        let session = session_ptr.read().await;
+        session.resolved_tools.clone()
+    };
+
+    // 2. Build structured messages from session transcript.
+    let messages = {
+        let session = session_ptr.read().await;
+        let mut msgs = session.to_llm_messages();
+        // Replace placeholders in the system prompt.
+        if let Some(first) = msgs.first_mut() {
+            if first.role == iskin_types::traits::LlmRole::System {
+                first.content = first.content.replace("{TOOLS}", &tool_list);
+                first.content = first.content.replace(
+                    "{storage_dir}",
+                    &iskin_config::storage_path().display().to_string(),
+                );
+                first.content = first.content.replace(
+                    "{workspace_dir}",
+                    &iskin_config::workspace_path().display().to_string(),
+                );
+            }
+        }
+        msgs
+    };
+
+    // 3. Build LLM request with tools array.
+    let openai_tools = tools.to_openai_tools();
+    let msg_count = messages.len();
+    let tool_count = openai_tools.len();
+    let request = LlmRequest {
+        messages,
+        tools: if openai_tools.is_empty() {
+            None
+        } else {
+            Some(openai_tools)
+        },
+        ..LlmRequest::from_prompt(String::new())
+    };
+
+    // 4. Call LLM.
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] calling LLM ({} messages, {} tools)",
+        sid,
+        msg_count,
+        tool_count
+    );
+    let response = match llm.call(request).await {
+        Ok(r) => r,
+        Err(e) => {
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "[session {}] LLM error: {e}",
+                sid
+            );
+            {
+                let mut s = session_ptr.write().await;
+                let msg = format!("LLM error: {e}");
+                let _ = s.push_and_persist(MessageVariant::model_message(msg));
+                let _ = persist_session_to_disk(&s, iskin_config::storage_path());
+            }
+            return false;
+        }
+    };
+
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] LLM response: {} chars, {} tool_calls",
+        sid,
+        response.text.len(),
+        response.tool_calls.len()
+    );
+
+    // 5. Process tool_calls or implicit message_to_user.
+    if !response.tool_calls.is_empty() {
+        // LLM called tools -- execute each one.
+        let mut last_should_stop = false;
+
+        {
+            let mut session = session_ptr.write().await;
+
+            // Push thinking as a separate block (before model response).
+            if let Some(ref thinking_text) = response.thinking {
+                let _ =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+            }
+
+            // Model response with tool calls -- no reasoning_content (already in ModelThinking).
+            let _ = session.push_and_persist(MessageVariant::model_tool_calls(
+                response.text.clone(),
+                response.tool_calls.clone(),
+            ));
+
+            for tc in &response.tool_calls {
+                let tool_name = &tc.function.name;
+                iskin_logger::log!(
+                    iskin_logger::Level::Debug,
+                    "[session {}] tool: {}",
+                    sid,
+                    tool_name
+                );
+
+                // Parse arguments as JSON.
+                let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
+                            tool_name,
+                            false,
+                            &format!("Failed to parse arguments: {e}"),
+                            false,
+                            Some(tc.id.clone()),
+                        ));
+                        continue;
+                    }
+                };
+
+                // Validate the tool call.
+                let validation = tools.validate(tool_name, &args);
+                let (ok, output) = match validation {
+                    Ok(()) => {
+                        // Execute the real tool handler.
+                        let tool = tools
+                            .get(tool_name)
+                            .expect("tool must exist after validation");
+                        let exec_result = tool.handler.execute(args.clone()).await;
+                        match exec_result {
+                            Ok(out) => {
+                                // Determine should_stop from tool semantics.
+                                let should_stop = matches!(
+                                    tool_name.as_str(),
+                                    "advance_from_0_to_next_stage" | "implementation_complete"
+                                );
+                                // Set last_should_stop -- only the last tool matters.
+                                last_should_stop = should_stop;
+
+                                // Notify the callback AFTER successful validation.
+                                if let Some(cb) = on_tool {
+                                    cb(tool_name);
+                                }
+
+                                (true, out)
+                            }
+                            Err(e) => (false, e),
+                        }
+                    }
+                    Err(e) => (false, e.to_string()),
+                };
+
+                let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
+                    tool_name,
+                    ok,
+                    &output,
+                    false, // should_stop only from last tool
+                    Some(tc.id.clone()),
+                ));
+            }
+        }
+
+        // 6. Persist session to disk.
+        {
+            let session = session_ptr.read().await;
+            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+        }
+
+        // 6. Decide continuation.
+        // new_pending: messages that arrived during this LLM call.
+        // last_should_stop: set by terminal tools
+        //   (advance_from_0_to_next_stage, implementation_complete).
+        //
+        // should_stop is rare: fires only when there are no new pending
+        // messages AND the last tool explicitly signals "stop here".
+        // should_stop is rare: it fires only when there are no new pending
+        // messages AND the last tool explicitly signals "stop here".
+        let should_continue = {
+            let session = session_ptr.read().await;
+            let mut rs = session.run_state.lock().await;
+            let new_pending = !rs.pending_messages.is_empty();
+            rs.pending_messages.clear();
+            drop(rs);
+            drop(session);
+
+            let cont = new_pending || !last_should_stop;
+            if !cont {
+                let session = session_ptr.read().await;
+                let mut rs = session.run_state.lock().await;
+                rs.is_running = false;
+            }
+            cont
+        };
+
+        should_continue
+    } else {
+        // No explicit tool calls -- LLM responded with text only.
+        iskin_logger::log!(
+            iskin_logger::Level::Debug,
+            "[session {}] text response (no tool_calls), stopping",
+            sid
+        );
+        // Push the response and stop -- no ToolResult marker needed
+        // (ToolResult was a text-detection hack; function calling obsoletes it).
+        let mut session = session_ptr.write().await;
+
+        // Push thinking as a separate block (before model response).
+        if let Some(ref thinking_text) = response.thinking {
+            let _ = session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+        }
+
+        // Model text response -- no reasoning_content (already in ModelThinking).
+        let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
+
+        let new_pending = {
+            let mut rs = session.run_state.lock().await;
+            let had = !rs.pending_messages.is_empty();
+            rs.pending_messages.clear();
+            if !had {
+                rs.is_running = false;
+            }
+            had
+        };
+
+        let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+        new_pending
+    }
+}
+
+/// Run the session in a loop until it stops.
+///
+/// Calls `run_one_step` repeatedly. After each stop, checks for
+/// newly arrived messages -- continues if found.
+#[allow(clippy::type_complexity)]
+pub async fn spawn_session_worker(
+    session_ptr: Arc<RwLock<Session>>,
+    system_prompt: String,
+    llm: Arc<dyn LlmCaller + Send + Sync>,
+    tools: Arc<ToolRegistry>,
+    on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+) {
+    let sid = session_ptr.read().await.id.0.clone();
+    iskin_logger::log!(
+        iskin_logger::Level::Debug,
+        "[session {}] worker started",
+        sid
+    );
+
+    // Runtime guard: verify the system prompt contains {TOOLS} before the loop.
+    // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
+    if !system_prompt.contains("{TOOLS}") {
+        iskin_logger::log!(
+            iskin_logger::Level::Error,
+            "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
+            sid
+        );
+        return;
+    }
+
+    loop {
+        let sid = session_ptr.read().await.id.0.clone();
+        iskin_logger::log!(
+            iskin_logger::Level::Debug,
+            "[session {}] worker loop: tick",
+            sid
+        );
+        drop(sid);
+
+        let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
+
+        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &tools, on_tool_ref).await;
+
+        if !cont {
+            let session = session_ptr.read().await;
+            let mut rs = session.run_state.lock().await;
+            if rs.pending_messages.is_empty() {
+                rs.is_running = false;
+                iskin_logger::log!(
+                    iskin_logger::Level::Debug,
+                    "[session {}] worker end: stopped (no pending messages)",
+                    session.id.0
+                );
+                break;
+            }
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[session {}] worker: new messages arrived, resuming",
+                session.id.0
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1722,338 +2055,5 @@ mod tests {
             compacted.messages.len() < 200,
             "session should be compacted"
         );
-    }
-}
-
-/// Expand `{TOOLS}` placeholder in a prompt template by removing it.
-/// With function calling, tools are sent through the API `tools` array,
-/// so the prompt only needs the placeholder removed.
-pub fn expand_tools(template: &str) -> String {
-    template.replace("{TOOLS}", "")
-}
-
-/// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.
-///
-/// Returns `true` if the session should continue, `false` if it should stop.
-///
-/// Rules:
-/// - LLM response with tool_calls → execute each tool.
-/// - Only the LAST tool decides stop/continue (via should_stop).
-/// - LLM response with no tool_calls → treat as implicit message_to_user, stop.
-/// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
-pub async fn run_one_step(
-    session_ptr: &Arc<RwLock<Session>>,
-    _system_prompt_template: &str,
-    llm: &Arc<dyn LlmCaller + Send + Sync>,
-    tools: &ToolRegistry,
-    on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
-) -> bool {
-    let sid = {
-        let s = session_ptr.read().await;
-        s.id.0.clone()
-    };
-    iskin_logger::log!(
-        iskin_logger::Level::Debug,
-        "[session {}] run_one_step: start",
-        sid
-    );
-
-    // 0. Consume pending_messages as signal -- messages already in
-    //    transcript via push_and_persist in Stage0::tick().
-    {
-        let session = session_ptr.read().await;
-        let mut rs = session.run_state.lock().await;
-        rs.pending_messages.clear();
-    }
-
-    // 1. Build tool list from session (set at session creation time).
-    let tool_list = {
-        let session = session_ptr.read().await;
-        session.resolved_tools.clone()
-    };
-
-    // 2. Build structured messages from session transcript.
-    let messages = {
-        let session = session_ptr.read().await;
-        let mut msgs = session.to_llm_messages();
-        // Replace placeholders in the system prompt.
-        if let Some(first) = msgs.first_mut() {
-            if first.role == iskin_types::traits::LlmRole::System {
-                first.content = first.content.replace("{TOOLS}", &tool_list);
-                first.content = first.content.replace(
-                    "{storage_dir}",
-                    &iskin_config::storage_path().display().to_string(),
-                );
-                first.content = first.content.replace(
-                    "{workspace_dir}",
-                    &iskin_config::workspace_path().display().to_string(),
-                );
-            }
-        }
-        msgs
-    };
-
-    // 3. Build LLM request with tools array.
-    let openai_tools = tools.to_openai_tools();
-    let msg_count = messages.len();
-    let tool_count = openai_tools.len();
-    let request = LlmRequest {
-        messages,
-        tools: if openai_tools.is_empty() {
-            None
-        } else {
-            Some(openai_tools)
-        },
-        ..LlmRequest::from_prompt(String::new())
-    };
-
-    // 4. Call LLM.
-    iskin_logger::log!(
-        iskin_logger::Level::Debug,
-        "[session {}] calling LLM ({} messages, {} tools)",
-        sid,
-        msg_count,
-        tool_count
-    );
-    let response = match llm.call(request).await {
-        Ok(r) => r,
-        Err(e) => {
-            iskin_logger::log!(
-                iskin_logger::Level::Error,
-                "[session {}] LLM error: {e}",
-                sid
-            );
-            {
-                let mut s = session_ptr.write().await;
-                let msg = format!("LLM error: {e}");
-                let _ = s.push_and_persist(MessageVariant::model_message(msg));
-                let _ = persist_session_to_disk(&s, iskin_config::storage_path());
-            }
-            return false;
-        }
-    };
-
-    iskin_logger::log!(
-        iskin_logger::Level::Debug,
-        "[session {}] LLM response: {} chars, {} tool_calls",
-        sid,
-        response.text.len(),
-        response.tool_calls.len()
-    );
-
-    // 5. Process tool_calls or implicit message_to_user.
-    if !response.tool_calls.is_empty() {
-        // LLM called tools -- execute each one.
-        let mut last_should_stop = false;
-
-        {
-            let mut session = session_ptr.write().await;
-
-            // Push thinking as a separate block (before model response).
-            if let Some(ref thinking_text) = response.thinking {
-                let _ =
-                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
-            }
-
-            // Model response with tool calls -- no reasoning_content (already in ModelThinking).
-            let _ = session.push_and_persist(MessageVariant::model_tool_calls(
-                response.text.clone(),
-                response.tool_calls.clone(),
-            ));
-
-            for tc in &response.tool_calls {
-                let tool_name = &tc.function.name;
-                iskin_logger::log!(
-                    iskin_logger::Level::Debug,
-                    "[session {}] tool: {}",
-                    sid,
-                    tool_name
-                );
-
-                // Parse arguments as JSON.
-                let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
-                            tool_name,
-                            false,
-                            &format!("Failed to parse arguments: {e}"),
-                            false,
-                            Some(tc.id.clone()),
-                        ));
-                        continue;
-                    }
-                };
-
-                // Validate the tool call.
-                let validation = tools.validate(tool_name, &args);
-                let (ok, output) = match validation {
-                    Ok(()) => {
-                        // Execute the real tool handler.
-                        let tool = tools
-                            .get(tool_name)
-                            .expect("tool must exist after validation");
-                        let exec_result = tool.handler.execute(args.clone()).await;
-                        match exec_result {
-                            Ok(out) => {
-                                // Determine should_stop from tool semantics.
-                                let should_stop = matches!(
-                                    tool_name.as_str(),
-                                    "advance_from_0_to_next_stage" | "implementation_complete"
-                                );
-                                // Set last_should_stop -- only the last tool matters.
-                                last_should_stop = should_stop;
-
-                                // Notify the callback AFTER successful validation.
-                                if let Some(cb) = on_tool {
-                                    cb(tool_name);
-                                }
-
-                                (true, out)
-                            }
-                            Err(e) => (false, e),
-                        }
-                    }
-                    Err(e) => (false, e.to_string()),
-                };
-
-                let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
-                    tool_name,
-                    ok,
-                    &output,
-                    false, // should_stop only from last tool
-                    Some(tc.id.clone()),
-                ));
-            }
-        }
-
-        // 6. Persist session to disk.
-        {
-            let session = session_ptr.read().await;
-            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        }
-
-        // 6. Decide continuation.
-        // new_pending: messages that arrived during this LLM call.
-        // last_should_stop: set by terminal tools
-        //   (advance_from_0_to_next_stage, implementation_complete).
-        //
-        // should_stop is rare: fires only when there are no new pending
-        // messages AND the last tool explicitly signals "stop here".
-        // should_stop is rare: it fires only when there are no new pending
-        // messages AND the last tool explicitly signals "stop here".
-        let should_continue = {
-            let session = session_ptr.read().await;
-            let mut rs = session.run_state.lock().await;
-            let new_pending = !rs.pending_messages.is_empty();
-            rs.pending_messages.clear();
-            drop(rs);
-            drop(session);
-
-            let cont = new_pending || !last_should_stop;
-            if !cont {
-                let session = session_ptr.read().await;
-                let mut rs = session.run_state.lock().await;
-                rs.is_running = false;
-            }
-            cont
-        };
-
-        should_continue
-    } else {
-        // No explicit tool calls -- LLM responded with text only.
-        iskin_logger::log!(
-            iskin_logger::Level::Debug,
-            "[session {}] text response (no tool_calls), stopping",
-            sid
-        );
-        // Push the response and stop -- no ToolResult marker needed
-        // (ToolResult was a text-detection hack; function calling obsoletes it).
-        let mut session = session_ptr.write().await;
-
-        // Push thinking as a separate block (before model response).
-        if let Some(ref thinking_text) = response.thinking {
-            let _ = session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
-        }
-
-        // Model text response -- no reasoning_content (already in ModelThinking).
-        let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
-
-        let new_pending = {
-            let mut rs = session.run_state.lock().await;
-            let had = !rs.pending_messages.is_empty();
-            rs.pending_messages.clear();
-            if !had {
-                rs.is_running = false;
-            }
-            had
-        };
-
-        let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        new_pending
-    }
-}
-
-/// Run the session in a loop until it stops.
-///
-/// Calls `run_one_step` repeatedly. After each stop, checks for
-/// newly arrived messages -- continues if found.
-#[allow(clippy::type_complexity)]
-pub async fn spawn_session_worker(
-    session_ptr: Arc<RwLock<Session>>,
-    system_prompt: String,
-    llm: Arc<dyn LlmCaller + Send + Sync>,
-    tools: Arc<ToolRegistry>,
-    on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-) {
-    let sid = session_ptr.read().await.id.0.clone();
-    iskin_logger::log!(
-        iskin_logger::Level::Debug,
-        "[session {}] worker started",
-        sid
-    );
-
-    // Runtime guard: verify the system prompt contains {TOOLS} before the loop.
-    // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
-    if !system_prompt.contains("{TOOLS}") {
-        iskin_logger::log!(
-            iskin_logger::Level::Error,
-            "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
-            sid
-        );
-        return;
-    }
-
-    loop {
-        let sid = session_ptr.read().await.id.0.clone();
-        iskin_logger::log!(
-            iskin_logger::Level::Debug,
-            "[session {}] worker loop: tick",
-            sid
-        );
-        drop(sid);
-
-        let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
-
-        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &tools, on_tool_ref).await;
-
-        if !cont {
-            let session = session_ptr.read().await;
-            let mut rs = session.run_state.lock().await;
-            if rs.pending_messages.is_empty() {
-                rs.is_running = false;
-                iskin_logger::log!(
-                    iskin_logger::Level::Debug,
-                    "[session {}] worker end: stopped (no pending messages)",
-                    session.id.0
-                );
-                break;
-            }
-            iskin_logger::log!(
-                iskin_logger::Level::Debug,
-                "[session {}] worker: new messages arrived, resuming",
-                session.id.0
-            );
-        }
     }
 }

@@ -97,7 +97,6 @@ fn cleanup_test_data() {
 /// the need for `tokio-tungstenite` or an async runtime.
 ///
 /// Returns a `TcpStream` that speaks the WebSocket framing protocol.
-
 fn connect_ws(port: u16) -> TcpStream {
     let addr = format!("127.0.0.1:{port}");
     let mut stream = TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_secs(10))
@@ -206,7 +205,7 @@ fn base64_key() -> String {
 }
 
 /// ── WebSocket framing ────────────────────────────────────────────
-
+///
 /// Read the next complete WebSocket text frame from `stream`.
 /// Returns `None` if the connection is closed.
 fn ws_recv_text(stream: &mut TcpStream) -> Option<String> {
@@ -326,7 +325,7 @@ fn ws_send_text(stream: &mut TcpStream, text: &str) {
 }
 
 /// ── JSON helpers ─────────────────────────────────────────────────
-
+///
 fn json_send(text: &str) -> JsonValue {
     serde_json::json!({"type":"send","session_id":DIALOGUE_SESSION_ID,"text":text})
 }

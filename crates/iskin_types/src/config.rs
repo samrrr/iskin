@@ -125,7 +125,7 @@ impl Limits {
 
 /// System-wide limits, as loaded from the config
 /// file. Injected as `Arc<Limits>` (D5).
-
+///
 #[cfg(test)]
 mod tests {
     use super::*;
