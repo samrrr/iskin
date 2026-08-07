@@ -102,7 +102,7 @@ pub struct Session {
     pub compaction_count: u64,
 
     // ── Runtime state ──
-    pub run_state: tokio::sync::Mutex<RunState>,
+    pub run_state: std::sync::Mutex<RunState>,
 
     /// Resolved tool list string -- set after the first LLM call so
     /// `resolved_system_prompt()` can show the actual tools the LLM sees.
@@ -124,7 +124,7 @@ impl Clone for Session {
             transcript_file_index: self.transcript_file_index,
             compaction_count: self.compaction_count,
             resolved_tools: self.resolved_tools.clone(),
-            run_state: tokio::sync::Mutex::new(RunState::default()),
+            run_state: std::sync::Mutex::new(RunState::default()),
         }
     }
 }
@@ -382,7 +382,7 @@ impl Session {
             transcript_file_index: 0,
             compaction_count: 0,
             resolved_tools: String::new(),
-            run_state: tokio::sync::Mutex::new(RunState {
+            run_state: std::sync::Mutex::new(RunState {
                 pending_messages: Vec::new(),
                 is_running: false,
             }),
@@ -441,10 +441,31 @@ impl Session {
     /// Enqueue a message variant into the pending messages queue.
     /// Used to deliver inbound user messages to the session's inbox.
     pub fn enqueue_message(&self, variant: MessageVariant) {
-        // Use try_lock -- in practice the RunState mutex is never
-        // contended because it's only locked briefly for push/drain.
-        let mut state = self.run_state.try_lock().expect("run_state contended");
-        state.pending_messages.push(variant);
+        self.run_state
+            .lock()
+            .unwrap()
+            .pending_messages
+            .push(variant);
+    }
+
+    /// Check if the pending-messages queue is non-empty.
+    pub fn has_pending(&self) -> bool {
+        !self.run_state.lock().unwrap().pending_messages.is_empty()
+    }
+
+    /// Drain the pending-messages queue (clear it).
+    pub fn drain_pending(&self) {
+        self.run_state.lock().unwrap().pending_messages.clear();
+    }
+
+    /// Check whether the session worker loop is currently running.
+    pub fn is_running(&self) -> bool {
+        self.run_state.lock().unwrap().is_running
+    }
+
+    /// Set the worker-running flag.
+    pub fn set_running(&self, running: bool) {
+        self.run_state.lock().unwrap().is_running = running;
     }
 
     /// Render the system prompt with runtime placeholders resolved.
@@ -771,7 +792,7 @@ fn build_compacted_session(
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
         resolved_tools: session.resolved_tools.clone(),
-        run_state: tokio::sync::Mutex::new(RunState::default()),
+        run_state: std::sync::Mutex::new(RunState::default()),
     }
 }
 
@@ -935,7 +956,7 @@ impl SessionRegistry {
                 transcript_file_index,
                 compaction_count: index.compaction_count,
                 resolved_tools: String::new(),
-                run_state: tokio::sync::Mutex::new(RunState::default()),
+                run_state: std::sync::Mutex::new(RunState::default()),
             };
 
             registry.insert(session);
@@ -1221,8 +1242,7 @@ pub async fn run_one_step(
     //    transcript via push_and_persist in Stage0::tick().
     {
         let session = session_ptr.read().await;
-        let mut rs = session.run_state.lock().await;
-        rs.pending_messages.clear();
+        session.drain_pending();
     }
 
     // 1. Build tool list from session (set at session creation time).
@@ -1403,17 +1423,14 @@ pub async fn run_one_step(
         // messages AND the last tool explicitly signals "stop here".
         let should_continue = {
             let session = session_ptr.read().await;
-            let mut rs = session.run_state.lock().await;
-            let new_pending = !rs.pending_messages.is_empty();
-            rs.pending_messages.clear();
-            drop(rs);
+            let new_pending = session.has_pending();
+            session.drain_pending();
             drop(session);
 
             let cont = new_pending || !last_should_stop;
             if !cont {
                 let session = session_ptr.read().await;
-                let mut rs = session.run_state.lock().await;
-                rs.is_running = false;
+                session.set_running(false);
             }
             cont
         };
@@ -1439,11 +1456,10 @@ pub async fn run_one_step(
         let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
 
         let new_pending = {
-            let mut rs = session.run_state.lock().await;
-            let had = !rs.pending_messages.is_empty();
-            rs.pending_messages.clear();
+            let had = session.has_pending();
+            session.drain_pending();
             if !had {
-                rs.is_running = false;
+                session.set_running(false);
             }
             had
         };
@@ -1498,9 +1514,8 @@ pub async fn spawn_session_worker(
 
         if !cont {
             let session = session_ptr.read().await;
-            let mut rs = session.run_state.lock().await;
-            if rs.pending_messages.is_empty() {
-                rs.is_running = false;
+            if !session.has_pending() {
+                session.set_running(false);
                 iskin_logger::log!(
                     iskin_logger::Level::Debug,
                     "[session {}] worker end: stopped (no pending messages)",

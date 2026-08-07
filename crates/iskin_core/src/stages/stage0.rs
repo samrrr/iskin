@@ -78,9 +78,7 @@ impl Stage0 {
 
         if tokio::runtime::Handle::try_current().is_err() {
             if let Ok(session) = session_ptr.try_read() {
-                if let Ok(mut rs) = session.run_state.try_lock() {
-                    rs.is_running = false;
-                }
+                session.set_running(false);
             }
             return;
         }
@@ -214,8 +212,7 @@ impl Stage for Stage0 {
                 // If worker is idle, spawn it.
                 let should_spawn = {
                     let session = session_ptr.read().await;
-                    let rs = session.run_state.try_lock().expect("run_state contended");
-                    !rs.is_running
+                    !session.is_running()
                 };
 
                 if should_spawn {
@@ -226,8 +223,7 @@ impl Stage for Stage0 {
                 // No message -- check if we should spawn worker for queued messages.
                 let should_spawn = {
                     let session = session_ptr.read().await;
-                    let rs = session.run_state.try_lock().expect("run_state contended");
-                    !rs.is_running && !rs.pending_messages.is_empty()
+                    !session.is_running() && session.has_pending()
                 };
                 if should_spawn {
                     self.spawn_worker(session_ptr, Arc::clone(&self.advance_signal));
@@ -337,7 +333,7 @@ mod tests {
             .get(&SessionId("dialogue".to_string()))
             .unwrap();
         let session = session_ptr.read().await;
-        let rs = session.run_state.try_lock().expect("run_state contended");
+        let rs = session.run_state.lock().unwrap();
         assert!(!rs.pending_messages.is_empty());
         let has_user_msg = rs.pending_messages.iter().any(|v| match v {
             MessageVariant::User { text } => text.contains("build error"),
@@ -383,7 +379,7 @@ mod tests {
         let reg_read = registry.read().await;
         let session_ptr = reg_read.get(&SessionId("dialogue".to_string())).unwrap();
         let session = session_ptr.read().await;
-        let rs = session.run_state.try_lock().expect("run_state contended");
+        let rs = session.run_state.lock().unwrap();
         assert!(
             !rs.pending_messages.is_empty() || rs.is_running,
             "either pending or running after user message"
