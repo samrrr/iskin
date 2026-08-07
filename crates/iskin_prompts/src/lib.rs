@@ -38,6 +38,18 @@ pub static DECOMPOSER_CLARIFY: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/decomposer-clarify.md")));
 pub static STAGE_0_DIALOGUE_PROMPT: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-0-dialogue.md")));
+pub static STAGE_1_STRATEGY: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-strategy.md")));
+pub static STAGE_1_DEDUP: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-dedup.md")));
+pub static STAGE_1_REVIEW: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-review.md")));
+pub static STAGE_1_FIX: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-fix.md")));
+pub static STAGE_1_RANK: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-rank.md")));
+pub static STAGE_1_DIALOGUE: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-dialogue.md")));
 pub static RECORDER_CLASSIFICATION: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/recorder-classification.md")));
 

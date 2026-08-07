@@ -4,6 +4,7 @@
 //! the handler knows how to execute, the definition says what the LLM sees.
 
 pub mod advance_from_0_to_next_stage;
+pub mod advance_from_1_to_next_stage;
 pub mod create_plan;
 pub mod delete;
 pub mod edit;

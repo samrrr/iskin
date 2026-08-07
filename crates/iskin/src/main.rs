@@ -387,6 +387,7 @@ fn build_orchestrator_components(
 
     Ok(OrchestratorComponents {
         llm_caller,
+        model: user_config.model.clone(),
         tool_executor,
         limits,
         data_dir: storage_path.to_path_buf(),

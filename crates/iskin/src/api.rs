@@ -10,6 +10,7 @@ use axum::Router;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
@@ -54,16 +55,20 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
     tokio::spawn(async move {
         use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
         use iskin_core::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
+        use tokio::sync::Mutex as TokioMutex;
 
         let llm = components.llm_caller.clone();
+        let model = components.model.clone();
+        let inbound = Arc::new(TokioMutex::new(inbound_rx));
+        let outbound = tokio::sync::mpsc::channel::<iskin_types::OutboundAgentMessage>(1).0;
 
         let mut machine = StageMachine::Stage0(Stage0::new(
             iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
             iskin_session::SESSIONS.clone(),
             None,
-            inbound_rx,
-            tokio::sync::mpsc::channel::<iskin_types::OutboundAgentMessage>(1).0,
-            llm,
+            inbound.clone(),
+            outbound.clone(),
+            llm.clone(),
         ));
 
         loop {
@@ -84,7 +89,14 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                 StageResult::Advance(n) => {
                     iskin_logger::log!(iskin_logger::Level::Info, "Stage {n} → advancing");
                     machine = match n {
-                        1 => StageMachine::Stage1(Stage1),
+                        1 => StageMachine::Stage1(Stage1::new(
+                            llm.clone(),
+                            model.clone(),
+                            iskin_session::SESSIONS.clone(),
+                            None,
+                            inbound.clone(),
+                            outbound.clone(),
+                        )),
                         2 => StageMachine::Stage2(Stage2),
                         3 => StageMachine::Stage3(Stage3),
                         4 => StageMachine::Stage4(Stage4),

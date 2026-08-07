@@ -6,3 +6,19 @@
 //! layout (W4: all wiring happens in iskin_core).
 
 pub use iskin_tools::tools::{conversation_toolset, impl_toolset, main_toolset};
+
+use iskin_tools::tools as t;
+use iskin_types::tool::ToolRegistry;
+
+/// Tools for the Stage 1 strategy selection dialogue session.
+pub fn stage1_dialogue_toolset() -> ToolRegistry {
+    // Rebuild from base tools + stage1 advance (NOT stage0 advance).
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::advance_from_1_to_next_stage::definition());
+    reg
+}

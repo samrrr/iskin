@@ -9,6 +9,7 @@ use iskin_types::traits::{LlmCaller, ToolExecutor};
 
 pub struct OrchestratorComponents {
     pub llm_caller: Arc<dyn LlmCaller + Send + Sync>,
+    pub model: String,
     pub tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>>,
     pub limits: Arc<Limits>,
     pub data_dir: std::path::PathBuf,

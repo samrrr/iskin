@@ -15,7 +15,7 @@ use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
-use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
 
 use crate::stage_machine::{Stage, StageResult};
 use iskin_types::traits::LlmCaller;
@@ -32,8 +32,8 @@ pub struct Stage0 {
     session_id: Option<SessionId>,
     /// Whether the session has been created.
     spawned: bool,
-    /// Inbound channel -- user messages arrive here.
-    inbound: mpsc::Receiver<InboundUserMessage>,
+    /// Inbound channel -- user messages arrive here (shared for stage transitions).
+    inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
     /// Outbound channel -- agent responses leave here.
     #[allow(dead_code)]
     outbound: mpsc::Sender<OutboundAgentMessage>,
@@ -49,7 +49,7 @@ impl Stage0 {
         prompt: String,
         registry: Arc<RwLock<SessionRegistry>>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
-        inbound: mpsc::Receiver<InboundUserMessage>,
+        inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
         #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
         llm: Arc<dyn LlmCaller + Send + Sync>,
     ) -> Self {
@@ -194,7 +194,7 @@ impl Stage for Stage0 {
         };
 
         // Try to receive a message without blocking.
-        match self.inbound.try_recv() {
+        match self.inbound.lock().await.try_recv() {
             Ok(msg) => {
                 // Push to transcript + disk immediately.
                 {
@@ -282,7 +282,7 @@ mod tests {
             "test prompt".into(),
             registry.clone(),
             None,
-            inbound_rx,
+            Arc::new(TokioMutex::new(inbound_rx)),
             outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
@@ -311,7 +311,7 @@ mod tests {
             "test prompt".into(),
             registry.clone(),
             None,
-            inbound_rx,
+            Arc::new(TokioMutex::new(inbound_rx)),
             outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
@@ -359,7 +359,7 @@ mod tests {
             "test prompt".into(),
             registry.clone(),
             None,
-            inbound_rx,
+            Arc::new(TokioMutex::new(inbound_rx)),
             outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
@@ -406,7 +406,7 @@ mod tests {
             "System prompt {TOOLS}".to_string(),
             registry.clone(),
             Some(event_tx),
-            inbound_rx,
+            Arc::new(TokioMutex::new(inbound_rx)),
             tokio::sync::mpsc::channel::<OutboundAgentMessage>(1).0,
             llm,
         );
@@ -439,7 +439,7 @@ mod tests {
             "test prompt".into(),
             registry.clone(),
             None,
-            inbound_rx,
+            Arc::new(TokioMutex::new(inbound_rx)),
             outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
