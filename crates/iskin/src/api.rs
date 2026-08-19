@@ -4,6 +4,7 @@
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::http::{header, HeaderValue};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_types::InboundUserMessage;
@@ -140,11 +142,19 @@ pub fn build_router(state: AppState) -> Router {
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
+    // Force revalidation on every static-file load, so a rebuilt dist/main.js
+    // (and index.html) are picked up immediately instead of being served from
+    // the browser cache indefinitely.
+    let no_cache = SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
 
     Router::new()
         .route("/ws", get(websocket_upgrade))
         .fallback_service(serve_dir)
         .layer(cors)
+        .layer(no_cache)
         .with_state(state)
 }
 
