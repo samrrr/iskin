@@ -16,36 +16,48 @@ use iskin_logger::{self, log, Level};
 /// call, and multi-write persistence within a single init session.
 #[test]
 fn integration_logger_full_lifecycle() {
-    let path = "/tmp/iskin-integration-logger-test.log";
-    let _ = std::fs::remove_file(path);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let logs_dir = tmp.path();
 
-    // ── 1. Logging before init produces stderr, NOT file ──────────
+    // ── 1. Logging before init produces stderr, NOT a file ──────────
     log!(Level::Info, "pre-init info message");
 
+    let entries_before: Vec<_> = std::fs::read_dir(logs_dir)
+        .expect("read logs dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
     assert!(
-        !std::path::Path::new(path).exists(),
-        "log file must NOT exist before init()"
+        entries_before.is_empty(),
+        "no log files must exist before init()"
     );
 
-    // ── 2. Init opens the file ────────────────────────────────────
-    iskin_logger::init(path);
+    // ── 2. Init creates the log file and returns its path ───────────
+    let path = iskin_logger::init(logs_dir);
 
-    // Verify file was created.
+    assert!(path.exists(), "log file must exist after init()");
     assert!(
-        std::path::Path::new(path).exists(),
-        "log file must exist after init()"
+        path.starts_with(logs_dir),
+        "log file must live inside the logs dir"
+    );
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(".log"),
+        "log file must have a .log extension"
     );
 
-    // ── 3. Log messages at every level ────────────────────────────
+    // ── 3. Log messages at every level ──────────────────────────────
     log!(Level::Debug, "debug message with {}", "arg");
     log!(Level::Info, "info message {}", 1);
     log!(Level::Warning, "warn: {} > {}", 5, 3);
     log!(Level::Error, "error: {} not found", "foo");
     log!(Level::Critical, "critical: system halted");
 
-    // ── 4. Read back and verify ───────────────────────────────────
+    // ── 4. Read back and verify ─────────────────────────────────────
     let mut contents = String::new();
-    std::fs::File::open(path)
+    std::fs::File::open(&path)
         .unwrap()
         .read_to_string(&mut contents)
         .unwrap();
@@ -94,12 +106,12 @@ fn integration_logger_full_lifecycle() {
         "must include test thread name"
     );
 
-    // ── 5. Persistence: more messages after initial read-back ─────
+    // ── 5. Persistence: more messages after initial read-back ───────
     log!(Level::Info, "second batch message");
     log!(Level::Error, "another error {}", 42);
 
     let mut contents2 = String::new();
-    std::fs::File::open(path)
+    std::fs::File::open(&path)
         .unwrap()
         .read_to_string(&mut contents2)
         .unwrap();
@@ -115,7 +127,7 @@ fn integration_logger_full_lifecycle() {
         "should have exactly 7 log lines after both batches"
     );
 
-    // ── 6. Direct emit call (not via macro) ───────────────────────
+    // ── 6. Direct emit call (not via macro) ─────────────────────────
     iskin_logger::emit(
         Level::Warning,
         "direct emit test",
@@ -125,7 +137,7 @@ fn integration_logger_full_lifecycle() {
     );
 
     let mut contents3 = String::new();
-    std::fs::File::open(path)
+    std::fs::File::open(&path)
         .unwrap()
         .read_to_string(&mut contents3)
         .unwrap();
@@ -143,14 +155,14 @@ fn integration_logger_full_lifecycle() {
         "should use the thread name passed to emit"
     );
 
-    // ── 7. Second init must panic ─────────────────────────────────
-    let second_init = panic::catch_unwind(|| iskin_logger::init(path));
+    // ── 7. Second init must panic ───────────────────────────────────
+    let second_init = panic::catch_unwind(|| iskin_logger::init(logs_dir));
     assert!(
         second_init.is_err(),
         "second init() call must panic (singleton violation)"
     );
 
-    // ── 8. Exit simulation: crash message persists on disk ────────
+    // ── 8. Exit simulation: crash message persists on disk ──────────
     //
     // A write-and-flush logger must survive process crashes. Write a
     // final error ("crash reason") and open the file with a fresh
@@ -160,7 +172,7 @@ fn integration_logger_full_lifecycle() {
 
     // Fresh read -- no cached descriptor, no drop/close of the logger.
     let mut postmortem = String::new();
-    std::fs::File::open(path)
+    std::fs::File::open(&path)
         .unwrap()
         .read_to_string(&mut postmortem)
         .unwrap();
@@ -173,7 +185,4 @@ fn integration_logger_full_lifecycle() {
         !postmortem.is_empty(),
         "log file must be non-empty after crash simulation"
     );
-
-    // Clean up.
-    let _ = std::fs::remove_file(path);
 }

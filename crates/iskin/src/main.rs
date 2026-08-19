@@ -18,10 +18,9 @@ use iskin_tools::ToolExecutorImpl;
 use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
 use iskin_types::traits::{IskinError, LlmCaller, ToolExecutor};
 
-/// Log file name for the process-wide iskin_logger. Resolved against
-/// the data directory at init time, so later `set_current_dir` calls
-/// (project-directory entry) cannot displace it.
-const LOG_FILE_NAME: &str = "iskin.log";
+/// Directory (under the storage path) holding the per-run log files. Each
+/// process run writes its own timestamped file inside this directory.
+const LOGS_DIR_NAME: &str = "logs";
 /// Maximum pipeline iterations before giving up on the goal.
 
 // ── CLI ──────────────────────────────────────────────────────────────────
@@ -157,14 +156,13 @@ async fn main() {
         }
     };
 
-    // Logger init -- log file resolves to an absolute path under storage.
-    let log_path = storage_path.join(LOG_FILE_NAME);
-    let log_path_abs = log_path.canonicalize().unwrap_or_else(|_| log_path.clone());
-    iskin_logger::init(log_path_abs.to_str().unwrap_or(LOG_FILE_NAME));
+    // Logger init -- each run writes its own timestamped log file under storage/logs/.
+    let logs_dir = storage_path.join(LOGS_DIR_NAME);
+    let log_path = iskin_logger::init(&logs_dir);
     iskin_logger::log!(
         iskin_logger::Level::Info,
         "log file opened: {}",
-        log_path_abs.display()
+        log_path.display()
     );
     iskin_logger::log!(
         iskin_logger::Level::Info,
@@ -187,7 +185,7 @@ async fn main() {
         storage_path.display(),
         workspace_path.display(),
     );
-    println!("iskin log: {}", log_path_abs.display());
+    println!("iskin log: {}", log_path.display());
 
     let components = match build_orchestrator_components(
         &user_config,
