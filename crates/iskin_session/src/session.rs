@@ -87,6 +87,15 @@ pub struct RunState {
 ///
 /// LLM API call layout:
 ///   system_prompt → pinned_data → messages
+///
+/// ## Concurrency
+///
+/// A `Session` is always shared behind `Arc<tokio::sync::RwLock<Session>>`
+/// (see `SessionRegistry`). The lock is held only briefly:
+///   - ~10-20ms during `persist_session_to_disk` (serde serialization + fs
+///     write), so readers are blocked for that time on each persist;
+///   - microseconds everywhere else (snapshot/clone, push a message).
+/// The LLM call itself runs WITHOUT the session lock held.
 pub struct Session {
     pub id: SessionId,
     pub kind: SessionKind,
@@ -103,7 +112,14 @@ pub struct Session {
     pub compaction_count: u64,
 
     // ── Runtime state ──
-    pub run_state: std::sync::Mutex<RunState>,
+    // Private: access only through the helper methods below
+    // (is_running, has_pending, drain_pending, enqueue_message, set_running,
+    // pending_messages).
+    //
+    // Held for microseconds only (push/pop a Vec, flip a bool) -- never across
+    // an await point and never during disk persist (that's the Session RwLock,
+    // not this mutex).
+    run_state: std::sync::Mutex<RunState>,
 
     /// Resolved tool list string -- set after the first LLM call so
     /// `resolved_system_prompt()` can show the actual tools the LLM sees.
@@ -467,6 +483,11 @@ impl Session {
     /// Set the worker-running flag.
     pub fn set_running(&self, running: bool) {
         self.run_state.lock().unwrap().is_running = running;
+    }
+
+    /// Snapshot of the pending-messages queue (for tests and diagnostics).
+    pub fn pending_messages(&self) -> Vec<MessageVariant> {
+        self.run_state.lock().unwrap().pending_messages.clone()
     }
 
     /// Render the system prompt with runtime placeholders resolved.
@@ -980,7 +1001,7 @@ impl SessionRegistry {
         // session is still on disk and can be re-loaded.
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .remove(session_id);
 
         if session_dir.is_dir() {
@@ -999,7 +1020,7 @@ impl SessionRegistry {
         let ptr = Arc::new(RwLock::new(session));
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .insert(id, Arc::clone(&ptr));
         ptr
     }
@@ -1007,7 +1028,7 @@ impl SessionRegistry {
     pub fn get(&self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .get(id)
             .cloned()
     }
@@ -1015,7 +1036,7 @@ impl SessionRegistry {
     pub fn remove(&self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .remove(id)
     }
 
@@ -1023,7 +1044,7 @@ impl SessionRegistry {
     pub fn len(&self) -> usize {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .len()
     }
 
@@ -1031,7 +1052,7 @@ impl SessionRegistry {
     pub fn is_empty(&self) -> bool {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .is_empty()
     }
 
@@ -1039,7 +1060,7 @@ impl SessionRegistry {
     pub fn ids(&self) -> Vec<SessionId> {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .keys()
             .cloned()
             .collect()
@@ -1049,7 +1070,7 @@ impl SessionRegistry {
     pub fn list(&self) -> Vec<Arc<RwLock<Session>>> {
         self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect_log("session registry mutex poisoned")
             .values()
             .cloned()
             .collect()

@@ -127,11 +127,13 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
 
     match INSTANCE.get() {
         Some(guard) => {
-            // A poisoned mutex only means another thread panicked mid-write;
-            // the inner writer is still usable, so recover it and keep logging.
+            // A poisoned mutex means another thread panicked mid-write. Fail
+            // fast -- we cannot log through a logger whose own mutex is poisoned.
+            // (`expect_log` is NOT used here: it logs via this same logger,
+            // which would deadlock on re-entering `emit`.)
             let mut logger = guard
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(|poisoned| panic!("iskin_logger mutex poisoned: {poisoned:?}"));
             logger.write(&entry);
         }
         None => {

@@ -565,7 +565,7 @@ impl Stage1 {
 
     // ── Phase 1: Strategy generation ───────────────────────────────────
 
-    fn start_generation(&mut self) {
+    async fn start_generation(&mut self) {
         // Fresh pipeline state: drop outputs from any previous run so stale
         // `.done` markers or plan files can't be mistaken for new results.
         clean_dir(&stage1_dir());
@@ -626,7 +626,7 @@ impl Stage1 {
             // Persist.
             let storage = iskin_config::storage_path();
             {
-                let guard = session_ptr.try_read().expect("session just created");
+                let guard = session_ptr.read().await;
                 if let Err(e) = persist_session_to_disk(&guard, storage) {
                     iskin_logger::log!(
                         iskin_logger::Level::Warning,
@@ -653,11 +653,7 @@ impl Stage1 {
             let tools = Arc::new(crate::tools::strategy_generation_toolset());
             // Pass the RAW system prompt (with {TOOLS} intact) — the worker
             // guard requires {TOOLS} and run_one_step substitutes it.
-            let prompt = session_ptr
-                .try_read()
-                .expect("available")
-                .system_prompt
-                .clone();
+            let prompt = session_ptr.read().await.system_prompt.clone();
             let done_flag = Arc::clone(&self.stream_done[i]);
             let stream_label = session_name.to_string();
             // Handles for the post-worker exit check below (the closure
@@ -966,7 +962,7 @@ impl Stage1 {
 
     // ── Phase 5: Dialogue ────────────────────────────────────────────────
 
-    fn spawn_dialogue_session(&mut self, ranked_json: &str) {
+    async fn spawn_dialogue_session(&mut self, ranked_json: &str) {
         let id = SessionId("stage1_dialogue".to_string());
 
         // Build ranked strategies summary for the prompt.
@@ -1017,9 +1013,7 @@ impl Stage1 {
         // Persist.
         let storage = iskin_config::storage_path();
         {
-            let guard = session_ptr
-                .try_read()
-                .expect("session just created, not locked");
+            let guard = session_ptr.read().await;
             if let Err(e) = persist_session_to_disk(&guard, storage) {
                 iskin_logger::log!(
                     iskin_logger::Level::Warning,
@@ -1036,7 +1030,7 @@ impl Stage1 {
         );
     }
 
-    fn spawn_dialogue_worker(
+    async fn spawn_dialogue_worker(
         &self,
         session_ptr: Arc<RwLock<Session>>,
         advance_signal: Arc<Mutex<Option<StageResult>>>,
@@ -1047,7 +1041,7 @@ impl Stage1 {
         let tools = Arc::new(crate::tools::stage1_dialogue_toolset());
 
         let prompt = {
-            let session = session_ptr.try_read().expect("session available");
+            let session = session_ptr.read().await;
             session.system_prompt.clone()
         };
 
@@ -1122,7 +1116,7 @@ impl Stage for Stage1 {
         if let Some(result) = self
             .advance_signal
             .lock()
-            .expect("advance_signal poisoned")
+            .expect_log("advance_signal poisoned")
             .take()
         {
             return result;
@@ -1133,7 +1127,7 @@ impl Stage for Stage1 {
                 // Guard: spawn only once.
                 if !self.generation_started {
                     self.generation_started = true;
-                    self.start_generation();
+                    self.start_generation().await;
                     return StageResult::Running;
                 }
                 // Check if all 3 sessions completed.
@@ -1186,7 +1180,7 @@ impl Stage for Stage1 {
                             "[stage1] no strategies generated — advancing to dialogue with empty list"
                         );
                         let fallback = r#"[{"rank":1,"title":"No strategies found","summary":"The LLM was unable to generate any strategies.","strength":"N/A","flag":"All three streams returned empty"}]"#;
-                        self.spawn_dialogue_session(fallback);
+                        self.spawn_dialogue_session(fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1208,7 +1202,7 @@ impl Stage for Stage1 {
                             "[stage1] dedup returned empty"
                         );
                         let fallback = r#"[{"rank":1,"title":"Deduplication failed","summary":"All strategies were eliminated during dedup.","strength":"N/A","flag":"Dedup returned empty"}]"#;
-                        self.spawn_dialogue_session(fallback);
+                        self.spawn_dialogue_session(fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1231,7 +1225,7 @@ impl Stage for Stage1 {
                             "[stage1] all strategies destroyed during review"
                         );
                         let fallback = r#"[{"rank":1,"title":"All strategies rejected","summary":"All strategies were found to be fundamentally flawed during review.","strength":"N/A","flag":"All strategies destroyed during review"}]"#;
-                        self.spawn_dialogue_session(fallback);
+                        self.spawn_dialogue_session(fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1252,7 +1246,7 @@ impl Stage for Stage1 {
                         iskin_logger::Level::Info,
                         "[stage1] ranking phase complete"
                     );
-                    self.spawn_dialogue_session(&ranked_json);
+                    self.spawn_dialogue_session(&ranked_json).await;
                     self.phase = Stage1Phase::Dialoguing;
                 }
             }
@@ -1285,27 +1279,27 @@ impl Stage for Stage1 {
                         }
                         let should_spawn = {
                             let session = session_ptr.read().await;
-                            let rs = session.run_state.try_lock().expect("run_state");
-                            !rs.is_running
+                            !session.is_running()
                         };
                         if should_spawn {
                             self.spawn_dialogue_worker(
                                 session_ptr,
                                 Arc::clone(&self.advance_signal),
-                            );
+                            )
+                            .await;
                         }
                     }
                     Err(mpsc::error::TryRecvError::Empty) => {
                         let should_spawn = {
                             let session = session_ptr.read().await;
-                            let rs = session.run_state.try_lock().expect("run_state");
-                            !rs.is_running && !rs.pending_messages.is_empty()
+                            !session.is_running() && session.has_pending()
                         };
                         if should_spawn {
                             self.spawn_dialogue_worker(
                                 session_ptr,
                                 Arc::clone(&self.advance_signal),
-                            );
+                            )
+                            .await;
                         }
                     }
                     Err(mpsc::error::TryRecvError::Disconnected) => {}

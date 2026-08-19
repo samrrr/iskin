@@ -139,7 +139,7 @@ impl CacheLayer {
     /// hit counter. Database errors are logged to stderr and treated as a
     /// miss -- a broken cache must never break the LLM call itself.
     fn lookup(&self, key: &str) -> Option<String> {
-        let conn = self.conn.lock().expect("cache mutex must not be poisoned");
+        let conn = self.conn.lock().expect_log("cache mutex poisoned");
 
         let cached: Option<String> = match conn
             .query_row("SELECT response FROM cache WHERE key = ?1", [key], |row| {
@@ -185,7 +185,7 @@ impl CacheLayer {
 
         let response_tokens = (response.chars().count() / CHARS_PER_TOKEN_ESTIMATE) as i64;
 
-        let conn = self.conn.lock().expect("cache mutex must not be poisoned");
+        let conn = self.conn.lock().expect_log("cache mutex poisoned");
         if let Err(error) = conn.execute(
             "INSERT OR REPLACE INTO cache
                 (key, system_prompt, user_prompt, params_json, response,
@@ -210,7 +210,7 @@ impl CacheLayer {
     /// Aggregate cache statistics: entry count, total hits served from the
     /// cache, and estimated completion tokens saved by those hits.
     pub fn stats(&self) -> Result<CacheStats, IskinError> {
-        let conn = self.conn.lock().expect("cache mutex must not be poisoned");
+        let conn = self.conn.lock().expect_log("cache mutex poisoned");
         conn.query_row(
             "SELECT COUNT(*),
                     COALESCE(SUM(hit_count - 1), 0),

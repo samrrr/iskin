@@ -114,7 +114,7 @@ impl Stage for Stage0 {
         if let Some(result) = self
             .advance_signal
             .lock()
-            .expect("advance_signal poisoned")
+            .expect_log("advance_signal poisoned")
             .take()
         {
             return result;
@@ -316,9 +316,9 @@ mod tests {
         // Verify the message was enqueued.
         let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
         let session = session_ptr.read().await;
-        let rs = session.run_state.lock().unwrap();
-        assert!(!rs.pending_messages.is_empty());
-        let has_user_msg = rs.pending_messages.iter().any(|v| match v {
+        let pending = session.pending_messages();
+        assert!(!pending.is_empty());
+        let has_user_msg = pending.iter().any(|v| match v {
             MessageVariant::User { text } => text.contains("build error"),
             _ => false,
         });
@@ -361,9 +361,8 @@ mod tests {
         // The message should be enqueued.
         let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
         let session = session_ptr.read().await;
-        let rs = session.run_state.lock().unwrap();
         assert!(
-            !rs.pending_messages.is_empty() || rs.is_running,
+            session.has_pending() || session.is_running(),
             "either pending or running after user message"
         );
     }
