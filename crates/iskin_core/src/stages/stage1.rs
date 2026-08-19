@@ -212,8 +212,6 @@ pub struct Stage1 {
     outbound: mpsc::Sender<OutboundAgentMessage>,
     /// Advance signal from dialogue worker.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
-    /// Whether dialogue session is set up.
-    dialogue_spawned: bool,
     /// Whether generation has been launched (prevent double-spawn).
     generation_started: bool,
     /// Completion signals for the 3 strategy generation sessions.
@@ -245,7 +243,6 @@ impl Stage1 {
             inbound,
             outbound,
             advance_signal: Arc::new(Mutex::new(None)),
-            dialogue_spawned: false,
             generation_started: false,
             stream_done: [
                 Arc::new(AtomicBool::new(false)),
@@ -373,10 +370,13 @@ impl Stage1 {
             // Spawn worker with completion callback.
             let llm = Arc::clone(&self.llm);
             let tools = Arc::new(crate::tools::strategy_generation_toolset());
+            // Pass the RAW system prompt (with {TOOLS} intact) — the worker
+            // guard requires {TOOLS} and run_one_step substitutes it.
             let prompt = session_ptr
                 .try_read()
                 .expect("available")
-                .resolved_system_prompt();
+                .system_prompt
+                .clone();
             let done_flag = Arc::clone(&self.stream_done[i]);
             let stream_label = session_name.to_string();
 
@@ -822,7 +822,6 @@ impl Stage1 {
         }
 
         self.dialogue_session_id = Some(id);
-        self.dialogue_spawned = true;
 
         iskin_logger::log!(
             iskin_logger::Level::Info,
@@ -842,7 +841,7 @@ impl Stage1 {
 
         let prompt = {
             let session = session_ptr.try_read().expect("session available");
-            session.resolved_system_prompt()
+            session.system_prompt.clone()
         };
 
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new({
@@ -1097,5 +1096,99 @@ impl Stage for Stage1 {
         }
 
         StageResult::Running
+    }
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_STRATEGY: &str = "# Fix the build\n\n## Plan\n\n1. Add a missing import\n2. Recompile\n\n## Pros\n\n- Small change\n- Low risk\n\n## Cons\n\n- Only fixes symptom\n";
+
+    #[test]
+    fn parse_strategy_valid() {
+        let s = parse_strategy(VALID_STRATEGY).expect("valid strategy should parse");
+        assert_eq!(s.title, "Fix the build");
+        assert_eq!(s.plan, vec!["Add a missing import", "Recompile"]);
+        assert_eq!(s.pros, vec!["Small change", "Low risk"]);
+        assert_eq!(s.cons, vec!["Only fixes symptom"]);
+    }
+
+    #[test]
+    fn parse_strategy_empty_returns_none() {
+        assert!(parse_strategy("").is_none());
+        assert!(parse_strategy("   \n  ").is_none());
+    }
+
+    #[test]
+    fn parse_strategy_missing_title() {
+        let text = "## Plan\n\n1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(text).is_none());
+    }
+
+    #[test]
+    fn parse_strategy_missing_plan() {
+        let text = "# Title\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(text).is_none());
+    }
+
+    #[test]
+    fn parse_strategy_plan_without_numbers() {
+        let text =
+            "# Title\n\n## Plan\n\njust prose no numbers\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(text).is_none());
+    }
+
+    #[test]
+    fn parse_strategy_empty_pros_or_cons() {
+        let no_pros = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(no_pros).is_none());
+        let no_cons = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n\n";
+        assert!(parse_strategy(no_cons).is_none());
+    }
+
+    #[test]
+    fn parse_strategy_none_identified_counts() {
+        let text = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n- none identified\n\n## Cons\n\n- none identified\n";
+        let s = parse_strategy(text).expect("should parse");
+        assert_eq!(s.pros, vec!["none identified"]);
+        assert_eq!(s.cons, vec!["none identified"]);
+    }
+
+    #[test]
+    fn parse_strategies_splits_on_separator() {
+        let two = format!(
+            "{VALID_STRATEGY}\n---\n{}",
+            VALID_STRATEGY.replace("Fix the build", "Alternative")
+        );
+        let parsed = parse_strategies(&two);
+        assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn extract_section_grabs_until_next_heading() {
+        let md = "## Plan\n\n1. A\n2. B\n\n## Pros\n\n- P\n";
+        let section = extract_section(md, "## Plan").expect("section");
+        assert!(section.contains("1. A"));
+        assert!(section.contains("2. B"));
+        assert!(!section.contains("## Pros"));
+    }
+
+    #[test]
+    fn extract_json_handles_fences_and_bare() {
+        assert_eq!(extract_json("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+        assert_eq!(extract_json("prefix {\"a\":1} suffix"), "{\"a\":1}");
+        assert_eq!(extract_json("[1,2,3]"), "[1,2,3]");
+    }
+
+    #[test]
+    fn strategy_roundtrip_markdown() {
+        let s = parse_strategy(VALID_STRATEGY).unwrap();
+        let md = s.to_markdown();
+        let s2 = parse_strategy(&md).expect("roundtrip should parse");
+        assert_eq!(s.title, s2.title);
+        assert_eq!(s.plan, s2.plan);
     }
 }
