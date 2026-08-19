@@ -23,8 +23,8 @@ pub use goal::{Goal, GoalId};
 pub use pinned::PinnedContext;
 pub use relation::Relation;
 pub use tool::{
-    ArgumentKind, SessionKind as ToolSessionKind, Tool, ToolArgument, ToolHandler, ToolRegistry,
-    ValidationError, ValidationStage,
+    ArgumentKind, SessionKind as ToolSessionKind, Tool, ToolArgument, ToolHandler, ToolOutput,
+    ToolRegistry, ValidationError, ValidationStage,
 };
 
 pub use stream::{

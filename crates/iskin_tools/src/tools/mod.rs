@@ -58,6 +58,7 @@ pub fn main_toolset() -> ToolRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iskin_types::ToolHandler;
 
     #[test]
     fn conversation_has_advance() {
@@ -103,5 +104,34 @@ mod tests {
                 "tool handler not set (deserialized or cloned Tool has no handler)"
             );
         }
+    }
+
+    #[test]
+    fn terminal_tools_signal_should_stop() {
+        let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+
+        let terminal = [
+            implementation_complete::definition(),
+            strategy_generation_complete::definition(),
+        ];
+        for tool in terminal {
+            let out = rt
+                .block_on(tool.handler.execute(serde_json::json!({})))
+                .expect("terminal tool should succeed without args");
+            assert!(
+                out.should_stop,
+                "{} must be terminal (should_stop = true)",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn normal_tools_do_not_signal_should_stop() {
+        let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let out = rt
+            .block_on(super::noop::NoopHandler.execute(serde_json::json!({})))
+            .expect("noop should succeed");
+        assert!(!out.should_stop, "noop must not be terminal");
     }
 }

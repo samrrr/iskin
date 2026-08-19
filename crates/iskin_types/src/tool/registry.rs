@@ -217,7 +217,7 @@ impl ToolRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{is_integer, ToolHandler};
+    use super::super::types::{is_integer, ToolHandler, ToolOutput};
     use super::*;
     use async_trait::async_trait;
 
@@ -225,8 +225,8 @@ mod tests {
     struct TestHandler;
     #[async_trait]
     impl ToolHandler for TestHandler {
-        async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
-            Ok("test".into())
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, String> {
+            Ok(ToolOutput::new("test"))
         }
     }
 

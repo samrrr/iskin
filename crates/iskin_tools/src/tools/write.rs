@@ -1,7 +1,7 @@
 //! write tool -- writes content to a file.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -35,7 +35,7 @@ struct WriteHandler;
 
 #[async_trait]
 impl ToolHandler for WriteHandler {
-    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
         let path_str = args["path"].as_str().ok_or("path is required")?;
         let content = args["content"].as_str().ok_or("content is required")?;
         let overwrite = args
@@ -53,6 +53,9 @@ impl ToolHandler for WriteHandler {
         tokio::fs::write(path_str, content)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(format!("wrote {} bytes to {path_str}", content.len()))
+        Ok(ToolOutput::new(format!(
+            "wrote {} bytes to {path_str}",
+            content.len()
+        )))
     }
 }

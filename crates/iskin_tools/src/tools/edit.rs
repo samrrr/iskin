@@ -1,7 +1,7 @@
 //! edit tool -- edit a file by replacing exact text.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -30,7 +30,7 @@ struct EditHandler;
 
 #[async_trait]
 impl ToolHandler for EditHandler {
-    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
         let path = args["path"].as_str().ok_or("path is required")?;
         let edits = args["edits"].as_array().ok_or("edits must be an array")?;
         let mut content = tokio::fs::read_to_string(path)
@@ -48,6 +48,6 @@ impl ToolHandler for EditHandler {
         tokio::fs::write(path, &content)
             .await
             .map_err(|e| e.to_string())?;
-        Ok("file edited".into())
+        Ok(ToolOutput::new("file edited"))
     }
 }

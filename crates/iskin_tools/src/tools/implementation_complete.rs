@@ -1,7 +1,7 @@
 //! implementation_complete tool -- signals that implementation is finished.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -21,7 +21,7 @@ struct ImplementationCompleteHandler;
 
 #[async_trait]
 impl ToolHandler for ImplementationCompleteHandler {
-    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
-        Ok("implementation marked complete".to_string())
+    async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, String> {
+        Ok(ToolOutput::terminal("implementation marked complete"))
     }
 }

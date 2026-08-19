@@ -14,11 +14,44 @@ use serde::{Deserialize, Serialize};
 
 // ── ToolHandler trait ─────────────────────────────────────────────────
 
+/// Result of a tool execution.
+///
+/// `should_stop` tells the session worker whether to make another LLM call
+/// after this tool. Most tools return `false` (feed the result back and
+/// keep going). Terminal tools (advance/complete signals) return `true` —
+/// the session stops after them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    /// Human-readable message returned to the LLM.
+    pub message: String,
+    /// `true` = stop the session after this tool (terminal).
+    /// `false` = continue — feed the result back and call the LLM again.
+    pub should_stop: bool,
+}
+
+impl ToolOutput {
+    /// A normal (non-terminal) output.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            should_stop: false,
+        }
+    }
+
+    /// A terminal output — the session worker stops after this tool.
+    pub fn terminal(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            should_stop: true,
+        }
+    }
+}
+
 /// Async handler for a tool -- executes the tool and returns a result.
 #[async_trait]
 pub trait ToolHandler: Send + Sync {
     /// Execute the tool. Returns `Ok(output)` or `Err(user-visible error message)`.
-    async fn execute(&self, args: serde_json::Value) -> Result<String, String>;
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String>;
 }
 
 // ── Tool definition ──────────────────────────────────────────────────
@@ -56,7 +89,7 @@ impl PartialEq for Tool {
 struct StubToolHandler;
 #[async_trait]
 impl ToolHandler for StubToolHandler {
-    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, String> {
         Err("tool handler not set (deserialized or cloned Tool has no handler)".into())
     }
 }

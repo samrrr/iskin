@@ -237,12 +237,30 @@ Tool '{tool_name}' — {stage}: {what_went_wrong}. Got: {actual}.
 
 ## 5. Terminal Tools & should_stop
 
-Two tools are **terminal** — they signal the worker to stop the session after execution:
+Terminality is **not** a hardcoded list of tool names. It is a `should_stop`
+boolean flag returned by every tool execution.
+
+Each tool handler returns a `ToolOutput`:
+
+```rust
+pub struct ToolOutput {
+    pub message: String,   // returned to the LLM
+    pub should_stop: bool, // true = stop the session after this tool
+}
+```
+
+- **Most tools** return `should_stop = false` — the result is fed back to
+  the LLM and the worker calls the LLM again (read, write, edit, delete,
+  run_command, ...).
+- **Terminal tools** return `should_stop = true` — the session stops after
+  them:
 
 | Tool | Behavior |
 |------|----------|
 | `advance_from_0_to_next_stage` | Transitions Stage 0 → Stage 1, then stops the worker |
+| `advance_from_1_to_next_stage` | Transitions Stage 1 → Stage 2, then stops the worker |
 | `implementation_complete` | Marks implementation finished, then stops the worker |
+| `strategy_generation_complete` | Signals a strategy stream finished, then stops the worker |
 
 ### 5.1 When should_stop fires
 
@@ -253,11 +271,11 @@ cont = new_pending || !last_should_stop
 ```
 
 - `new_pending`: messages that arrived DURING this step
-- `last_should_stop`: set by the LAST tool in a batch
+- `last_should_stop`: the `should_stop` flag of the LAST tool in a batch
 
 `should_stop` fires ONLY when:
 1. No new pending messages arrived during processing, AND
-2. The last tool executed was terminal
+2. The last tool executed was terminal (`should_stop = true`)
 
 This means `should_stop` is **rare** — it only triggers when there's genuinely nothing left to do. If a user message arrives concurrently, the worker continues regardless of the terminal tool.
 

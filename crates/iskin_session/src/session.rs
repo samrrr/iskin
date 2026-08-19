@@ -1375,20 +1375,17 @@ pub async fn run_one_step(
                         let exec_result = tool.handler.execute(args.clone()).await;
                         match exec_result {
                             Ok(out) => {
-                                // Determine should_stop from tool semantics.
-                                let should_stop = matches!(
-                                    tool_name.as_str(),
-                                    "advance_from_0_to_next_stage" | "implementation_complete"
-                                );
-                                // Set last_should_stop -- only the last tool matters.
-                                last_should_stop = should_stop;
+                                // Terminal status comes from the tool's own
+                                // output flag — no hardcoded tool-name list.
+                                // Only the last tool decides stop/continue.
+                                last_should_stop = out.should_stop;
 
                                 // Notify the callback AFTER successful validation.
                                 if let Some(cb) = on_tool {
                                     cb(tool_name);
                                 }
 
-                                (true, out)
+                                (true, out.message)
                             }
                             Err(e) => (false, e),
                         }
@@ -1414,12 +1411,10 @@ pub async fn run_one_step(
 
         // 6. Decide continuation.
         // new_pending: messages that arrived during this LLM call.
-        // last_should_stop: set by terminal tools
-        //   (advance_from_0_to_next_stage, implementation_complete).
+        // last_should_stop: set by the last tool's `should_stop` flag
+        //   (terminal tools signal it; everything else continues).
         //
         // should_stop is rare: fires only when there are no new pending
-        // messages AND the last tool explicitly signals "stop here".
-        // should_stop is rare: it fires only when there are no new pending
         // messages AND the last tool explicitly signals "stop here".
         let should_continue = {
             let session = session_ptr.read().await;

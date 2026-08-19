@@ -2,7 +2,7 @@
 //! session has finished writing its plan files.
 
 use async_trait::async_trait;
-use iskin_types::tool::{Tool, ToolHandler};
+use iskin_types::tool::{Tool, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -19,7 +19,7 @@ struct StrategyGenerationCompleteHandler;
 
 #[async_trait]
 impl ToolHandler for StrategyGenerationCompleteHandler {
-    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
-        Ok("strategy generation complete".to_string())
+    async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, String> {
+        Ok(ToolOutput::terminal("strategy generation complete"))
     }
 }

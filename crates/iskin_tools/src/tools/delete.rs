@@ -1,7 +1,7 @@
 //! delete tool -- deletes a file.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -21,11 +21,11 @@ struct DeleteHandler;
 
 #[async_trait]
 impl ToolHandler for DeleteHandler {
-    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
         let path = args["path"].as_str().ok_or("path is required")?;
         tokio::fs::remove_file(path)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(format!("deleted {path}"))
+        Ok(ToolOutput::new(format!("deleted {path}")))
     }
 }

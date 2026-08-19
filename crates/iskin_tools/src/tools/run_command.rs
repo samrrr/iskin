@@ -6,7 +6,7 @@
 //! Returns at most 5000 characters of stdout. Larger output is truncated.
 
 use async_trait::async_trait;
-use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler};
+use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
 /// Maximum characters of stdout returned by a single run_command.
 const MAX_CHARS: usize = 5000;
@@ -32,7 +32,7 @@ struct RunCommandHandler;
 
 #[async_trait]
 impl ToolHandler for RunCommandHandler {
-    async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
         let command = args["command"].as_str().ok_or("command is required")?;
         let output = tokio::process::Command::new("sh")
             .arg("-c")
@@ -43,13 +43,13 @@ impl ToolHandler for RunCommandHandler {
         let raw = String::from_utf8_lossy(&output.stdout).to_string();
 
         if raw.chars().count() <= MAX_CHARS {
-            return Ok(raw);
+            return Ok(ToolOutput::new(raw));
         }
 
         let total = raw.chars().count();
         let truncated: String = raw.chars().take(MAX_CHARS).collect();
-        Ok(format!(
+        Ok(ToolOutput::new(format!(
             "{truncated}\n\n--- truncated (shown {MAX_CHARS} of {total} chars) ---"
-        ))
+        )))
     }
 }

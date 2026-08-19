@@ -1,7 +1,7 @@
 //! advance_from_0_to_next_stage tool -- transitions from Stage 0 to Stage 1.
 
 use async_trait::async_trait;
-use iskin_types::tool::{Tool, ToolHandler};
+use iskin_types::tool::{Tool, ToolHandler, ToolOutput};
 
 pub fn definition() -> Tool {
     Tool {
@@ -19,7 +19,7 @@ struct AdvanceFrom0ToNextStageHandler;
 
 #[async_trait]
 impl ToolHandler for AdvanceFrom0ToNextStageHandler {
-    async fn execute(&self, _args: serde_json::Value) -> Result<String, String> {
+    async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, String> {
         let plan_path = iskin_config::storage_path()
             .join("state")
             .join("plan")
@@ -31,6 +31,6 @@ impl ToolHandler for AdvanceFrom0ToNextStageHandler {
                 plan_path.display()
             ));
         }
-        Ok("advancing to Stage 1".to_string())
+        Ok(ToolOutput::terminal("advancing to Stage 1"))
     }
 }
