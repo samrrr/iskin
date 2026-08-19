@@ -6,8 +6,8 @@ set -euo pipefail
 echo "=== cargo fmt --check ==="
 cargo fmt --check
 
-echo "=== cargo clippy -- -D warnings ==="
-cargo clippy -- -D warnings
+echo "=== cargo clippy ==="
+cargo clippy
 
 echo "=== cargo audit ==="
 cargo audit || echo "⚠ cargo audit not installed — run: cargo install cargo-audit"

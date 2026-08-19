@@ -1,8 +1,9 @@
 #!/bin/bash
-set -e
-echo "=== build ===" && cargo build 2>&1
-echo "=== test ===" && cargo test 2>&1
-echo "=== clippy ===" && cargo clippy -- -D warnings 2>&1
-echo "=== fmt ===" && cargo fmt --check 2>&1
-echo "=== smoke ===" && cargo test -p integration-test --test smoke_test 2>&1
-echo "OK"
+# Pre-push hook — thin wrapper.
+# The real checks live in scripts/check.sh so they are versioned with the
+# repository (single source of truth), not duplicated inline here.
+# Installed into .git/hooks/pre-push by scripts/install-hooks.sh.
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec bash "$REPO_ROOT/scripts/check.sh"

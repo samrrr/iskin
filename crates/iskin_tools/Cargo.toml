@@ -13,3 +13,6 @@ tokio = { workspace = true, features = ["fs", "process"] }
 [dev-dependencies]
 iskin_env.workspace = true
 tempfile = "3"
+
+[lints]
+workspace = true

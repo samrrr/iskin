@@ -613,7 +613,7 @@ mod tests {
     /// Skip the permission tests when running as root (common in CI containers).
     #[cfg(unix)]
     fn running_as_root() -> bool {
-        unsafe { libc::geteuid() == 0 }
+        rustix::process::geteuid() == rustix::process::Uid::ROOT
     }
 
     #[cfg(unix)]
