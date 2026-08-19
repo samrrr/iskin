@@ -33,6 +33,9 @@ type ReviewedSlot = Arc<Mutex<Option<Vec<(Strategy, ReviewResult)>>>>;
 type ReviewedPlanSlot = Arc<Mutex<Option<(Strategy, ReviewResult)>>>;
 type RankedSlot = Arc<Mutex<Option<String>>>;
 
+/// Strategy stream names in index order (matches `stream_done` / `stream_dirs`).
+const STREAM_NAMES: [&str; 3] = ["minimal_fix", "balanced", "deep_fix"];
+
 #[derive(Debug, Clone)]
 struct Strategy {
     title: String,
@@ -214,6 +217,9 @@ pub struct Stage1 {
     advance_signal: Arc<Mutex<Option<StageResult>>>,
     /// Whether generation has been launched (prevent double-spawn).
     generation_started: bool,
+    /// Last observed per-stream completion state, used to throttle the
+    /// progress log in the busy tick() loop (log only when it changes).
+    generation_progress_logged: [bool; 3],
     /// Completion signals for the 3 strategy generation sessions.
     stream_done: [Arc<AtomicBool>; 3],
     /// Output dirs for the 3 streams (used to read generated plans).
@@ -244,6 +250,7 @@ impl Stage1 {
             outbound,
             advance_signal: Arc::new(Mutex::new(None)),
             generation_started: false,
+            generation_progress_logged: [false, false, false],
             stream_done: [
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
@@ -379,6 +386,10 @@ impl Stage1 {
                 .clone();
             let done_flag = Arc::clone(&self.stream_done[i]);
             let stream_label = session_name.to_string();
+            // Handles for the post-worker exit check below (the closure
+            // moves `done_flag`/`stream_label` into `on_tool`).
+            let worker_done_flag = Arc::clone(&done_flag);
+            let worker_label = stream_label.clone();
 
             let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
                 if name == "strategy_generation_complete" {
@@ -399,6 +410,22 @@ impl Stage1 {
                     Some(on_tool),
                 )
                 .await;
+
+                // The worker loop has exited. If it never signalled
+                // completion, this stream will never be counted as done and
+                // the stage will stall in the Generating phase -- surface
+                // that outcome loudly instead of hanging silently.
+                if worker_done_flag.load(Ordering::SeqCst) {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Info,
+                        "[stage1] '{worker_label}': worker exited (complete)"
+                    );
+                } else {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage1] '{worker_label}': worker exited WITHOUT calling strategy_generation_complete"
+                    );
+                }
             });
 
             iskin_logger::log!(
@@ -930,8 +957,36 @@ impl Stage for Stage1 {
                     return StageResult::Running;
                 }
                 // Check if all 3 sessions completed.
-                let all_done = self.stream_done.iter().all(|f| f.load(Ordering::SeqCst));
+                let done: [bool; 3] = [
+                    self.stream_done[0].load(Ordering::SeqCst),
+                    self.stream_done[1].load(Ordering::SeqCst),
+                    self.stream_done[2].load(Ordering::SeqCst),
+                ];
+                let all_done = done.iter().all(|done| *done);
+
+                // tick() is a busy loop -- log progress only when the
+                // completion state changes, otherwise it spams the log.
+                if !all_done && done != self.generation_progress_logged {
+                    self.generation_progress_logged = done;
+                    let waiting: Vec<&str> = STREAM_NAMES
+                        .iter()
+                        .zip(done.iter())
+                        .filter(|(_, done)| !**done)
+                        .map(|(name, _)| *name)
+                        .collect();
+                    iskin_logger::log!(
+                        iskin_logger::Level::Info,
+                        "[stage1] generation progress: {}/3 complete; waiting for: {}",
+                        done.iter().filter(|done| **done).count(),
+                        waiting.join(", ")
+                    );
+                }
+
                 if all_done {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Info,
+                        "[stage1] all 3 streams complete — loading strategies from disk"
+                    );
                     // Read generated strategies from disk.
                     let mut strategies: Vec<Strategy> = Vec::new();
                     for dir in &self.stream_dirs {
