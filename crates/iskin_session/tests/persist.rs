@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: Session persistence via push_and_persist.
 //!
 //! Verifies that push_and_persist writes to messages immediately

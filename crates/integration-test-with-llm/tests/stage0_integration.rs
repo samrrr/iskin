@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: full Stage 0 dialogue flow with real LLM.
 //!
 //! Starts the iskin binary, connects over WebSocket, sends messages

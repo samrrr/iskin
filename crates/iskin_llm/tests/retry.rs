@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: LLM retry behaviour on network errors.
 //!
 //! Tests retry-with-backoff by pointing at an unreachable endpoint.

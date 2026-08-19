@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: Stage 0 full flow with mock HTTP LLM server.
 //!
 //! Simulates a real user conversation across 3 turns:

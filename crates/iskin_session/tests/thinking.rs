@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: Thinking blocks in transcript + LLM message rendering.
 //!
 //! Verifies that model_thinking entries appear before model_message,

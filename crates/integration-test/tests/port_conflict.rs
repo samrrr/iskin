@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration test: port already occupied → iskin must fail immediately.
 //!
 //! Occupies a port with a local TcpListener, then tries to start iskin

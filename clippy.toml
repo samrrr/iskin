@@ -1,0 +1,17 @@
+# Clippy configuration.
+#
+# `unwrap()`/`expect()`/`panic!()`/`dbg!()`/`println!()`/`eprintln!()` in TEST code
+# is idiomatic: a failing test SHOULD panic, and test scaffolding legitimately prints.
+# Production code is still linted normally.
+#
+# clippy 1.97 splits these per-macro:
+#   allow-unwrap-in-tests  → unwrap_used
+#   allow-expect-in-tests  → expect_used
+#   allow-panic-in-tests   → panic
+#   allow-dbg-in-tests     → dbg_macro
+#   allow-print-in-tests   → print_stdout / print_stderr
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

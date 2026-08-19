@@ -1,3 +1,6 @@
+// Integration test: unwrap/expect is idiomatic here (a failing test should panic).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Smoke test: binary starts → Stage 0 creates dialogue session.
 //!
 //! Starts the binary, connects via WebSocket, and verifies
