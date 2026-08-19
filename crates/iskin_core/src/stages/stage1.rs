@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iskin_config;
+use iskin_logger::ExpectLog;
 use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
@@ -480,7 +481,7 @@ pub struct Stage1 {
     llm: Arc<dyn LlmCaller + Send + Sync>,
     model: String,
     /// Session registry.
-    registry: Arc<RwLock<SessionRegistry>>,
+    registry: Arc<SessionRegistry>,
     /// Web UI event fan-out.
     event_tx: Option<broadcast::Sender<StreamEvent>>,
     /// Inbound channel for dialogue phase.
@@ -507,7 +508,7 @@ impl Stage1 {
     pub fn new(
         llm: Arc<dyn LlmCaller + Send + Sync>,
         model: String,
-        registry: Arc<RwLock<SessionRegistry>>,
+        registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
         #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
@@ -620,10 +621,7 @@ impl Stage1 {
             session.system_prompt = system_prompt;
             session.resolved_tools = crate::tools::strategy_generation_toolset().format_for_llm();
 
-            let session_ptr = {
-                let mut registry = self.registry.try_write().expect("registry lock");
-                registry.insert(session)
-            };
+            let session_ptr = self.registry.insert(session);
 
             // Persist.
             let storage = iskin_config::storage_path();
@@ -1004,10 +1002,7 @@ impl Stage1 {
         session.system_prompt = system_prompt;
         session.resolved_tools = crate::tools::stage1_dialogue_toolset().format_for_llm();
 
-        let session_ptr = {
-            let mut registry = self.registry.try_write().expect("registry lock");
-            registry.insert(session)
-        };
+        let session_ptr = self.registry.insert(session);
 
         // Announce to Web UI.
         if let Some(ref tx) = self.event_tx {
@@ -1264,16 +1259,11 @@ impl Stage for Stage1 {
 
             Stage1Phase::Dialoguing => {
                 // Same pattern as Stage 0 dialogue.
-                let session_ptr = match self.registry.try_read() {
-                    Ok(registry) => {
-                        let sid = self
-                            .dialogue_session_id
-                            .as_ref()
-                            .expect("dialogue_session_id set");
-                        registry.get(sid)
-                    }
-                    Err(_) => return StageResult::Running,
-                };
+                let sid = self
+                    .dialogue_session_id
+                    .as_ref()
+                    .expect_log("dialogue_session_id set");
+                let session_ptr = self.registry.get(sid);
 
                 let Some(session_ptr) = session_ptr else {
                     return StageResult::Running;

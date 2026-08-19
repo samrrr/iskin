@@ -142,6 +142,43 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
     }
 }
 
+/// Extension trait: like [`Result::expect`] / [`Option::expect`], but logs the
+/// failure through `iskin_logger` before panicking, so the error is visible in
+/// the log file and not only on stderr.
+///
+/// `#[track_caller]` makes the log entry and panic point at the call site,
+/// not at this helper.
+pub trait ExpectLog<T> {
+    #[track_caller]
+    fn expect_log(self, msg: &str) -> T;
+}
+
+impl<T, E: std::fmt::Debug> ExpectLog<T> for Result<T, E> {
+    #[track_caller]
+    fn expect_log(self, msg: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => {
+                log!(Level::Error, "{msg}: {error:?}");
+                panic!("{msg}: {error:?}");
+            }
+        }
+    }
+}
+
+impl<T> ExpectLog<T> for Option<T> {
+    #[track_caller]
+    fn expect_log(self, msg: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                log!(Level::Error, "{msg}");
+                panic!("{msg}");
+            }
+        }
+    }
+}
+
 // ── Inner writer ────────────────────────────────────────────────────────
 
 struct LoggerInner {

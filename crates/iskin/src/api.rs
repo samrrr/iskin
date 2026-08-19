@@ -269,7 +269,7 @@ async fn send_json(socket: &mut WebSocket, value: &JsonValue) -> ControlFlow<()>
 
 async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
     use iskin_session::SessionId;
-    let registry = iskin_session::SESSIONS.read().await;
+    let registry = &*iskin_session::SESSIONS;
     let sid = SessionId(session_id.to_string());
     let Some(session_ptr) = registry.get(&sid) else {
         return Ok(vec![]);
@@ -295,10 +295,10 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
 }
 
 async fn list_sessions() -> Vec<JsonValue> {
-    let registry = iskin_session::SESSIONS.read().await;
+    let registry = &*iskin_session::SESSIONS;
     let mut sessions = Vec::new();
     for id in registry.ids() {
-        if let Some(ptr) = registry.get(id) {
+        if let Some(ptr) = registry.get(&id) {
             let kind = ptr
                 .try_read()
                 .map(|s| s.kind.as_str().to_string())

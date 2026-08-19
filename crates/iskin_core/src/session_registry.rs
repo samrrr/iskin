@@ -37,7 +37,7 @@ pub async fn persist_registry_session(
 ///
 /// Uses `prompts.impl_template` as the system prompt for the impl session.
 pub async fn create_impl_session(
-    registry: &mut SessionRegistry,
+    registry: &SessionRegistry,
     session_id: &str,
     goal: &str,
     prompts: &SystemPrompts,
@@ -79,17 +79,11 @@ mod tests {
         iskin_config::try_set_storage_path(tmp.path().to_path_buf());
         let data_dir = tmp.path();
 
-        let mut registry = SessionRegistry::new();
+        let registry = SessionRegistry::new();
         let prompts = test_prompts();
-        let ptr = create_impl_session(
-            &mut registry,
-            "impl_test_1",
-            "Write tests",
-            &prompts,
-            data_dir,
-        )
-        .await
-        .expect("create impl session");
+        let ptr = create_impl_session(&registry, "impl_test_1", "Write tests", &prompts, data_dir)
+            .await
+            .expect("create impl session");
 
         assert_eq!(registry.len(), 1);
 

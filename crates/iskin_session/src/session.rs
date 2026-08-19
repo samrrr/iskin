@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
+use iskin_logger::ExpectLog;
 use iskin_types::tool::ToolRegistry;
 use iskin_types::traits::{LlmCaller, LlmRequest, ToolCall};
 use iskin_types::SessionState;
@@ -864,13 +865,13 @@ struct SessionIndex {
 
 #[derive(Default)]
 pub struct SessionRegistry {
-    sessions: HashMap<SessionId, Arc<RwLock<Session>>>,
+    sessions: std::sync::Mutex<HashMap<SessionId, Arc<RwLock<Session>>>>,
 }
 
 impl SessionRegistry {
     pub fn new() -> Self {
         Self {
-            sessions: HashMap::new(),
+            sessions: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -882,7 +883,7 @@ impl SessionRegistry {
     /// registry populated with all valid sessions found on disk.
     pub fn load_from_disk(base_path: &Path) -> io::Result<Self> {
         let sessions_dir = base_path.join("sessions");
-        let mut registry = Self::new();
+        let registry = Self::new();
 
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
@@ -970,14 +971,17 @@ impl SessionRegistry {
     ///
     /// Returns `Ok(())` if the session was archived; `Ok(())` if it wasn't
     /// in the registry (no-op). Errors indicate filesystem problems.
-    pub fn archive(&mut self, session_id: &SessionId, base_path: &Path) -> io::Result<()> {
+    pub fn archive(&self, session_id: &SessionId, base_path: &Path) -> io::Result<()> {
         let sessions_dir = base_path.join("sessions");
         let session_dir = sessions_dir.join(&session_id.0);
         let archive_dir = sessions_dir.join("archive").join(&session_id.0);
 
         // Remove from in-memory registry first -- if the move fails, the
         // session is still on disk and can be re-loaded.
-        self.sessions.remove(session_id);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(session_id);
 
         if session_dir.is_dir() {
             // Ensure the archive parent exists.
@@ -990,39 +994,65 @@ impl SessionRegistry {
         Ok(())
     }
 
-    pub fn insert(&mut self, session: Session) -> Arc<RwLock<Session>> {
+    pub fn insert(&self, session: Session) -> Arc<RwLock<Session>> {
         let id = session.id.clone();
         let ptr = Arc::new(RwLock::new(session));
-        self.sessions.insert(id, Arc::clone(&ptr));
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id, Arc::clone(&ptr));
         ptr
     }
 
     pub fn get(&self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
-        self.sessions.get(id).cloned()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .cloned()
     }
 
-    pub fn remove(&mut self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
-        self.sessions.remove(id)
+    pub fn remove(&self, id: &SessionId) -> Option<Arc<RwLock<Session>>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(id)
     }
 
     /// Number of sessions currently in the registry.
     pub fn len(&self) -> usize {
-        self.sessions.len()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     /// Whether the registry is empty.
     pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 
-    /// Return an iterator over all session ids currently in the registry.
-    pub fn ids(&self) -> impl Iterator<Item = &SessionId> {
-        self.sessions.keys()
+    /// Return all session ids currently in the registry.
+    pub fn ids(&self) -> Vec<SessionId> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Return all sessions currently in the registry.
-    pub fn list(&self) -> Vec<&Arc<RwLock<Session>>> {
-        self.sessions.values().collect()
+    pub fn list(&self) -> Vec<Arc<RwLock<Session>>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Atomically compact a session: replaces the inner Session value
@@ -1371,7 +1401,7 @@ pub async fn run_one_step(
                         // Execute the real tool handler.
                         let tool = tools
                             .get(tool_name)
-                            .expect("tool must exist after validation");
+                            .expect_log("tool must exist after validation");
                         let exec_result = tool.handler.execute(args.clone()).await;
                         match exec_result {
                             Ok(out) => {
@@ -1621,7 +1651,7 @@ mod tests {
 
     #[test]
     fn session_registry_roundtrip() {
-        let mut reg = SessionRegistry::new();
+        let reg = SessionRegistry::new();
         let session = Session::new(
             SessionId("s1".into()),
             SessionKind::new(SessionKind::MAIN),
@@ -1641,7 +1671,7 @@ mod tests {
 
     #[test]
     fn registry_len_and_is_empty() {
-        let mut reg = SessionRegistry::new();
+        let reg = SessionRegistry::new();
         assert!(reg.is_empty());
         assert_eq!(reg.len(), 0);
 
@@ -1660,7 +1690,7 @@ mod tests {
         ));
         assert_eq!(reg.len(), 2);
 
-        let ids: Vec<String> = reg.ids().map(|id| id.0.clone()).collect();
+        let ids: Vec<String> = reg.ids().into_iter().map(|id| id.0).collect();
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&"a".to_string()));
         assert!(ids.contains(&"b".to_string()));
@@ -1797,7 +1827,7 @@ mod tests {
     #[test]
     fn archive_nonexistent_session_is_noop() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut registry = SessionRegistry::new();
+        let registry = SessionRegistry::new();
         registry
             .archive(&SessionId("ghost".into()), tmp.path())
             .expect("archive should not error");
@@ -2040,7 +2070,7 @@ mod tests {
     /// (it uses try_read/try_write, not blocking_read/blocking_write).
     #[tokio::test]
     async fn compact_sync_does_not_panic_in_async_context() {
-        let mut registry = SessionRegistry::new();
+        let registry = SessionRegistry::new();
         let mut session = Session::new(
             SessionId("big".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),

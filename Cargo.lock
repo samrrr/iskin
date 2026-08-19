@@ -923,6 +923,7 @@ dependencies = [
 name = "iskin_config"
 version = "0.1.0"
 dependencies = [
+ "iskin_logger",
  "iskin_types",
 ]
 
@@ -1018,6 +1019,7 @@ dependencies = [
 name = "iskin_recorder"
 version = "0.1.0"
 dependencies = [
+ "iskin_logger",
  "iskin_types",
 ]
 

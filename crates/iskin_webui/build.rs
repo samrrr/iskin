@@ -1,16 +1,22 @@
-use std::io;
+use std::io::{self, Read};
+use std::path::Path;
 use std::process::Command;
 
-fn main() {
-    let webui = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+use sha2::{Digest, Sha256};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `CARGO_MANIFEST_DIR` points at `crates/iskin_webui`; the webui assets
+    // live two levels up, in `<repo-root>/webui`.
+    let webui = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+        .and_then(Path::parent)
+        .ok_or(
+            "cannot resolve the workspace root (webui lives two levels above CARGO_MANIFEST_DIR)",
+        )?
         .join("webui");
 
     if !webui.join("package.json").exists() {
-        return;
+        return Ok(());
     }
 
     println!(
@@ -36,10 +42,15 @@ fn main() {
         let css_path = webui.join("style.css");
 
         if !css_path.exists() {
-            panic!("webui/style.css is missing -- HTML references it via <link>. Run `git checkout webui/style.css` or restore the file.");
+            return Err(
+                "webui/style.css is missing -- HTML references it via <link>. \
+                 Run `git checkout webui/style.css` or restore the file."
+                    .into(),
+            );
         }
 
-        let html = std::fs::read_to_string(&html_path).expect("webui/index.html must exist");
+        let html = std::fs::read_to_string(&html_path)
+            .map_err(|error| format!("cannot read webui/index.html: {error}"))?;
 
         let required = [
             ("</head>", "closing head tag"),
@@ -71,22 +82,20 @@ fn main() {
         }
 
         if !missing.is_empty() {
-            panic!(
+            return Err(format!(
                 "webui/index.html is structurally broken. Required elements missing:\n{}\n\
-                The Web UI will show a blank page. Fix webui/index.html and rebuild.",
+                 The Web UI will show a blank page. Fix webui/index.html and rebuild.",
                 missing.join("\n")
-            );
+            )
+            .into());
         }
     }
 
     // Detect npm -- try `npm`, then `npm.cmd` (Windows).
     let (npm_cmd, npm_check) = find_command("npm");
-    if let Err(e) = npm_check {
-        println!(
-            "cargo:warning=webui: npm not found ({}) -- Web UI won't be available",
-            e
-        );
-        return;
+    if let Err(error) = npm_check {
+        println!("cargo:warning=webui: npm not found ({error}) -- Web UI won't be available");
+        return Ok(());
     }
 
     let tsc_js = webui
@@ -99,87 +108,82 @@ fn main() {
         let status = Command::new(&npm_cmd)
             .args(["install", "--include=dev", "--silent"])
             .current_dir(&webui)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                panic!(
-                    "webui: npm install failed (exit code {})",
-                    s.code().unwrap_or(-1)
-                );
-            }
-            Err(e) => {
-                panic!("webui: npm install failed ({})", e);
-            }
+            .status()?;
+        if !status.success() {
+            return Err(format!(
+                "webui: npm install failed (exit code {})",
+                status.code().unwrap_or(-1)
+            )
+            .into());
         }
     }
 
     if !tsc_js.exists() {
-        panic!(
+        return Err(format!(
             "webui: typescript is not installed ({} missing); run `npm install --include=dev` in webui/",
             tsc_js.display()
-        );
+        )
+        .into());
     }
+
     let (node_cmd, node_check) = find_command("node");
-    if let Err(e) = node_check {
-        panic!("webui: node not found ({})", e);
+    if let Err(error) = node_check {
+        return Err(format!("webui: node not found ({error})").into());
     }
-    match Command::new(&node_cmd)
+
+    let tsc_status = Command::new(&node_cmd)
         .arg(&tsc_js)
         .current_dir(&webui)
-        .status()
-    {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            panic!("webui: tsc failed (exit code {})", s.code().unwrap_or(-1));
-        }
-        Err(e) => {
-            panic!("webui: tsc failed ({})", e);
-        }
+        .status()?;
+    if !tsc_status.success() {
+        return Err(format!(
+            "webui: tsc failed (exit code {})",
+            tsc_status.code().unwrap_or(-1)
+        )
+        .into());
     }
 
-    // Content-hash main.js and style.css
-    use sha2::Digest;
-    use std::io::Read;
-
-    let hash_file = |path: &std::path::Path| -> String {
+    // Content-hash main.js and style.css.
+    let hash_file = |path: &Path| -> Result<String, Box<dyn std::error::Error>> {
         let mut content = Vec::new();
-        std::fs::File::open(path)
-            .unwrap_or_else(|_| panic!("{} must exist after tsc", path.display()))
-            .read_to_end(&mut content)
-            .unwrap_or_else(|_| panic!("failed to read {}", path.display()));
-        hex::encode(&sha2::Sha256::digest(&content)[..4])
+        std::fs::File::open(path)?.read_to_end(&mut content)?;
+        Ok(hex::encode(&Sha256::digest(&content)[..4]))
     };
 
     let main_js = webui.join("dist").join("main.js");
-    let js_hash = hash_file(&main_js);
-    let hashed_js = webui.join("dist").join(format!("main.{}.js", js_hash));
-    std::fs::rename(&main_js, &hashed_js).expect("rename main.js to hashed");
+    let js_hash = hash_file(&main_js)?;
+    let hashed_js = webui.join("dist").join(format!("main.{js_hash}.js"));
+    std::fs::rename(&main_js, &hashed_js)?;
 
     let style_css = webui.join("style.css");
-    let css_hash = hash_file(&style_css);
-    let hashed_css = webui.join("dist").join(format!("style.{}.css", css_hash));
-    std::fs::copy(&style_css, &hashed_css).expect("copy style.css to dist");
+    let css_hash = hash_file(&style_css)?;
+    let hashed_css = webui.join("dist").join(format!("style.{css_hash}.css"));
+    std::fs::copy(&style_css, &hashed_css)?;
 
-    for entry in std::fs::read_dir(webui.join("dist")).unwrap() {
-        let entry = entry.unwrap();
+    // Remove stale hashed style.css files from previous builds.
+    for entry in std::fs::read_dir(webui.join("dist"))? {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("style.")
             && name.ends_with(".css")
-            && name != format!("style.{}.css", css_hash)
+            && name != format!("style.{css_hash}.css")
         {
+            // Best-effort cleanup: a stale file left behind is harmless.
             std::fs::remove_file(entry.path()).ok();
         }
     }
 
-    let index_html = std::fs::read_to_string(webui.join("index.html")).expect("index.html");
+    let index_html = std::fs::read_to_string(webui.join("index.html"))?;
     let hashed_index = index_html
-        .replace("style.css", &format!("style.{}.css", css_hash))
-        .replace("dist/main.js", &format!("main.{}.js", js_hash));
-    std::fs::write(webui.join("dist").join("index.html"), hashed_index)
-        .expect("write dist/index.html");
+        .replace("style.css", &format!("style.{css_hash}.css"))
+        .replace("dist/main.js", &format!("main.{js_hash}.js"));
+    std::fs::write(webui.join("dist").join("index.html"), hashed_index)?;
+
+    Ok(())
 }
 
+/// Locate `name` on PATH, falling back to `name.cmd` (Windows). Returns the
+/// working command and a probe result (an error if neither variant runs).
 fn find_command(name: &str) -> (String, io::Result<std::process::ExitStatus>) {
     match Command::new(name).arg("--version").status() {
         Ok(s) if s.success() => return (name.to_string(), Ok(s)),
@@ -187,25 +191,23 @@ fn find_command(name: &str) -> (String, io::Result<std::process::ExitStatus>) {
             return (
                 name.to_string(),
                 Err(io::Error::other(format!(
-                    "{} --version exited with code {}",
-                    name,
+                    "{name} --version exited with code {}",
                     s.code().unwrap_or(-1)
                 ))),
             )
         }
         Err(_) => {}
     }
-    let cmd_name = format!("{}.cmd", name);
+    let cmd_name = format!("{name}.cmd");
     match Command::new(&cmd_name).arg("--version").status() {
         Ok(s) if s.success() => (cmd_name, Ok(s)),
         Ok(s) => (
             cmd_name.clone(),
             Err(io::Error::other(format!(
-                "{} --version exited with code {}",
-                cmd_name,
+                "{cmd_name} --version exited with code {}",
                 s.code().unwrap_or(-1)
             ))),
         ),
-        Err(e) => (name.to_string(), Err(e)),
+        Err(error) => (name.to_string(), Err(error)),
     }
 }

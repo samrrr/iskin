@@ -8,6 +8,7 @@ mod parse;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use iskin_logger::ExpectLog;
 use iskin_prompts::render_ingress_prompt;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest};
 use iskin_types::{EntityId, Fact, FactId, Timestamp};
@@ -115,7 +116,7 @@ fn current_unix_timestamp() -> Timestamp {
         .duration_since(UNIX_EPOCH)
         // Fails only if the system clock is set before 1970, which no
         // supported platform allows.
-        .expect("system clock is set before the Unix epoch");
+        .expect_log("system clock is set before the Unix epoch");
     // Seconds since 1970 fit in i64 for the next ~292 billion years.
     duration_since_epoch.as_secs() as Timestamp
 }

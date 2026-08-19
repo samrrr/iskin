@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iskin_types::action::{Action, ActionResult};
 use iskin_types::fact::{Fact, FactId, FactKind, FactSource};
 
+use iskin_logger::ExpectLog;
 use iskin_types::{EntityId, Timestamp};
 
 /// Output length threshold in chars -- results longer than this are
@@ -165,7 +166,7 @@ fn current_timestamp() -> Timestamp {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
-        .expect("system clock is before Unix epoch -- impossible on any real system")
+        .expect_log("system clock is before Unix epoch -- impossible on any real system")
 }
 
 #[cfg(test)]

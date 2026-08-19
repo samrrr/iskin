@@ -11,6 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use iskin_config;
+use iskin_logger::ExpectLog;
 use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
@@ -25,7 +26,7 @@ pub struct Stage0 {
     /// System prompt for the dialogue LLM.
     prompt: String,
     /// Session registry -- the dialogue session is stored here.
-    registry: Arc<RwLock<SessionRegistry>>,
+    registry: Arc<SessionRegistry>,
     /// Optional Web UI event fan-out.
     event_tx: Option<broadcast::Sender<StreamEvent>>,
     /// ID of the dialogue session (created on first tick).
@@ -47,7 +48,7 @@ pub struct Stage0 {
 impl Stage0 {
     pub fn new(
         prompt: String,
-        registry: Arc<RwLock<SessionRegistry>>,
+        registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
         #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
@@ -131,14 +132,7 @@ impl Stage for Stage0 {
             // Store the tool list on the session so WebUI and LLM see the same definitions.
             session.resolved_tools = crate::tools::conversation_toolset().format_for_llm();
 
-            let session_ptr = {
-                let registry = self
-                    .registry
-                    .try_write()
-                    .expect("registry lock should be available");
-                let mut registry = registry;
-                registry.insert(session)
-            };
+            let session_ptr = self.registry.insert(session);
 
             // Announce to Web UI.
             if let Some(ref tx) = self.event_tx {
@@ -173,19 +167,11 @@ impl Stage for Stage0 {
         }
 
         // Get session pointer (non-blocking).
-        let session_ptr = match self.registry.try_read() {
-            Ok(registry) => {
-                let sid = self
-                    .session_id
-                    .as_ref()
-                    .expect("session_id should be set after spawn");
-                registry.get(sid)
-            }
-            Err(_) => {
-                // Lock is busy -- try again next tick.
-                return StageResult::Running;
-            }
-        };
+        let sid = self
+            .session_id
+            .as_ref()
+            .expect_log("session_id should be set after spawn");
+        let session_ptr = self.registry.get(sid);
 
         let Some(session_ptr) = session_ptr else {
             return StageResult::Running;
@@ -271,7 +257,7 @@ mod tests {
     #[tokio::test]
     async fn stage0_creates_one_dialogue_session() {
         ensure_storage_path();
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
@@ -284,23 +270,23 @@ mod tests {
         );
 
         // Before tick: no session
-        assert_eq!(registry.read().await.len(), 0);
+        assert_eq!(registry.len(), 0);
 
         // Tick: creates session (and may try to spawn worker, but that's OK
         // -- tokio::spawn will simply fail silently if no runtime, which is
         // fine for this test).
         let _result = stage.tick().await;
-        assert_eq!(registry.read().await.len(), 1);
+        assert_eq!(registry.len(), 1);
 
         // Second tick: no-op for creation
         let _result = stage.tick().await;
-        assert_eq!(registry.read().await.len(), 1);
+        assert_eq!(registry.len(), 1);
     }
 
     #[tokio::test]
     async fn stage0_accepts_user_message() {
         ensure_storage_path();
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
@@ -328,10 +314,7 @@ mod tests {
         stage.tick().await;
 
         // Verify the message was enqueued.
-        let registry_read = registry.read().await;
-        let session_ptr = registry_read
-            .get(&SessionId("dialogue".to_string()))
-            .unwrap();
+        let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
         let session = session_ptr.read().await;
         let rs = session.run_state.lock().unwrap();
         assert!(!rs.pending_messages.is_empty());
@@ -348,7 +331,7 @@ mod tests {
     #[tokio::test]
     async fn stage0_spawns_worker_on_message() {
         ensure_storage_path();
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
@@ -376,8 +359,7 @@ mod tests {
         stage.tick().await;
 
         // The message should be enqueued.
-        let reg_read = registry.read().await;
-        let session_ptr = reg_read.get(&SessionId("dialogue".to_string())).unwrap();
+        let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
         let session = session_ptr.read().await;
         let rs = session.run_state.lock().unwrap();
         assert!(
@@ -389,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn stage0_advance_from_0_to_next_stage_sets_signal_without_plan_md() {
         ensure_storage_path();
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let llm = Arc::new(crate::test_support::MockLlmCaller::with_tool_call(
             "advance_from_0_to_next_stage",
@@ -428,7 +410,7 @@ mod tests {
     #[tokio::test]
     async fn stage0_advance_signal_transitions_to_stage1() {
         ensure_storage_path();
-        let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(

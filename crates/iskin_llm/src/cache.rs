@@ -25,6 +25,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use iskin_logger::ExpectLog;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 
 /// How long a connection waits on a locked database before giving up.
@@ -124,7 +125,7 @@ impl CacheLayer {
         // Serialise all params deterministically. serde_json preserves
         // struct field order, so the output is stable across runs.
         let params_json =
-            serde_json::to_string(params).expect("LlmRequest serialisation must not fail");
+            serde_json::to_string(params).expect_log("LlmRequest serialisation must not fail");
         hasher.update(params_json.as_bytes());
         hasher.update(b"\0");
         hasher.update(prompt.as_bytes());
@@ -258,7 +259,7 @@ impl LlmCaller for CacheLayer {
 fn current_unix_timestamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is set before the Unix epoch")
+        .expect_log("system clock is set before the Unix epoch")
         .as_secs()
 }
 

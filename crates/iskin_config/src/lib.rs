@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use iskin_logger::ExpectLog;
+
 /// Resolved storage directory (transcripts, cache, log).
 static STORAGE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -17,7 +19,7 @@ static WORKSPACE_PATH: OnceLock<PathBuf> = OnceLock::new();
 pub fn set_storage_path(path: PathBuf) {
     STORAGE_PATH
         .set(path)
-        .expect("iskin_config::set_storage_path called more than once");
+        .expect_log("iskin_config::set_storage_path called more than once");
 }
 
 /// Set storage path if not already set. Returns true if newly set.
@@ -30,21 +32,21 @@ pub fn try_set_storage_path(path: PathBuf) -> bool {
 pub fn set_workspace_path(path: PathBuf) {
     WORKSPACE_PATH
         .set(path)
-        .expect("iskin_config::set_workspace_path called more than once");
+        .expect_log("iskin_config::set_workspace_path called more than once");
 }
 
 /// Access the storage path. Panics if not set.
 pub fn storage_path() -> &'static PathBuf {
     STORAGE_PATH
         .get()
-        .expect("iskin_config::set_storage_path must be called at startup")
+        .expect_log("iskin_config::set_storage_path must be called at startup")
 }
 
 /// Access the workspace path. Panics if not set.
 pub fn workspace_path() -> &'static PathBuf {
     WORKSPACE_PATH
         .get()
-        .expect("iskin_config::set_workspace_path must be called at startup")
+        .expect_log("iskin_config::set_workspace_path must be called at startup")
 }
 
 /// Access the storage path, returning `None` if not set.
