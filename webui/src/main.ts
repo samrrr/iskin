@@ -331,6 +331,9 @@ function startPolling(): void {
   stopPolling();
   LOG("start polling every", POLL_MS, "ms, current:", currentSessionId || "(none)");
   pollTimer = window.setInterval(() => {
+    // Re-fetch the session list too, so sessions created after page load
+    // (e.g. Stage 1 strategy sessions) appear without a full reload.
+    send({ type: "sessions" });
     if (currentSessionId) requestTranscript(currentSessionId);
   }, POLL_MS);
 }

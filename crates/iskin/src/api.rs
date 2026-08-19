@@ -130,9 +130,12 @@ pub fn build_router(state: AppState) -> Router {
         .parent()
         .unwrap()
         .join("webui");
-    let webui_dist = webui_root.join("dist");
-    let serve_dir = ServeDir::new(&webui_dist)
-        .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
+    // Serve the webui/ directory directly: index.html (with inline CSS) sits
+    // at the root and loads `dist/main.js`, which `tsc` emits. Serving
+    // webui/dist instead would miss index.html -- `tsc` only compiles main.js
+    // and does not copy index.html/style.css into dist/.
+    let serve_dir = ServeDir::new(&webui_root)
+        .fallback(ServeDir::new(&webui_root).append_index_html_on_directories(true));
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
