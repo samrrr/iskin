@@ -8,11 +8,12 @@
 //!   5. User-LLM dialogue — select, modify, or reject
 //!
 //! Non-blocking tick() drives the internal state machine. Each phase
-//! spawns tokio tasks; results land in shared slots polled by tick().
+//! spawns tokio tasks that write their results to disk; tick() polls for
+//! completion markers (the filesystem is the working memory between phases).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use iskin_config;
 use iskin_session::{
@@ -21,17 +22,10 @@ use iskin_session::{
 use iskin_types::config::ThinkingLevel;
 use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
 use iskin_types::traits::{LlmCaller, LlmMessage, LlmRequest};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
 
 use crate::stage_machine::{Stage, StageResult};
-
-// ── Type aliases ───────────────────────────────────────────────────────
-
-type StrategySlot = Arc<Mutex<Option<Vec<Strategy>>>>;
-type ReviewedSlot = Arc<Mutex<Option<Vec<(Strategy, ReviewResult)>>>>;
-type ReviewedPlanSlot = Arc<Mutex<Option<(Strategy, ReviewResult)>>>;
-type RankedSlot = Arc<Mutex<Option<String>>>;
 
 /// Strategy stream names in index order (matches `stream_done` / `stream_dirs`).
 const STREAM_NAMES: [&str; 3] = ["minimal_fix", "balanced", "deep_fix"];
@@ -160,7 +154,7 @@ fn parse_strategies(text: &str) -> Vec<Strategy> {
 
 // ── Review result ──────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ReviewResult {
     verdict: String, // "ok" | "fixable" | "destroy"
     #[serde(default)]
@@ -194,16 +188,297 @@ enum Stage1Phase {
     Dialoguing,
 }
 
+// ── Disk persistence ──────────────────────────────────────────────────────
+//
+// Stage 1 uses the filesystem as its working memory between phases. Each
+// phase writes its output into a numbered directory and drops a `.done`
+// marker file last. tick() polls for the marker instead of holding
+// `Arc<Mutex<Option<…>>>` slots for the data.
+
+const DONE_MARKER: &str = ".done";
+
+fn stage1_dir() -> PathBuf {
+    iskin_config::storage_path()
+        .join("state")
+        .join("plan")
+        .join("stage_1")
+}
+
+fn deduped_dir() -> PathBuf {
+    stage1_dir().join("1_deduped")
+}
+
+fn reviewed_dir() -> PathBuf {
+    stage1_dir().join("2_reviewed")
+}
+
+fn ranked_dir() -> PathBuf {
+    stage1_dir().join("3_ranked")
+}
+
+/// Write strategies as `plan_1.md` … `plan_N.md` into `dir`.
+fn write_strategies_to_dir(dir: &Path, strategies: &[Strategy]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (index, strategy) in strategies.iter().enumerate() {
+        std::fs::write(
+            dir.join(format!("plan_{}.md", index + 1)),
+            strategy.to_markdown(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Write the completion marker into `dir`.
+fn write_done_marker(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(DONE_MARKER), "")?;
+    Ok(())
+}
+
+/// Whether `dir` carries a completion marker.
+fn done_marker_exists(dir: &Path) -> bool {
+    dir.join(DONE_MARKER).exists()
+}
+
+/// Write the ranking result as `ranked.json` into `dir`.
+fn write_ranked_json(dir: &Path, json: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("ranked.json"), json)?;
+    Ok(())
+}
+
+/// Read the ranking result; empty array when absent.
+fn read_ranked_json(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("ranked.json")).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Read `plan_N.md` files from `dir` as `(index, strategy)`, sorted by index.
+fn read_indexed_strategies_from_dir(dir: &Path) -> Vec<(u64, Strategy)> {
+    let mut indexed: Vec<(u64, PathBuf)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name
+            .strip_prefix("plan_")
+            .and_then(|s| s.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        let Ok(index) = stem.parse::<u64>() else {
+            continue;
+        };
+        indexed.push((index, path));
+    }
+    indexed.sort_by_key(|(index, _)| *index);
+
+    indexed
+        .into_iter()
+        .filter_map(|(index, path)| {
+            let content = std::fs::read_to_string(path).ok()?;
+            let strategy = parse_strategy(&content)?;
+            Some((index, strategy))
+        })
+        .collect()
+}
+
+/// Read `plan_N.md` files from `dir` as strategies, sorted by index.
+fn read_strategies_from_dir(dir: &Path) -> Vec<Strategy> {
+    read_indexed_strategies_from_dir(dir)
+        .into_iter()
+        .map(|(_, strategy)| strategy)
+        .collect()
+}
+
+/// Persist a review verdict alongside its strategy as `plan_N.review.json`.
+fn write_review_sidecar(dir: &Path, index: u64, review: &ReviewResult) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(review).map_err(std::io::Error::other)?;
+    std::fs::write(dir.join(format!("plan_{index}.review.json")), json)?;
+    Ok(())
+}
+
+/// Read the review verdict sidecar for `plan_N`; defaults to a clean "ok".
+fn read_review_sidecar(dir: &Path, index: u64) -> ReviewResult {
+    let default = ReviewResult {
+        verdict: "ok".to_string(),
+        issues: Vec::new(),
+    };
+    let path = dir.join(format!("plan_{index}.review.json"));
+    match std::fs::read_to_string(path) {
+        Ok(json) => serde_json::from_str(&json).unwrap_or(default),
+        Err(_) => default,
+    }
+}
+
+/// Read survived strategies + their review verdicts from `dir`.
+fn read_reviewed_from_dir(dir: &Path) -> Vec<(Strategy, ReviewResult)> {
+    read_indexed_strategies_from_dir(dir)
+        .into_iter()
+        .map(|(index, strategy)| {
+            let review = read_review_sidecar(dir, index);
+            (strategy, review)
+        })
+        .collect()
+}
+
+/// Remove a directory tree, ignoring "not found" (fresh-run cleanup).
+fn clean_dir(dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(dir) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage1] cannot clean {}: {error}",
+                dir.display()
+            );
+        }
+    }
+}
+
+/// Run the 3-round review+fix loop for one strategy and return the final
+/// (strategy, verdict) pair.
+async fn review_and_fix_one(
+    llm: &Arc<dyn LlmCaller + Send + Sync>,
+    model: &str,
+    review_prompt: &str,
+    fix_prompt: &str,
+    mut strategy: Strategy,
+    plan_index: u64,
+) -> (Strategy, ReviewResult) {
+    for round in 1..=3 {
+        let review_system = review_prompt.replace("{STRATEGY}", &strategy.to_markdown());
+        let request = LlmRequest {
+            messages: vec![
+                LlmMessage::system(&review_system),
+                LlmMessage::user("Review this strategy."),
+            ],
+            model: model.to_string(),
+            temperature: 0.2,
+            max_tokens: 65536,
+            thinking: ThinkingLevel::High,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            stop_tokens: vec![],
+            tools: None,
+        };
+        let review: ReviewResult = match llm.call(request).await {
+            Ok(response) => {
+                let text = response.text.trim().to_string();
+                let json_str = extract_json(&text);
+                match serde_json::from_str(&json_str) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] review #{plan_index} round {round}: parse error: {e}"
+                        );
+                        ReviewResult {
+                            verdict: "fixable".into(),
+                            issues: vec![format!("Review parse error: {e}")],
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] review #{plan_index} round {round}: LLM error: {e}"
+                );
+                break;
+            }
+        };
+
+        match review.verdict.as_str() {
+            "ok" => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] review #{plan_index} round {round}: OK"
+                );
+                return (strategy, review);
+            }
+            "destroy" => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] review #{plan_index} round {round}: DESTROY"
+                );
+                return (strategy, review);
+            }
+            "fixable" => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] review #{plan_index} round {round}: FIXABLE ({} issues)",
+                    review.issues.len()
+                );
+                if round == 3 {
+                    return (strategy, review);
+                }
+                let issues_text = review.issues.join("\n- ");
+                let fix_system = fix_prompt
+                    .replace("{STRATEGY}", &strategy.to_markdown())
+                    .replace("{ISSUES}", &format!("- {}", issues_text));
+                let fix_request = LlmRequest {
+                    messages: vec![
+                        LlmMessage::system(&fix_system),
+                        LlmMessage::user("Fix the issues listed above."),
+                    ],
+                    model: model.to_string(),
+                    temperature: 0.3,
+                    max_tokens: 65536,
+                    thinking: ThinkingLevel::High,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                    stop_tokens: vec![],
+                    tools: None,
+                };
+                match llm.call(fix_request).await {
+                    Ok(fix_response) => {
+                        if let Some(fixed) = parse_strategy(&fix_response.text) {
+                            strategy = fixed;
+                        } else {
+                            iskin_logger::log!(
+                                iskin_logger::Level::Warning,
+                                "[stage1] fix #{plan_index} round {round}: parse failed — keeping original"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] fix #{plan_index} round {round}: LLM error: {e}"
+                        );
+                        break;
+                    }
+                }
+            }
+            _ => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] review #{plan_index}: unknown verdict '{}'",
+                    review.verdict
+                );
+                break;
+            }
+        }
+    }
+    // All attempts exhausted — survive with a "fixable" verdict.
+    (
+        strategy,
+        ReviewResult {
+            verdict: "fixable".into(),
+            issues: vec!["Review loop exhausted".into()],
+        },
+    )
+}
+
 pub struct Stage1 {
     phase: Stage1Phase,
     llm: Arc<dyn LlmCaller + Send + Sync>,
     model: String,
-    /// Shared slot: deduplicated strategies.
-    deduped_slot: StrategySlot,
-    /// Shared slot: reviewed strategies + verdicts.
-    reviewed_slot: ReviewedSlot,
-    /// Shared slot: ranked JSON string.
-    ranked_slot: RankedSlot,
     /// Session registry.
     registry: Arc<RwLock<SessionRegistry>>,
     /// Web UI event fan-out.
@@ -241,9 +516,6 @@ impl Stage1 {
             phase: Stage1Phase::Generating,
             llm,
             model,
-            deduped_slot: Arc::new(Mutex::new(None)),
-            reviewed_slot: Arc::new(Mutex::new(None)),
-            ranked_slot: Arc::new(Mutex::new(None)),
             registry,
             event_tx,
             inbound,
@@ -293,6 +565,10 @@ impl Stage1 {
     // ── Phase 1: Strategy generation ───────────────────────────────────
 
     fn start_generation(&mut self) {
+        // Fresh pipeline state: drop outputs from any previous run so stale
+        // `.done` markers or plan files can't be mistaken for new results.
+        clean_dir(&stage1_dir());
+
         let strategy_prompt = iskin_prompts::STAGE_1_STRATEGY.to_string();
 
         let directives = [
@@ -453,7 +729,6 @@ impl Stage1 {
     fn start_dedup(&self, strategies: Vec<Strategy>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
-        let slot = Arc::clone(&self.deduped_slot);
 
         let strategies_text: String = strategies
             .iter()
@@ -509,7 +784,20 @@ impl Stage1 {
                     strategies
                 }
             };
-            *slot.lock().unwrap() = Some(deduped);
+            // Persist the deduplicated strategies to disk.
+            let dir = deduped_dir();
+            if let Err(e) = write_strategies_to_dir(&dir, &deduped) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] failed to write deduped strategies: {e}"
+                );
+            }
+            if let Err(e) = write_done_marker(&dir) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] failed to write dedup marker: {e}"
+                );
+            }
         });
     }
 
@@ -518,196 +806,79 @@ impl Stage1 {
     fn start_review(&self, strategies: Vec<Strategy>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
-        let slot = Arc::clone(&self.reviewed_slot);
         let count = strategies.len();
 
         let review_prompt = iskin_prompts::STAGE_1_REVIEW.to_string();
         let fix_prompt = iskin_prompts::STAGE_1_FIX.to_string();
 
-        // One task per strategy, each runs 3-round review loop.
-        let results_per_plan: Vec<ReviewedPlanSlot> =
-            (0..count).map(|_| Arc::new(Mutex::new(None))).collect();
+        let dir = reviewed_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage1] cannot create reviewed dir {}: {e}",
+                dir.display()
+            );
+        }
+
+        // Countdown: the last review task to finish drops the `.done` marker.
+        let remaining = Arc::new(AtomicUsize::new(count));
+        let done_dir = dir.clone();
 
         for (i, strategy) in strategies.into_iter().enumerate() {
             let llm = Arc::clone(&llm);
             let model = model.clone();
             let review_prompt = review_prompt.clone();
             let fix_prompt = fix_prompt.clone();
-            let result_slot = Arc::clone(&results_per_plan[i]);
-            let plan_index = i + 1;
+            let plan_index = i as u64 + 1;
+            let dir = dir.clone();
+            let done_dir = done_dir.clone();
+            let remaining = Arc::clone(&remaining);
 
             tokio::spawn(async move {
                 iskin_logger::log!(
                     iskin_logger::Level::Info,
                     "[stage1] review #{plan_index}: starting"
                 );
-                let mut current = strategy;
+                let (final_strategy, final_review) = review_and_fix_one(
+                    &llm,
+                    &model,
+                    &review_prompt,
+                    &fix_prompt,
+                    strategy,
+                    plan_index,
+                )
+                .await;
 
-                for round in 1..=3 {
-                    // Review
-                    let review_system = review_prompt.replace("{STRATEGY}", &current.to_markdown());
-                    let request = LlmRequest {
-                        messages: vec![
-                            LlmMessage::system(&review_system),
-                            LlmMessage::user("Review this strategy."),
-                        ],
-                        model: model.clone(),
-                        temperature: 0.2,
-                        max_tokens: 65536,
-                        thinking: ThinkingLevel::High,
-                        top_p: None,
-                        frequency_penalty: None,
-                        presence_penalty: None,
-                        stop_tokens: vec![],
-                        tools: None,
-                    };
-                    let review: ReviewResult = match llm.call(request).await {
-                        Ok(response) => {
-                            let text = response.text.trim().to_string();
-                            // Try to extract JSON from response.
-                            let json_str = extract_json(&text);
-                            match serde_json::from_str(&json_str) {
-                                Ok(r) => r,
-                                Err(e) => {
-                                    iskin_logger::log!(
-                                        iskin_logger::Level::Warning,
-                                        "[stage1] review #{plan_index} round {round}: parse error: {e}"
-                                    );
-                                    ReviewResult {
-                                        verdict: "fixable".into(),
-                                        issues: vec![format!("Review parse error: {e}")],
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Warning,
-                                "[stage1] review #{plan_index} round {round}: LLM error: {e}"
-                            );
-                            break;
-                        }
-                    };
-
-                    match review.verdict.as_str() {
-                        "ok" => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Info,
-                                "[stage1] review #{plan_index} round {round}: OK"
-                            );
-                            *result_slot.lock().unwrap() = Some((current, review));
-                            return;
-                        }
-                        "destroy" => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Info,
-                                "[stage1] review #{plan_index} round {round}: DESTROY"
-                            );
-                            *result_slot.lock().unwrap() = Some((current, review));
-                            return;
-                        }
-                        "fixable" => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Info,
-                                "[stage1] review #{plan_index} round {round}: FIXABLE ({} issues)",
-                                review.issues.len()
-                            );
-                            if round == 3 {
-                                // Last round — survive with errors.
-                                *result_slot.lock().unwrap() = Some((current, review));
-                                return;
-                            }
-                            // Fix
-                            let issues_text = review.issues.join("\n- ");
-                            let fix_system = fix_prompt
-                                .replace("{STRATEGY}", &current.to_markdown())
-                                .replace("{ISSUES}", &format!("- {}", issues_text));
-                            let fix_req = LlmRequest {
-                                messages: vec![
-                                    LlmMessage::system(&fix_system),
-                                    LlmMessage::user("Fix the issues listed above."),
-                                ],
-                                model: model.clone(),
-                                temperature: 0.3,
-                                max_tokens: 65536,
-                                thinking: ThinkingLevel::High,
-                                top_p: None,
-                                frequency_penalty: None,
-                                presence_penalty: None,
-                                stop_tokens: vec![],
-                                tools: None,
-                            };
-                            match llm.call(fix_req).await {
-                                Ok(fix_response) => {
-                                    if let Some(fixed) = parse_strategy(&fix_response.text) {
-                                        current = fixed;
-                                    } else {
-                                        iskin_logger::log!(
-                                            iskin_logger::Level::Warning,
-                                            "[stage1] fix #{plan_index} round {round}: parse failed — keeping original"
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    iskin_logger::log!(
-                                        iskin_logger::Level::Warning,
-                                        "[stage1] fix #{plan_index} round {round}: LLM error: {e}"
-                                    );
-                                    break;
-                                }
-                            }
-                        }
-                        _ => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Warning,
-                                "[stage1] review #{plan_index}: unknown verdict '{}'",
-                                review.verdict
-                            );
-                            break;
-                        }
+                // Survivors are written to disk; "destroy" verdicts leave no
+                // file behind (they are dropped from the pipeline).
+                if final_review.verdict != "destroy" {
+                    let path = dir.join(format!("plan_{plan_index}.md"));
+                    if let Err(e) = std::fs::write(&path, final_strategy.to_markdown()) {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] review #{plan_index}: cannot write plan: {e}"
+                        );
+                    }
+                    if let Err(e) = write_review_sidecar(&dir, plan_index, &final_review) {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] review #{plan_index}: cannot write sidecar: {e}"
+                        );
                     }
                 }
-                // If we get here (all attempts exhausted), keep current.
-                *result_slot.lock().unwrap() = Some((
-                    current,
-                    ReviewResult {
-                        verdict: "fixable".into(),
-                        issues: vec!["Review loop exhausted".into()],
-                    },
-                ));
+
+                // Last reviewer standing drops the completion marker.
+                if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    if let Err(e) = write_done_marker(&done_dir) {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] failed to write review marker: {e}"
+                        );
+                    }
+                    iskin_logger::log!(iskin_logger::Level::Info, "[stage1] review complete");
+                }
             });
         }
-
-        // Collector: wait for all reviews.
-        let main_slot = Arc::clone(&slot);
-        tokio::spawn(async move {
-            let mut reviewed: Vec<(Strategy, ReviewResult)> = Vec::new();
-            for r in &results_per_plan {
-                loop {
-                    let done = {
-                        let guard = r.lock().unwrap();
-                        guard.is_some()
-                    };
-                    if done {
-                        let mut guard = r.lock().unwrap();
-                        if let Some(result) = guard.take() {
-                            if result.1.verdict != "destroy" {
-                                reviewed.push(result);
-                            }
-                        }
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-            iskin_logger::log!(
-                iskin_logger::Level::Info,
-                "[stage1] review complete: {} survived, {} destroyed",
-                reviewed.len(),
-                count - reviewed.len()
-            );
-            *main_slot.lock().unwrap() = Some(reviewed);
-        });
     }
 
     // ── Phase 4: Ranking ─────────────────────────────────────────────────
@@ -715,7 +886,6 @@ impl Stage1 {
     fn start_ranking(&self, reviewed: Vec<(Strategy, ReviewResult)>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
-        let slot = Arc::clone(&self.ranked_slot);
 
         let strategies_text: String = reviewed
             .iter()
@@ -750,11 +920,11 @@ impl Stage1 {
                 stop_tokens: vec![],
                 tools: None,
             };
-            match llm.call(request).await {
+            let ranked_json = match llm.call(request).await {
                 Ok(response) => {
                     let json_str = extract_json(&response.text);
                     iskin_logger::log!(iskin_logger::Level::Info, "[stage1] ranking complete");
-                    *slot.lock().unwrap() = Some(json_str);
+                    json_str
                 }
                 Err(e) => {
                     iskin_logger::log!(
@@ -775,8 +945,23 @@ impl Stage1 {
                             })
                         })
                         .collect();
-                    *slot.lock().unwrap() = Some(serde_json::to_string_pretty(&fallback).unwrap());
+                    serde_json::to_string_pretty(&fallback).unwrap()
                 }
+            };
+
+            // Persist the ranking to disk.
+            let dir = ranked_dir();
+            if let Err(e) = write_ranked_json(&dir, &ranked_json) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] failed to write ranked.json: {e}"
+                );
+            }
+            if let Err(e) = write_done_marker(&dir) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] failed to write ranking marker: {e}"
+                );
             }
         });
     }
@@ -1020,12 +1205,8 @@ impl Stage for Stage1 {
                 }
             }
             Stage1Phase::Deduping => {
-                let done = {
-                    let guard = self.deduped_slot.lock().unwrap();
-                    guard.is_some()
-                };
-                if done {
-                    let deduped = self.deduped_slot.lock().unwrap().take().unwrap();
+                if done_marker_exists(&deduped_dir()) {
+                    let deduped = read_strategies_from_dir(&deduped_dir());
                     if deduped.is_empty() {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
@@ -1047,12 +1228,8 @@ impl Stage for Stage1 {
             }
 
             Stage1Phase::Reviewing => {
-                let done = {
-                    let guard = self.reviewed_slot.lock().unwrap();
-                    guard.is_some()
-                };
-                if done {
-                    let reviewed = self.reviewed_slot.lock().unwrap().take().unwrap();
+                if done_marker_exists(&reviewed_dir()) {
+                    let reviewed = read_reviewed_from_dir(&reviewed_dir());
                     if reviewed.is_empty() {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
@@ -1074,12 +1251,8 @@ impl Stage for Stage1 {
             }
 
             Stage1Phase::Ranking => {
-                let done = {
-                    let guard = self.ranked_slot.lock().unwrap();
-                    guard.is_some()
-                };
-                if done {
-                    let ranked_json = self.ranked_slot.lock().unwrap().take().unwrap();
+                if done_marker_exists(&ranked_dir()) {
+                    let ranked_json = read_ranked_json(&ranked_dir());
                     iskin_logger::log!(
                         iskin_logger::Level::Info,
                         "[stage1] ranking phase complete"
@@ -1245,5 +1418,68 @@ mod tests {
         let s2 = parse_strategy(&md).expect("roundtrip should parse");
         assert_eq!(s.title, s2.title);
         assert_eq!(s.plan, s2.plan);
+    }
+
+    #[test]
+    fn write_and_read_strategies_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        let s1 = parse_strategy(VALID_STRATEGY).unwrap();
+        let s2 =
+            parse_strategy(&VALID_STRATEGY.replace("Fix the build", "Refactor instead")).unwrap();
+        write_strategies_to_dir(dir, &[s1.clone(), s2.clone()]).expect("write");
+
+        let read = read_strategies_from_dir(dir);
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[0].title, s1.title);
+        assert_eq!(read[1].title, s2.title);
+    }
+
+    #[test]
+    fn read_indexed_strategies_skips_unrelated_files_and_sorts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        let s = parse_strategy(VALID_STRATEGY).unwrap();
+        std::fs::write(dir.join("plan_3.md"), s.to_markdown()).unwrap();
+        std::fs::write(dir.join("plan_1.md"), s.to_markdown()).unwrap();
+        std::fs::write(dir.join("not_a_plan.txt"), "junk").unwrap();
+        std::fs::write(dir.join("plan_x.md"), "junk").unwrap();
+
+        let read = read_indexed_strategies_from_dir(dir);
+        let indices: Vec<u64> = read.iter().map(|(index, _)| *index).collect();
+        assert_eq!(indices, vec![1, 3]);
+        assert_eq!(read.len(), 2);
+    }
+
+    #[test]
+    fn review_sidecar_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        let review = ReviewResult {
+            verdict: "fixable".to_string(),
+            issues: vec!["problem one".to_string(), "problem two".to_string()],
+        };
+        write_review_sidecar(dir, 2, &review).expect("write");
+
+        let read = read_review_sidecar(dir, 2);
+        assert_eq!(read.verdict, "fixable");
+        assert_eq!(read.issues, vec!["problem one", "problem two"]);
+
+        // A missing sidecar defaults to a clean "ok".
+        let missing = read_review_sidecar(dir, 99);
+        assert_eq!(missing.verdict, "ok");
+        assert!(missing.issues.is_empty());
+    }
+
+    #[test]
+    fn done_marker_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        assert!(!done_marker_exists(dir));
+        write_done_marker(dir).expect("write marker");
+        assert!(done_marker_exists(dir));
     }
 }
