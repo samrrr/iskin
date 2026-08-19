@@ -306,7 +306,7 @@ mod tests {
     fn test_params_with_model() -> LlmRequest {
         let mut params = LlmRequest::from_prompt(String::new());
         params.model = "deepseek-chat".to_string();
-        params.temperature = 0.0;
+        params.temperature = Some(0.0);
         params
     }
 
@@ -367,13 +367,13 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let mock = CountingMock::new(Arc::clone(&count), "response");
         let mut params = test_params();
-        params.temperature = 0.0;
+        params.temperature = Some(0.0);
         let layer = CacheLayer::new(Box::new(mock), params, Some(db.clone())).expect("open");
 
         let count2 = Arc::new(AtomicUsize::new(0));
         let mock2 = CountingMock::new(Arc::clone(&count2), "response");
         let mut params2 = test_params();
-        params2.temperature = 0.7;
+        params2.temperature = Some(0.7);
         let layer2 = CacheLayer::new(Box::new(mock2), params2, Some(db)).expect("open");
 
         let req = LlmRequest::from_prompt("hello".to_string());
@@ -607,11 +607,11 @@ mod tests {
     #[tokio::test]
     async fn key_changes_when_params_change() {
         let mut params_a = test_params();
-        params_a.temperature = 0.0;
+        params_a.temperature = Some(0.0);
         params_a.model = "m1".to_string();
 
         let mut params_b = test_params();
-        params_b.temperature = 0.7;
+        params_b.temperature = Some(0.7);
         params_b.model = "m1".to_string();
 
         let key_a = CacheLayer::make_key(&params_a, "hello");

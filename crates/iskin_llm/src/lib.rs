@@ -31,7 +31,6 @@ use tokio::sync::mpsc;
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
-const DEFAULT_MAX_TOKENS: u32 = 65536;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Maximum number of retry attempts before returning [`IskinError::Unavailable`].
@@ -103,8 +102,20 @@ struct ChatCompletionRequestBody {
     model: String,
     messages: Vec<RequestChatMessage>,
     max_tokens: u32,
-    /// Temperature [0.0, 2.0]. Provided by the caller's [`LayerSettings`].
+    /// Sampling temperature [0.0, 2.0].
     temperature: f64,
+    /// Nucleus sampling (top-p). `None` = provider default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    /// Frequency penalty (OpenAI-compatible). `None` = provider default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frequency_penalty: Option<f64>,
+    /// Presence penalty (OpenAI-compatible). `None` = provider default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence_penalty: Option<f64>,
+    /// Stop sequences. Empty = provider default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stop: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,9 +145,6 @@ pub struct DeepSeekClient {
     /// Arc so the caller holds a single copy across many streams.
     settings: Arc<LayerSettings>,
     http_client: ureq::Agent,
-    /// Maximum tokens in the LLM response. Defaults to 65536.
-    /// Override with [`with_max_tokens`](Self::with_max_tokens).
-    max_tokens: u32,
     /// Optional channel for API interaction log entries (one line per
     /// request/response). Sent after each API call--success or failure.
     log_sender: Option<mpsc::UnboundedSender<String>>,
@@ -155,15 +163,8 @@ impl DeepSeekClient {
             base_url: DEFAULT_BASE_URL.to_string(),
             settings,
             http_client,
-            max_tokens: DEFAULT_MAX_TOKENS,
             log_sender: None,
         })
-    }
-
-    /// Override `max_tokens` from [`Limits`](iskin_types::config::Limits).
-    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
-        self.max_tokens = max_tokens;
-        self
     }
 
     /// Override the base URL for the DeepSeek API.
@@ -196,8 +197,7 @@ impl DeepSeekClient {
             ));
         }
 
-        let request_body =
-            build_chat_completion_request_body(&self.settings, &request, self.max_tokens);
+        let request_body = build_chat_completion_request_body(&self.settings, &request);
 
         let mut last_error = None;
 
@@ -400,19 +400,30 @@ impl LlmCaller for DeepSeekClient {
 fn build_chat_completion_request_body(
     settings: &LayerSettings,
     request: &LlmRequest,
-    max_tokens: u32,
 ) -> ChatCompletionRequestBody {
+    use iskin_types::config::ThinkingLevel;
     use iskin_types::traits::LlmRole;
 
-    let thinking = match settings.thinking {
-        iskin_types::config::ThinkingLevel::Off => None,
+    // Per-request fields are authoritative. The injected LayerSettings are
+    // the fallback for fields the caller left unset (`None`, or an empty
+    // model string -- see LlmRequest::from_prompt).
+    let model = if request.model.is_empty() {
+        settings.model.clone()
+    } else {
+        request.model.clone()
+    };
+    let temperature = request.temperature.unwrap_or(settings.temperature);
+    let thinking_level = request.thinking.unwrap_or(settings.thinking);
+
+    let thinking = match thinking_level {
+        ThinkingLevel::Off => None,
         _ => Some(ThinkingToggle {
             type_: "enabled".to_string(),
         }),
     };
     let reasoning_effort = if thinking.is_some() {
-        Some(match settings.thinking {
-            iskin_types::config::ThinkingLevel::Max => "max".to_string(),
+        Some(match thinking_level {
+            ThinkingLevel::Max => "max".to_string(),
             _ => "high".to_string(),
         })
     } else {
@@ -453,10 +464,14 @@ fn build_chat_completion_request_body(
         .collect();
 
     ChatCompletionRequestBody {
-        model: settings.model.clone(),
+        model,
         messages: wire_messages,
-        max_tokens,
-        temperature: settings.temperature,
+        max_tokens: request.max_tokens,
+        temperature,
+        top_p: request.top_p,
+        frequency_penalty: request.frequency_penalty,
+        presence_penalty: request.presence_penalty,
+        stop: request.stop_tokens.clone(),
         reasoning_effort,
         thinking,
         tools: request
@@ -561,8 +576,7 @@ mod tests {
             }],
             ..LlmRequest::from_prompt(String::new())
         };
-        let request_body =
-            build_chat_completion_request_body(&settings, &request, DEFAULT_MAX_TOKENS);
+        let request_body = build_chat_completion_request_body(&settings, &request);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -592,9 +606,10 @@ mod tests {
                 tool_call_id: None,
                 name: None,
             }],
+            max_tokens: 4096,
             ..LlmRequest::from_prompt(String::new())
         };
-        let request_body = build_chat_completion_request_body(&settings, &request, 4096);
+        let request_body = build_chat_completion_request_body(&settings, &request);
         let request_body_json =
             serde_json::to_value(&request_body).expect("request body must serialize");
         assert_eq!(
@@ -608,6 +623,41 @@ mod tests {
                 "thinking": {"type": "enabled"}
             })
         );
+    }
+
+    #[tokio::test]
+    async fn test_build_request_body_request_fields_override_settings() {
+        // Per-request fields must win over the injected settings (the fix
+        // for the previously-dead LlmRequest fields).
+        let settings = LayerSettings {
+            model: "deepseek-chat".to_string(),
+            thinking: iskin_types::config::ThinkingLevel::Off,
+            temperature: 0.0,
+        };
+        let request = LlmRequest {
+            messages: vec![LlmMessage::user("test")],
+            model: "deepseek-reasoner".to_string(),
+            temperature: Some(0.5),
+            max_tokens: 123,
+            thinking: Some(iskin_types::config::ThinkingLevel::Max),
+            top_p: Some(0.9),
+            frequency_penalty: Some(0.1),
+            presence_penalty: Some(0.2),
+            stop_tokens: vec!["STOP".to_string()],
+            tools: None,
+        };
+        let body = build_chat_completion_request_body(&settings, &request);
+        let json = serde_json::to_value(&body).expect("serialize");
+
+        assert_eq!(json["model"], "deepseek-reasoner");
+        assert_eq!(json["temperature"], 0.5);
+        assert_eq!(json["max_tokens"], 123);
+        assert_eq!(json["top_p"], 0.9);
+        assert_eq!(json["frequency_penalty"], 0.1);
+        assert_eq!(json["presence_penalty"], 0.2);
+        assert_eq!(json["stop"], serde_json::json!(["STOP"]));
+        assert_eq!(json["thinking"], serde_json::json!({"type": "enabled"}));
+        assert_eq!(json["reasoning_effort"], "max");
     }
 
     #[tokio::test]
@@ -919,7 +969,7 @@ mod tests {
             }],
             ..LlmRequest::from_prompt(String::new())
         };
-        let body = build_chat_completion_request_body(&settings, &request, 100);
+        let body = build_chat_completion_request_body(&settings, &request);
         let json = serde_json::to_string(&body).unwrap();
         assert!(
             json.contains("\"reasoning_effort\":\"max\""),
@@ -1101,7 +1151,7 @@ mod tests {
             tools: Some(tools_vec),
             ..LlmRequest::from_prompt(String::new())
         };
-        let body = build_chat_completion_request_body(&settings, &request, 100);
+        let body = build_chat_completion_request_body(&settings, &request);
         let json = serde_json::to_string(&body).unwrap();
         assert!(
             json.contains("\"tools\""),

@@ -133,13 +133,17 @@ pub struct LlmRequest {
     /// Replaces the old flat `prompt: String`.
     pub messages: Vec<LlmMessage>,
     /// Model name (e.g. "deepseek-chat", "deepseek-reasoner").
+    /// Empty string = not set -- fall back to the injected
+    /// [`LayerSettings`](crate::config::LayerSettings) model.
     pub model: String,
-    /// Sampling temperature [0.0, 2.0].
-    pub temperature: f64,
+    /// Sampling temperature [0.0, 2.0]. `None` = use the injected
+    /// [`LayerSettings`](crate::config::LayerSettings) temperature.
+    pub temperature: Option<f64>,
     /// Maximum tokens in the completion.
     pub max_tokens: u32,
-    /// Reasoning-effort level.
-    pub thinking: ThinkingLevel,
+    /// Reasoning-effort level. `None` = use the injected
+    /// [`LayerSettings`](crate::config::LayerSettings) thinking level.
+    pub thinking: Option<ThinkingLevel>,
     /// Nucleus sampling (top-p). `None` = provider default.
     pub top_p: Option<f64>,
     /// Frequency penalty (OpenAI-compatible). `None` = provider default.
@@ -156,9 +160,11 @@ pub struct LlmRequest {
 }
 
 impl LlmRequest {
-    /// Constructs a minimal request from a single user message, suitable for
-    /// tests and places where caller parameters are not yet threaded through.
-    /// All optional fields are set to their provider-default sentinel values.
+    /// Constructs a minimal request from a single user message. Model,
+    /// temperature and thinking are left unset (`None` / empty model string)
+    /// so the transport falls back to the injected [`LayerSettings`]; any of
+    /// these can be overridden per-call. Suitable for tests and callers that
+    /// don't need per-call parameter control.
     pub fn from_prompt(prompt: String) -> Self {
         Self {
             messages: vec![LlmMessage {
@@ -170,9 +176,9 @@ impl LlmRequest {
                 name: None,
             }],
             model: String::new(),
-            temperature: 0.0,
+            temperature: None,
             max_tokens: 65536,
-            thinking: ThinkingLevel::Off,
+            thinking: None,
             top_p: None,
             frequency_penalty: None,
             presence_penalty: None,
