@@ -112,7 +112,7 @@ mod tests {
 
         let terminal = [
             implementation_complete::definition(),
-            strategy_generation_complete::definition(),
+            strategy_generation_complete::definition(Box::new(|| Ok(()))),
         ];
         for tool in terminal {
             let out = rt

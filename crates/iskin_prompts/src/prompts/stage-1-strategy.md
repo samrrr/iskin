@@ -25,9 +25,9 @@ Each strategy MUST follow this exact structure:
 
 ## Plan
 
-1. First numbered step — concrete, actionable
-2. Second numbered step
-3. ...
+### 1. First numbered step — concrete, actionable
+### 2. Second numbered step
+### 3. ...
 
 ## Pros
 
@@ -44,7 +44,7 @@ Each strategy MUST follow this exact structure:
 
 Rules:
 - Every strategy MUST have all four sections: `# Title`, `## Plan`, `## Pros`, `## Cons`
-- Plan must have numbered items (1. 2. 3.)
+- Plan items must be `###` headings, numbered sequentially from 1 (e.g. `### 1. Step`, `### 2. Step`)
 - Pros and Cons must NOT be empty — at minimum write "none identified"
 - Each strategy is 1-2 pages of markdown, words only, no code
 

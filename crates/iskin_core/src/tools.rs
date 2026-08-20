@@ -23,10 +23,12 @@ pub fn stage1_dialogue_toolset() -> ToolRegistry {
 }
 
 /// Tools for a Stage 1 strategy generation session.
-pub fn strategy_generation_toolset() -> ToolRegistry {
+pub fn strategy_generation_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::write::definition());
-    reg.register(t::strategy_generation_complete::definition());
+    reg.register(t::strategy_generation_complete::definition(validate));
     reg
 }

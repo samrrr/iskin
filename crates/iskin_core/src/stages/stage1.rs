@@ -45,7 +45,7 @@ impl Strategy {
             .plan
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("{}. {}", i + 1, s))
+            .map(|(i, s)| format!("### {}. {}", i + 1, s))
             .collect::<Vec<_>>()
             .join("\n");
         let pros = self
@@ -67,66 +67,98 @@ impl Strategy {
     }
 }
 
-/// Parse a strategy document from markdown. Returns `None` if invalid.
-fn parse_strategy(text: &str) -> Option<Strategy> {
+/// Parse a strategy document from markdown. Returns a specific error
+/// describing what is wrong if invalid.
+///
+/// Expected structure:
+///   # Title            (h1)
+///   ## Plan            (h2)
+///   ### 1. Step        (h3 — plan items, numbered 1..N sequentially)
+///   ## Pros            (h2)
+///   - advantage        (bullet list)
+///   ## Cons            (h2)
+///   - risk             (bullet list)
+///
+/// Headings follow ATX markdown rules (1-6 `#` then a space/tab or EOL),
+/// and `#`/`##`/`###` lines inside fenced code blocks (``` or ~~~) are
+/// ignored.
+fn parse_strategy(text: &str) -> Result<Strategy, String> {
     let text = text.trim();
     if text.is_empty() {
-        return None;
+        return Err("document is empty".to_string());
     }
 
-    // Must have # Title
-    let title = text
-        .lines()
-        .find(|l| l.starts_with("# "))
-        .map(|l| l[2..].trim().to_string())?;
+    let mut title: Option<String> = None;
+    let mut section: Option<Section> = None;
+    let mut plan: Vec<String> = Vec::new();
+    let mut pros: Vec<String> = Vec::new();
+    let mut cons: Vec<String> = Vec::new();
+    let mut in_fence = false;
 
-    // Must have ## Plan with numbered items
-    let plan_section = extract_section(text, "## Plan")?;
-    if plan_section.trim().is_empty() {
-        return None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+
+        // Toggle fenced code blocks (``` or ~~~) and skip their contents.
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+
+        if let Some(level) = heading_level(line) {
+            let content = line[level as usize..].trim();
+            match level {
+                1 => {
+                    if title.is_none() {
+                        title = Some(content.to_string());
+                    }
+                }
+                2 => {
+                    section = match content.to_lowercase().as_str() {
+                        "plan" => Some(Section::Plan),
+                        "pros" => Some(Section::Pros),
+                        "cons" => Some(Section::Cons),
+                        _ => None,
+                    };
+                }
+                3 => {
+                    if let Some(Section::Plan) = section {
+                        // Plan items must be numbered "N. " and sequential.
+                        let expected = plan.len() + 1;
+                        let step = parse_numbered_plan_item(content, expected)
+                            .map_err(|e| format!("plan item #{expected}: {e}"))?;
+                        plan.push(step.to_string());
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // Bullet item (only inside Pros/Cons).
+        if let Some(rest) = line.strip_prefix("- ") {
+            match section {
+                Some(Section::Pros) => pros.push(rest.to_string()),
+                Some(Section::Cons) => cons.push(rest.to_string()),
+                _ => {}
+            }
+        }
     }
-    let plan: Vec<String> = plan_section
-        .lines()
-        .filter(|l| {
-            let t = l.trim();
-            !t.is_empty()
-                && t.chars().next().is_some_and(|c| c.is_ascii_digit())
-                && t.contains(". ")
-        })
-        .map(|l| {
-            let trimmed = l.trim();
-            // Strip leading number + ". "
-            trimmed[trimmed.find(". ").unwrap() + 2..].to_string()
-        })
-        .collect();
 
+    let title = title.ok_or("missing `# Title` heading".to_string())?;
     if plan.is_empty() {
-        return None;
+        return Err("missing `## Plan` section or no `### N. ` items".to_string());
     }
-
-    // Must have ## Pros (non-empty, at minimum "none identified")
-    let pros_section = extract_section(text, "## Pros").unwrap_or_default();
-    let pros: Vec<String> = pros_section
-        .lines()
-        .filter(|l| l.trim().starts_with("- "))
-        .map(|l| l.trim()[2..].to_string())
-        .collect();
     if pros.is_empty() {
-        return None;
+        return Err("`## Pros` section is missing or empty".to_string());
     }
-
-    // Must have ## Cons (non-empty, at minimum "none identified")
-    let cons_section = extract_section(text, "## Cons").unwrap_or_default();
-    let cons: Vec<String> = cons_section
-        .lines()
-        .filter(|l| l.trim().starts_with("- "))
-        .map(|l| l.trim()[2..].to_string())
-        .collect();
     if cons.is_empty() {
-        return None;
+        return Err("`## Cons` section is missing or empty".to_string());
     }
 
-    Some(Strategy {
+    Ok(Strategy {
         title,
         plan,
         pros,
@@ -134,23 +166,98 @@ fn parse_strategy(text: &str) -> Option<Strategy> {
     })
 }
 
-/// Extract a markdown section between `heading` and next `## ` or `# `.
-fn extract_section<'a>(text: &'a str, heading: &str) -> Option<&'a str> {
-    let start = text.find(heading)? + heading.len();
-    let rest = &text[start..];
-    // Find next heading of same or higher level.
-    let end = rest
-        .find("\n## ")
-        .or_else(|| rest.find("\n# "))
-        .unwrap_or(rest.len());
-    Some(rest[..end].trim())
+/// Which strategy section the parser is currently inside.
+#[derive(Clone, Copy)]
+enum Section {
+    Plan,
+    Pros,
+    Cons,
+}
+
+/// ATX heading level (1-6 `#` followed by a space/tab or end of line),
+/// or `None` if `line` is not a heading.
+fn heading_level(line: &str) -> Option<u8> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &line[hashes..];
+    if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+        Some(hashes as u8)
+    } else {
+        None
+    }
+}
+
+/// Parse a plan-item heading like "3. Do the thing", requiring the number
+/// to equal `expected` (1-based). Returns the step text, or a specific error
+/// describing the mismatch.
+fn parse_numbered_plan_item<'a>(content: &'a str, expected: usize) -> Result<&'a str, String> {
+    let digits = content.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return Err(format!(
+            "missing `{expected}. ` numbering prefix (got `{content}`)"
+        ));
+    }
+    if !content[digits..].starts_with(". ") {
+        return Err(format!(
+            "missing `. ` separator after the number (got `{content}`)"
+        ));
+    }
+    let number: usize = content[..digits]
+        .parse()
+        .map_err(|_| format!("invalid number `{}`", &content[..digits]))?;
+    if number != expected {
+        return Err(format!("wrong number: expected {expected}, got {number}"));
+    }
+    Ok(&content[digits + 2..])
 }
 
 /// Parse multiple strategies separated by `---`.
 fn parse_strategies(text: &str) -> Vec<Strategy> {
     text.split("\n---\n")
-        .filter_map(|chunk| parse_strategy(chunk.trim()))
+        .filter_map(|chunk| match parse_strategy(chunk.trim()) {
+            Ok(strategy) => Some(strategy),
+            Err(error) => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] skipped malformed strategy: {error}"
+                );
+                None
+            }
+        })
         .collect()
+}
+
+/// Validate the plan files a generation session wrote into `dir`.
+/// Returns `Ok(())` if at least one valid plan file exists, otherwise a
+/// specific error describing what is wrong.
+fn validate_generated_strategies(dir: &Path) -> Result<(), String> {
+    let mut found_any = false;
+    let mut errors = Vec::new();
+    for index in 1..=3 {
+        let path = dir.join(format!("plan_{index}.md"));
+        if !path.exists() {
+            continue;
+        }
+        found_any = true;
+        let content = std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if let Err(error) = parse_strategy(&content) {
+            errors.push(format!("{}: {error}", path.display()));
+        }
+    }
+    if !found_any {
+        return Err(
+            "no plan files written — write at least one `plan_N.md` before signalling completion"
+                .to_string(),
+        );
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 // ── Review result ──────────────────────────────────────────────────────
@@ -280,9 +387,18 @@ fn read_indexed_strategies_from_dir(dir: &Path) -> Vec<(u64, Strategy)> {
     indexed
         .into_iter()
         .filter_map(|(index, path)| {
-            let content = std::fs::read_to_string(path).ok()?;
-            let strategy = parse_strategy(&content)?;
-            Some((index, strategy))
+            let content = std::fs::read_to_string(&path).ok()?;
+            match parse_strategy(&content) {
+                Ok(strategy) => Some((index, strategy)),
+                Err(error) => {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage1] skipped malformed plan file {}: {error}",
+                        path.display()
+                    );
+                    None
+                }
+            }
         })
         .collect()
 }
@@ -437,16 +553,55 @@ async fn review_and_fix_one(
                     tools: None,
                 };
                 match llm.call(fix_request).await {
-                    Ok(fix_response) => {
-                        if let Some(fixed) = parse_strategy(&fix_response.text) {
+                    Ok(fix_response) => match parse_strategy(&fix_response.text) {
+                        Ok(fixed) => {
                             strategy = fixed;
-                        } else {
+                        }
+                        Err(parse_error) => {
                             iskin_logger::log!(
                                 iskin_logger::Level::Warning,
-                                "[stage1] fix #{plan_index} round {round}: parse failed — keeping original"
+                                "[stage1] fix #{plan_index} round {round}: malformed output ({parse_error}) — retrying with feedback"
                             );
+                            // Retry once, telling the LLM exactly what was wrong.
+                            let retry_system = format!(
+                                "{fix_system}\n\nYour previous response was rejected as an invalid strategy document:\n{parse_error}\n\nRewrite it with the correct structure."
+                            );
+                            let retry_request = LlmRequest {
+                                messages: vec![
+                                    LlmMessage::system(&retry_system),
+                                    LlmMessage::user(
+                                        "Fix the issues and return a valid strategy document.",
+                                    ),
+                                ],
+                                model: model.to_string(),
+                                temperature: Some(0.3),
+                                max_tokens: 65536,
+                                thinking: Some(ThinkingLevel::High),
+                                top_p: None,
+                                frequency_penalty: None,
+                                presence_penalty: None,
+                                stop_tokens: vec![],
+                                tools: None,
+                            };
+                            match llm.call(retry_request).await {
+                                Ok(retry_response) => match parse_strategy(&retry_response.text) {
+                                    Ok(fixed) => strategy = fixed,
+                                    Err(retry_error) => {
+                                        iskin_logger::log!(
+                                                iskin_logger::Level::Warning,
+                                                "[stage1] fix #{plan_index} round {round}: retry also malformed ({retry_error}) — keeping original"
+                                            );
+                                    }
+                                },
+                                Err(retry_error) => {
+                                    iskin_logger::log!(
+                                        iskin_logger::Level::Warning,
+                                        "[stage1] fix #{plan_index} round {round}: retry LLM error: {retry_error}"
+                                    );
+                                }
+                            }
                         }
-                    }
+                    },
                     Err(e) => {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
@@ -619,7 +774,11 @@ impl Stage1 {
                 SessionState::Passive,
             );
             session.system_prompt = system_prompt;
-            session.resolved_tools = crate::tools::strategy_generation_toolset().format_for_llm();
+            session.resolved_tools = {
+                let validate_dir = output_dir.clone();
+                let validate = Box::new(move || validate_generated_strategies(&validate_dir));
+                crate::tools::strategy_generation_toolset(validate).format_for_llm()
+            };
 
             let session_ptr = self.registry.insert(session);
 
@@ -650,7 +809,11 @@ impl Stage1 {
 
             // Spawn worker with completion callback.
             let llm = Arc::clone(&self.llm);
-            let tools = Arc::new(crate::tools::strategy_generation_toolset());
+            let tools = {
+                let validate_dir = self.stream_dirs[i].clone();
+                let validate = Box::new(move || validate_generated_strategies(&validate_dir));
+                Arc::new(crate::tools::strategy_generation_toolset(validate))
+            };
             // Pass the RAW system prompt (with {TOOLS} intact) — the worker
             // guard requires {TOOLS} and run_one_step substitutes it.
             let prompt = session_ptr.read().await.system_prompt.clone();
@@ -712,8 +875,13 @@ impl Stage1 {
             let path = dir.join(format!("plan_{}.md", i));
             if path.exists() {
                 if let Ok(content) = std::fs::read_to_string(&path) {
-                    if let Some(s) = parse_strategy(&content) {
-                        strategies.push(s);
+                    match parse_strategy(&content) {
+                        Ok(s) => strategies.push(s),
+                        Err(error) => iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] plan_{}.md is malformed: {error}",
+                            i
+                        ),
                     }
                 }
             }
@@ -1319,7 +1487,7 @@ impl Stage for Stage1 {
 mod tests {
     use super::*;
 
-    const VALID_STRATEGY: &str = "# Fix the build\n\n## Plan\n\n1. Add a missing import\n2. Recompile\n\n## Pros\n\n- Small change\n- Low risk\n\n## Cons\n\n- Only fixes symptom\n";
+    const VALID_STRATEGY: &str = "# Fix the build\n\n## Plan\n\n### 1. Add a missing import\n### 2. Recompile\n\n## Pros\n\n- Small change\n- Low risk\n\n## Cons\n\n- Only fixes symptom\n";
 
     #[test]
     fn parse_strategy_valid() {
@@ -1332,40 +1500,40 @@ mod tests {
 
     #[test]
     fn parse_strategy_empty_returns_none() {
-        assert!(parse_strategy("").is_none());
-        assert!(parse_strategy("   \n  ").is_none());
+        assert!(parse_strategy("").is_err());
+        assert!(parse_strategy("   \n  ").is_err());
     }
 
     #[test]
     fn parse_strategy_missing_title() {
-        let text = "## Plan\n\n1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
-        assert!(parse_strategy(text).is_none());
+        let text = "## Plan\n\n### 1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(text).is_err());
     }
 
     #[test]
     fn parse_strategy_missing_plan() {
         let text = "# Title\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
-        assert!(parse_strategy(text).is_none());
+        assert!(parse_strategy(text).is_err());
     }
 
     #[test]
-    fn parse_strategy_plan_without_numbers() {
+    fn parse_strategy_plan_without_headings() {
         let text =
-            "# Title\n\n## Plan\n\njust prose no numbers\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
-        assert!(parse_strategy(text).is_none());
+            "# Title\n\n## Plan\n\njust prose, no ### headings\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(text).is_err());
     }
 
     #[test]
     fn parse_strategy_empty_pros_or_cons() {
-        let no_pros = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n\n## Cons\n\n- C\n";
-        assert!(parse_strategy(no_pros).is_none());
-        let no_cons = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n\n";
-        assert!(parse_strategy(no_cons).is_none());
+        let no_pros = "# T\n\n## Plan\n\n### 1. Step\n\n## Pros\n\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(no_pros).is_err());
+        let no_cons = "# T\n\n## Plan\n\n### 1. Step\n\n## Pros\n\n- P\n\n## Cons\n\n\n";
+        assert!(parse_strategy(no_cons).is_err());
     }
 
     #[test]
     fn parse_strategy_none_identified_counts() {
-        let text = "# T\n\n## Plan\n\n1. Step\n\n## Pros\n\n- none identified\n\n## Cons\n\n- none identified\n";
+        let text = "# T\n\n## Plan\n\n### 1. Step\n\n## Pros\n\n- none identified\n\n## Cons\n\n- none identified\n";
         let s = parse_strategy(text).expect("should parse");
         assert_eq!(s.pros, vec!["none identified"]);
         assert_eq!(s.cons, vec!["none identified"]);
@@ -1382,12 +1550,68 @@ mod tests {
     }
 
     #[test]
-    fn extract_section_grabs_until_next_heading() {
-        let md = "## Plan\n\n1. A\n2. B\n\n## Pros\n\n- P\n";
-        let section = extract_section(md, "## Plan").expect("section");
-        assert!(section.contains("1. A"));
-        assert!(section.contains("2. B"));
-        assert!(!section.contains("## Pros"));
+    fn parse_strategy_ignores_headings_inside_code_fence() {
+        // `### ` and `## ` inside a ``` fenced block must not be treated as
+        // headings/bullets.
+        let text = "# T\n\n## Plan\n\n### 1. Real step\n\n```\n### not a step\n## not a section\n```\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        let s = parse_strategy(text).expect("should parse");
+        assert_eq!(s.plan, vec!["Real step"]);
+        assert_eq!(s.pros, vec!["P"]);
+    }
+
+    #[test]
+    fn parse_strategy_requires_sequential_numbering() {
+        // Missing numbers → invalid.
+        let no_num = "# T\n\n## Plan\n\n### Step one\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(no_num).is_err());
+
+        // Starts at 2 instead of 1 → invalid.
+        let starts_at_two = "# T\n\n## Plan\n\n### 2. Step one\n### 3. Step two\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(starts_at_two).is_err());
+
+        // Gap (1 then 3) → invalid.
+        let gap = "# T\n\n## Plan\n\n### 1. Step one\n### 3. Step two\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        assert!(parse_strategy(gap).is_err());
+
+        // Correct 1,2,3 → valid.
+        let ok = "# T\n\n## Plan\n\n### 1. Step one\n### 2. Step two\n### 3. Step three\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n";
+        let s = parse_strategy(ok).expect("should parse");
+        assert_eq!(s.plan, vec!["Step one", "Step two", "Step three"]);
+    }
+
+    #[test]
+    fn parse_strategy_reports_specific_error() {
+        // Wrong numbering → the error names the exact item and the problem.
+        let err = parse_strategy(
+            "# T\n\n## Plan\n\n### 1. Step one\n### 3. Step two\n\n## Pros\n\n- P\n\n## Cons\n\n- C\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("plan item #2"), "got: {err}");
+        assert!(err.contains("expected 2, got 3"), "got: {err}");
+    }
+
+    #[test]
+    fn validate_generated_strategies_checks_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        // No files → error.
+        let err = validate_generated_strategies(dir).unwrap_err();
+        assert!(err.contains("no plan files"), "got: {err}");
+
+        // Malformed plan file → specific error naming the file.
+        std::fs::write(
+            dir.join("plan_1.md"),
+            "# T\n\n## Plan\n\n### 1. A\n\n## Pros\n\n- P\n",
+        )
+        .unwrap();
+        let err = validate_generated_strategies(dir).unwrap_err();
+        assert!(err.contains("plan_1.md"), "got: {err}");
+        assert!(err.contains("Cons"), "got: {err}");
+
+        // Valid plan file → Ok.
+        std::fs::write(dir.join("plan_1.md"), VALID_STRATEGY).unwrap();
+        validate_generated_strategies(dir).expect("valid plan should pass");
     }
 
     #[test]
