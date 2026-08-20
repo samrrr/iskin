@@ -91,7 +91,8 @@ impl Stage0 {
         let advance = advance_signal.clone();
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
             if name == "advance_from_0_to_next_stage" {
-                *advance.lock().unwrap() = Some(StageResult::Advance(1));
+                *advance.lock().expect_log("advance_signal poisoned") =
+                    Some(StageResult::Advance(1));
             }
         });
 

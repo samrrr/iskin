@@ -8,15 +8,15 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let src_path = manifest_dir.join("src").join("lib.rs");
 
     let source = match fs::read_to_string(&src_path) {
         Ok(s) => s,
         Err(e) => {
             println!("cargo:warning=iskin_prompts/build.rs: cannot read {src_path:?}: {e}");
-            return;
+            return Ok(());
         }
     };
 
@@ -29,7 +29,7 @@ fn main() {
         if is_tool_related_prompt(value) && !value.contains("{TOOLS}") {
             // Emit a compile error -- this prompt appears to be tool-related
             // but is missing the {TOOLS} placeholder.
-            panic!(
+            return Err(format!(
                 "BUILD ERROR: prompt constant `{name}` appears to reference \
                  tools but is missing the `{{TOOLS}}` placeholder.\n\
                  \n\
@@ -37,7 +37,8 @@ fn main() {
                  \n\
                  Prompt prefix: {:.200}...",
                 &value[..value.len().min(200)]
-            );
+            )
+            .into());
         }
     }
 
@@ -51,6 +52,8 @@ fn main() {
             );
         }
     }
+
+    Ok(())
 }
 
 /// Extract `pub const NAME: &str = r#"..."#;` declarations from source text.

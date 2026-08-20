@@ -460,34 +460,53 @@ impl Session {
     pub fn enqueue_message(&self, variant: MessageVariant) {
         self.run_state
             .lock()
-            .unwrap()
+            .expect_log("run_state mutex poisoned")
             .pending_messages
             .push(variant);
     }
 
     /// Check if the pending-messages queue is non-empty.
     pub fn has_pending(&self) -> bool {
-        !self.run_state.lock().unwrap().pending_messages.is_empty()
+        !self
+            .run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .pending_messages
+            .is_empty()
     }
 
     /// Drain the pending-messages queue (clear it).
     pub fn drain_pending(&self) {
-        self.run_state.lock().unwrap().pending_messages.clear();
+        self.run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .pending_messages
+            .clear();
     }
 
     /// Check whether the session worker loop is currently running.
     pub fn is_running(&self) -> bool {
-        self.run_state.lock().unwrap().is_running
+        self.run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .is_running
     }
 
     /// Set the worker-running flag.
     pub fn set_running(&self, running: bool) {
-        self.run_state.lock().unwrap().is_running = running;
+        self.run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .is_running = running;
     }
 
     /// Snapshot of the pending-messages queue (for tests and diagnostics).
     pub fn pending_messages(&self) -> Vec<MessageVariant> {
-        self.run_state.lock().unwrap().pending_messages.clone()
+        self.run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .pending_messages
+            .clone()
     }
 
     /// Render the system prompt with runtime placeholders resolved.

@@ -18,6 +18,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use iskin_core::orchestrator::OrchestratorComponents;
+use iskin_logger::ExpectLog;
 use iskin_types::InboundUserMessage;
 
 const CHANNEL_BUFFER: usize = 256;
@@ -128,9 +129,9 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
 pub fn build_router(state: AppState) -> Router {
     let webui_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .unwrap()
+        .expect_log("CARGO_MANIFEST_DIR has no parent")
         .parent()
-        .unwrap()
+        .expect_log("workspace root has no parent")
         .join("webui");
     // Serve the webui/ directory directly: index.html (with inline CSS) sits
     // at the root and loads `dist/main.js`, which `tsc` emits. Serving

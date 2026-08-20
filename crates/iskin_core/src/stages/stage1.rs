@@ -939,7 +939,8 @@ impl Stage1 {
                             })
                         })
                         .collect();
-                    serde_json::to_string_pretty(&fallback).unwrap()
+                    serde_json::to_string_pretty(&fallback)
+                        .expect_log("serializing fallback strategies")
                 }
             };
 
@@ -1049,7 +1050,8 @@ impl Stage1 {
             let advance = advance_signal;
             move |name| {
                 if name == "advance_from_1_to_next_stage" {
-                    *advance.lock().unwrap() = Some(StageResult::Advance(2));
+                    *advance.lock().expect_log("advance_signal poisoned") =
+                        Some(StageResult::Advance(2));
                 }
             }
         });
