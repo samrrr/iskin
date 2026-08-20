@@ -189,7 +189,7 @@ where
 {
     let start = std::time::Instant::now();
     loop {
-        let req = json!({"type":"transcript","session_id":"dialogue","limit":200});
+        let req = json!({"type":"transcript","session_id":"stage0_dialogue","limit":200});
         ws.send(WsMsg::Text(req.to_string().into())).await.unwrap();
 
         let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
@@ -235,7 +235,7 @@ where
             let v: JsonValue = serde_json::from_str(text).expect("json");
             if v["sessions"]
                 .as_array()
-                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "dialogue"))
+                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "stage0_dialogue"))
             {
                 return;
             }
@@ -274,8 +274,9 @@ async fn mock_stage0_three_turn_dialogue() {
     poll_dialogue_session(&mut ws, Duration::from_secs(10)).await;
 
     // ── Helpers ────────────────────────────────────────────────────
-    let send_msg =
-        |text: &str| -> JsonValue { json!({"type":"send","session_id":"dialogue","text": text}) };
+    let send_msg = |text: &str| -> JsonValue {
+        json!({"type":"send","session_id":"stage0_dialogue","text": text})
+    };
 
     // ── Turn 1: "Привет" ───────────────────────────────────────────
     let pre_t1_count = poll_transcript_growth(&mut ws, 0, Duration::from_secs(10))

@@ -123,7 +123,7 @@ impl Stage for Stage0 {
 
         // First tick: create the dialogue session.
         if !self.spawned {
-            let id = SessionId("dialogue".to_string());
+            let id = SessionId("stage0_dialogue".to_string());
             let mut session = Session::new(
                 id.clone(),
                 SessionKind::new(SessionKind::CONVERSATION),
@@ -305,7 +305,7 @@ mod tests {
         // Send a user message.
         let msg = InboundUserMessage {
             id: "msg_1".to_string(),
-            session_id: "dialogue".to_string(),
+            session_id: "stage0_dialogue".to_string(),
             text: "Hello, I want to fix a build error".to_string(),
             timestamp: chrono::Utc::now(),
         };
@@ -315,7 +315,9 @@ mod tests {
         stage.tick().await;
 
         // Verify the message was enqueued.
-        let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
+        let session_ptr = registry
+            .get(&SessionId("stage0_dialogue".to_string()))
+            .unwrap();
         let session = session_ptr.read().await;
         let pending = session.pending_messages();
         assert!(!pending.is_empty());
@@ -350,7 +352,7 @@ mod tests {
         // Send a user message.
         let msg = InboundUserMessage {
             id: "msg_2".to_string(),
-            session_id: "dialogue".to_string(),
+            session_id: "stage0_dialogue".to_string(),
             text: "Please add more constraints".to_string(),
             timestamp: chrono::Utc::now(),
         };
@@ -360,7 +362,9 @@ mod tests {
         stage.tick().await;
 
         // The message should be enqueued.
-        let session_ptr = registry.get(&SessionId("dialogue".to_string())).unwrap();
+        let session_ptr = registry
+            .get(&SessionId("stage0_dialogue".to_string()))
+            .unwrap();
         let session = session_ptr.read().await;
         assert!(
             session.has_pending() || session.is_running(),

@@ -45,7 +45,7 @@ const LLM_RESPONSE_WAIT: Duration = Duration::from_secs(20);
 const _PLAN_MD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The session id used by Stage 0 dialogue.
-const DIALOGUE_SESSION_ID: &str = "dialogue";
+const DIALOGUE_SESSION_ID: &str = "stage0_dialogue";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Helpers

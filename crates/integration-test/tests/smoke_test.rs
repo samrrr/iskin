@@ -47,7 +47,7 @@ async fn stage0_creates_dialogue_session() {
             let v: JsonValue = serde_json::from_str(&text).expect("json");
             let has_dialogue = v["sessions"]
                 .as_array()
-                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "dialogue"));
+                .is_some_and(|arr| arr.iter().any(|s| s["id"] == "stage0_dialogue"));
             if has_dialogue {
                 found = true;
                 break;
@@ -60,7 +60,7 @@ async fn stage0_creates_dialogue_session() {
     assert!(found, "dialogue session not found after 10 attempts");
 
     // Request transcript -- verify system prompt is present.
-    let req = serde_json::json!({"type":"transcript","session_id":"dialogue"});
+    let req = serde_json::json!({"type":"transcript","session_id":"stage0_dialogue"});
     ws.send(WsMsg::Text(req.to_string().into()))
         .await
         .expect("transcript send");
@@ -98,7 +98,8 @@ async fn stage0_creates_dialogue_session() {
     );
 
     // ── Send a user message and verify it appears immediately ───
-    let send_msg = serde_json::json!({"type":"send","session_id":"dialogue","text":"привет"});
+    let send_msg =
+        serde_json::json!({"type":"send","session_id":"stage0_dialogue","text":"привет"});
     ws.send(WsMsg::Text(send_msg.to_string().into()))
         .await
         .expect("send message");
@@ -107,7 +108,7 @@ async fn stage0_creates_dialogue_session() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Request transcript again -- must now contain system + user.
-    let req2 = serde_json::json!({"type":"transcript","session_id":"dialogue"});
+    let req2 = serde_json::json!({"type":"transcript","session_id":"stage0_dialogue"});
     ws.send(WsMsg::Text(req2.to_string().into()))
         .await
         .expect("transcript2 send");
