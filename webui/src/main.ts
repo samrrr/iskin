@@ -2,8 +2,8 @@
 // Transcript is on disk. WebUI requests what it needs.
 // Tab Stage — session list. Tab Sessions — live/transcript sub-tabs.
 
-const WS_URL = "ws://127.0.0.1:8080/ws";
 const POLL_MS = 2000;
+const API_BASE_KEY = "iskin-api-base";
 
 interface SessionView {
   id: string;
@@ -275,13 +275,34 @@ function setSubTab(sub: "live" | "transcript"): void {
 
 // ── Network ──────────────────────────────────────────────────────────────────
 
+function defaultApiBase(): string {
+  // The server serves this UI, so the page's own origin is the right
+  // endpoint. For file:// there is no usable origin — fall back to the
+  // default port.
+  const proto = window.location.protocol;
+  if (proto === "http:" || proto === "https:") {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:8080";
+}
+
+function resolveApiBase(): string {
+  return localStorage.getItem(API_BASE_KEY) || defaultApiBase();
+}
+
+function wsUrlFrom(base: string): string {
+  // http(s)://host:port → ws(s)://host:port/ws
+  return base.replace(/\/+$/, "").replace(/^http/i, "ws") + "/ws";
+}
+
 function connect(): void {
-  LOG("connecting to", WS_URL);
+  const wsUrl = wsUrlFrom(resolveApiBase());
+  LOG("connecting to", wsUrl);
   if (ws && ws.readyState === WebSocket.OPEN) {
     LOG("already connected");
     return;
   }
-  ws = new WebSocket(WS_URL);
+  ws = new WebSocket(wsUrl);
 
   ws.addEventListener("open", () => {
     LOG("ws open, delay:", reconnectDelay, "ms");
@@ -311,6 +332,30 @@ function connect(): void {
 
   ws.addEventListener("error", (e) => {
     LOG("ws error:", e);
+  });
+}
+
+function setupApiBaseInput(): void {
+  const input = q<HTMLInputElement>("api-base");
+  input.value = resolveApiBase();
+
+  const apply = () => {
+    const base = (input.value.trim() || defaultApiBase()).replace(/\/+$/, "");
+    input.value = base;
+    localStorage.setItem(API_BASE_KEY, base);
+    // Reset backoff and drop the current socket — the close handler
+    // reconnects to the new endpoint.
+    reconnectDelay = 1000;
+    if (ws) {
+      ws.close();
+    } else {
+      connect();
+    }
+  };
+
+  input.addEventListener("change", apply);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) apply();
   });
 }
 
@@ -417,6 +462,7 @@ tabTranscript.addEventListener("click", () => setSubTab("transcript"));
 
 LOG("boot: IskIn Web UI v2");
 try {
+  setupApiBaseInput();
   connect();
 } catch (e) {
   LOG("boot error:", e);
