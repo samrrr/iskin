@@ -260,6 +260,69 @@ fn validate_generated_strategies(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Call the LLM to deduplicate `strategies` and return the deduped list.
+///
+/// Falls back to the originals if the LLM errors or returns no parseable
+/// strategies — dedup is best-effort and must not lose work.
+async fn dedup_via_llm(
+    llm: &(dyn LlmCaller + Send + Sync),
+    model: &str,
+    strategies: &[Strategy],
+) -> Vec<Strategy> {
+    let strategies_text: String = strategies
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("### Strategy {}\n\n{}", i + 1, s.to_markdown()))
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+
+    let prompt = iskin_prompts::STAGE_1_DEDUP.replace("{STRATEGIES}", &strategies_text);
+
+    let request = LlmRequest {
+        messages: vec![
+            LlmMessage::system(&prompt),
+            LlmMessage::user("Remove duplicates. Return only unique strategies."),
+        ],
+        model: model.to_string(),
+        temperature: Some(0.2),
+        max_tokens: 65536,
+        thinking: Some(ThinkingLevel::Off),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        stop_tokens: vec![],
+        tools: None,
+    };
+
+    match llm.call(request).await {
+        Ok(response) => {
+            let deduped = parse_strategies(&response.text);
+            if deduped.is_empty() {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage1] dedup returned empty — keeping all originals"
+                );
+                strategies.to_vec()
+            } else {
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] dedup: {} → {} strategies",
+                    strategies.len(),
+                    deduped.len()
+                );
+                deduped
+            }
+        }
+        Err(error) => {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage1] dedup LLM error: {error} — keeping all"
+            );
+            strategies.to_vec()
+        }
+    }
+}
+
 // ── Review result ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -892,60 +955,10 @@ impl Stage1 {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
 
-        let strategies_text: String = strategies
-            .iter()
-            .enumerate()
-            .map(|(i, s)| format!("### Strategy {}\n\n{}", i + 1, s.to_markdown()))
-            .collect::<Vec<_>>()
-            .join("\n---\n");
-
-        let prompt = iskin_prompts::STAGE_1_DEDUP.replace("{STRATEGIES}", &strategies_text);
-
         tokio::spawn(async move {
             iskin_logger::log!(iskin_logger::Level::Info, "[stage1] dedup started");
-            let request = LlmRequest {
-                messages: vec![
-                    LlmMessage::system(&prompt),
-                    LlmMessage::user("Remove duplicates. Return only unique strategies."),
-                ],
-                model,
-                temperature: Some(0.2),
-                max_tokens: 65536,
-                thinking: Some(ThinkingLevel::Off),
-                top_p: None,
-                frequency_penalty: None,
-                presence_penalty: None,
-                stop_tokens: vec![],
-                tools: None,
-            };
-            let deduped = match llm.call(request).await {
-                Ok(response) => {
-                    let text = response.text;
-                    let s = parse_strategies(&text);
-                    if s.is_empty() {
-                        iskin_logger::log!(
-                            iskin_logger::Level::Warning,
-                            "[stage1] dedup returned empty — keeping all originals"
-                        );
-                        strategies
-                    } else {
-                        iskin_logger::log!(
-                            iskin_logger::Level::Info,
-                            "[stage1] dedup: {} → {} strategies",
-                            strategies.len(),
-                            s.len()
-                        );
-                        s
-                    }
-                }
-                Err(e) => {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Warning,
-                        "[stage1] dedup LLM error: {e} — keeping all"
-                    );
-                    strategies
-                }
-            };
+            let deduped = dedup_via_llm(llm.as_ref(), &model, &strategies).await;
+
             // Persist the deduplicated strategies to disk.
             let dir = deduped_dir();
             if let Err(e) = write_strategies_to_dir(&dir, &deduped) {
@@ -1486,6 +1499,112 @@ impl Stage for Stage1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use iskin_types::traits::{IskinError, LlmResponse};
+
+    /// Mock LLM that records the request it received and returns a canned
+    /// response (or an error when `response` is `None`).
+    struct RecordingLlm {
+        response: Option<LlmResponse>,
+        captured: Mutex<Option<LlmRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmCaller for RecordingLlm {
+        async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+            *self.captured.lock().unwrap() = Some(request);
+            match &self.response {
+                Some(response) => Ok(response.clone()),
+                None => Err(IskinError::Llm("mock: simulated network error".to_string())),
+            }
+        }
+    }
+
+    /// Three distinct strategies to feed the dedup step.
+    fn dedup_test_strategies() -> Vec<Strategy> {
+        vec![
+            parse_strategy(VALID_STRATEGY).unwrap(),
+            parse_strategy(&VALID_STRATEGY.replace("Fix the build", "Refactor the module"))
+                .unwrap(),
+            parse_strategy(&VALID_STRATEGY.replace("Fix the build", "Optimize the pipeline"))
+                .unwrap(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn dedup_via_llm_dedups_response() {
+        let originals = dedup_test_strategies();
+        let deduped_text = format!(
+            "{}\n---\n{}",
+            originals[0].to_markdown(),
+            originals[1].to_markdown()
+        );
+        let llm = Arc::new(RecordingLlm {
+            response: Some(LlmResponse {
+                text: deduped_text,
+                thinking: None,
+                tool_calls: vec![],
+            }),
+            captured: Mutex::new(None),
+        });
+
+        let result = dedup_via_llm(llm.as_ref(), "deepseek-v4-flash", &originals).await;
+        assert_eq!(result.len(), 2, "deduped response must yield 2 strategies");
+        assert_eq!(result[0].title, originals[0].title);
+        assert_eq!(result[1].title, originals[1].title);
+
+        // The dedup call must be a structured (thinking-off) request that
+        // embeds every strategy in the system prompt.
+        let request = llm
+            .captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("request captured");
+        assert_eq!(request.model, "deepseek-v4-flash");
+        assert_eq!(request.max_tokens, 65536);
+        assert_eq!(request.thinking, Some(ThinkingLevel::Off));
+        let system = &request.messages[0].content;
+        assert!(
+            system.contains("### Strategy 1"),
+            "prompt must embed strategies"
+        );
+        assert!(system.contains("### Strategy 3"));
+    }
+
+    #[tokio::test]
+    async fn dedup_via_llm_keeps_originals_on_empty_response() {
+        let originals = dedup_test_strategies();
+        let llm = Arc::new(RecordingLlm {
+            response: Some(LlmResponse {
+                text: String::new(),
+                thinking: None,
+                tool_calls: vec![],
+            }),
+            captured: Mutex::new(None),
+        });
+        let result = dedup_via_llm(llm.as_ref(), "m", &originals).await;
+        assert_eq!(
+            result.len(),
+            originals.len(),
+            "empty response must keep originals"
+        );
+    }
+
+    #[tokio::test]
+    async fn dedup_via_llm_keeps_originals_on_llm_error() {
+        let originals = dedup_test_strategies();
+        let llm = Arc::new(RecordingLlm {
+            response: None, // simulates a network error
+            captured: Mutex::new(None),
+        });
+        let result = dedup_via_llm(llm.as_ref(), "m", &originals).await;
+        assert_eq!(
+            result.len(),
+            originals.len(),
+            "LLM error must keep originals"
+        );
+    }
 
     const VALID_STRATEGY: &str = "# Fix the build\n\n## Plan\n\n### 1. Add a missing import\n### 2. Recompile\n\n## Pros\n\n- Small change\n- Low risk\n\n## Cons\n\n- Only fixes symptom\n";
 
