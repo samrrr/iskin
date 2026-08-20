@@ -6,15 +6,10 @@ edition.workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
-clap.workspace = true
-iskin_config.workspace = true
 iskin_core.workspace = true
-iskin_env.workspace = true
-iskin_llm.workspace = true
 iskin_logger.workspace = true
 iskin_prompts.workspace = true
 iskin_session.workspace = true
-iskin_tools.workspace = true
 iskin_types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

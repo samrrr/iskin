@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 iskin_logger = { path = "../iskin_logger" }
 iskin_config = { path = "../iskin_config" }
-async-trait = "0.1"
 iskin_types.workspace = true
 chrono.workspace = true
 serde.workspace = true
@@ -14,6 +13,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+async-trait = "0.1"
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 

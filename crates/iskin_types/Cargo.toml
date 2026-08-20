@@ -6,11 +6,9 @@ edition.workspace = true
 [dependencies]
 async-trait = "0.1"
 chrono.workspace = true
-petgraph.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]

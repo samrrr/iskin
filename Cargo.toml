@@ -12,6 +12,7 @@ members = [
     "crates/iskin_core",
     "crates/iskin_webui",
     "crates/iskin",
+    "crates/iskin_executable",
     "crates/integration-test",
     "crates/integration-test-with-llm",
 ]
@@ -59,5 +60,7 @@ iskin_llm = { path = "crates/iskin_llm" }
 iskin_env = { path = "crates/iskin_env" }
 iskin_tools = { path = "crates/iskin_tools" }
 iskin_core = { path = "crates/iskin_core" }
+iskin = { path = "crates/iskin" }
+iskin_executable = { path = "crates/iskin_executable" }
 sha2 = "0.10"
 hex = "0.4"

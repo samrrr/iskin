@@ -4,8 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-async-trait = "0.1"
-chrono.workspace = true
 iskin_config.workspace = true
 iskin_logger.workspace = true
 iskin_prompts.workspace = true
@@ -14,12 +12,11 @@ iskin_tools.workspace = true
 iskin_types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-futures.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "fs", "process"] }
-uuid.workspace = true
 
 [dev-dependencies]
+async-trait = "0.1"
+chrono.workspace = true
 tempfile = "3"
 
 [lints]

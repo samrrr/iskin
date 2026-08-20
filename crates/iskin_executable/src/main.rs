@@ -4,7 +4,7 @@
 //! envelope protocol). Stage machine drives the planning pipeline
 //! across stages 0-5.
 
-mod api;
+use iskin::api;
 
 use std::sync::{Arc, Mutex};
 
