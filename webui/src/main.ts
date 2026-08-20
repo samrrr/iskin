@@ -188,8 +188,6 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
         return `${f?.name || "?"}: ${JSON.stringify(args)}`;
       }).join("\n---\n");
     }
-  } else if (v.type === "model_thinking") {
-    text = `[think] ${text}`;
   } else if (v.type === "tool_result") {
     const tool = (v.tool as string) || "?";
     const out = (v.output as string) || "";
