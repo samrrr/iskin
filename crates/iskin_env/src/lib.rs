@@ -152,28 +152,28 @@ impl Environment for Env {
 
         let mut entries = Vec::new();
         for directory_entry in directory_entries {
-            let directory_entry = directory_entry.map_err(|error| {
+            let entry = directory_entry.map_err(|error| {
                 IskinError::Env(format!(
                     "cannot read directory entry in '{}': {}",
                     path, error,
                 ))
             })?;
 
-            let file_type = directory_entry.file_type().map_err(|error| {
+            let file_type = entry.file_type().map_err(|error| {
                 IskinError::Env(format!(
                     "cannot determine file type for entry in '{}': {}",
                     path, error,
                 ))
             })?;
 
-            let metadata = directory_entry.metadata().map_err(|error| {
+            let metadata = entry.metadata().map_err(|error| {
                 IskinError::Env(format!(
                     "cannot read metadata for entry in '{}': {}",
                     path, error,
                 ))
             })?;
 
-            let entry_path = directory_entry.path();
+            let entry_path = entry.path();
             let relative_path = entry_path.strip_prefix(&self.resolved_root).map_err(|_| {
                 IskinError::Env(format!(
                     "directory entry '{}' lies outside workspace root",
@@ -182,7 +182,7 @@ impl Environment for Env {
             })?;
 
             entries.push(FileEntry {
-                name: directory_entry.file_name().to_string_lossy().to_string(),
+                name: entry.file_name().to_string_lossy().to_string(),
                 path: relative_path.to_string_lossy().to_string(),
                 is_directory: file_type.is_dir(),
                 size_bytes: metadata.len(),

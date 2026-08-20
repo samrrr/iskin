@@ -167,7 +167,7 @@ fn dump_transcript(label: &str, entries: &[JsonValue]) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|tc| tc["function"]["name"].as_str())
+                .filter_map(|call| call["function"]["name"].as_str())
                 .collect();
             eprintln!("  [{i}] {t}: {:.80} | tool_calls={names:?}", txt);
         } else if t == "tool_result" {

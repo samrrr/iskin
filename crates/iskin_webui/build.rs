@@ -162,14 +162,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Remove stale hashed style.css files from previous builds.
     for entry in std::fs::read_dir(webui.join("dist"))? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let dir_entry = entry?;
+        let name = dir_entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("style.")
             && name.ends_with(".css")
             && name != format!("style.{css_hash}.css")
         {
             // Best-effort cleanup: a stale file left behind is harmless.
-            std::fs::remove_file(entry.path()).ok();
+            std::fs::remove_file(dir_entry.path()).ok();
         }
     }
 

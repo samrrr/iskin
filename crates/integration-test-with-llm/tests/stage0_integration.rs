@@ -438,17 +438,17 @@ fn stage0_full_dialogue_flow() {
         .join("data")
         .join("config")
         .join("api.json");
-    let api_src = if api_src.exists() {
+    let api_src_resolved = if api_src.exists() {
         api_src
     } else if api_src_workspace.exists() {
         api_src_workspace
     } else {
         api_src // will fail below with clear error
     };
-    if api_src.exists() {
+    if api_src_resolved.exists() {
         let api_dst = storage_dir().join("config");
         std::fs::create_dir_all(&api_dst).ok();
-        std::fs::copy(&api_src, api_dst.join("api.json")).ok();
+        std::fs::copy(&api_src_resolved, api_dst.join("api.json")).ok();
     }
 
     // ── 1. Find a free port and start iskin binary ────────────────
@@ -481,11 +481,11 @@ fn stage0_full_dialogue_flow() {
 
     // Wrap in RAII guard -- process WILL be killed on drop, even on panic.
     let mut child_guard = common::ChildGuard::new(child);
-    let child = child_guard.child_mut();
+    let child_handle = child_guard.child_mut();
 
     // Read stdout in a thread to detect the "Open:" line.
-    let stdout = child.stdout.take().expect("stdout piped");
-    let stderr = child.stderr.take().expect("stderr piped");
+    let stdout = child_handle.stdout.take().expect("stdout piped");
+    let stderr = child_handle.stderr.take().expect("stderr piped");
 
     let mut stdout_reader = BufReader::new(stdout);
     let stderr_reader = BufReader::new(stderr);
@@ -618,9 +618,9 @@ fn stage0_full_dialogue_flow() {
     // Take the child back from the guard so we can read stderr first,
     // then explicitly kill. The guard will NOT double-kill since we
     // took ownership.
-    let mut child = child_guard.take_child();
-    let _ = child.kill();
-    let _ = child.wait();
+    let mut child_process = child_guard.take_child();
+    let _ = child_process.kill();
+    let _ = child_process.wait();
 
     // ── 11. Cleanup ────────────────────────────────────────────────
     cleanup_test_data();

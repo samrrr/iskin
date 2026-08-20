@@ -312,7 +312,7 @@ impl DeepSeekClient {
             .set("Content-Type", "application/json")
             .send_json(serde_json::to_value(request_body).unwrap_or_default());
 
-        let http_response = match http_response {
+        let response = match http_response {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
                 let _elapsed_ms = start.elapsed().as_millis();
@@ -329,8 +329,8 @@ impl DeepSeekClient {
         };
 
         let elapsed_ms = start.elapsed().as_millis();
-        let status_code = http_response.status();
-        let response_body_text = http_response.into_string().map_err(|read_error| {
+        let status_code = response.status();
+        let response_body_text = response.into_string().map_err(|read_error| {
             IskinError::Llm(format!("failed to read response body: {read_error}"))
         })?;
 

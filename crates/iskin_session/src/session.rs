@@ -902,8 +902,8 @@ impl SessionRegistry {
         };
 
         for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
+            let dir_entry = entry?;
+            let path = dir_entry.path();
 
             // Only process directories (each dir is one session).
             // Skip the archive directory.
@@ -1461,8 +1461,8 @@ pub async fn run_one_step(
 
             let cont = new_pending || !last_should_stop;
             if !cont {
-                let session = session_ptr.read().await;
-                session.set_running(false);
+                let session_guard = session_ptr.read().await;
+                session_guard.set_running(false);
             }
             cont
         };
@@ -1532,13 +1532,13 @@ pub async fn spawn_session_worker(
     }
 
     loop {
-        let sid = session_ptr.read().await.id.0.clone();
+        let loop_sid = session_ptr.read().await.id.0.clone();
         iskin_logger::log!(
             iskin_logger::Level::Debug,
             "[session {}] worker loop: tick",
-            sid
+            loop_sid
         );
-        drop(sid);
+        drop(loop_sid);
 
         let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
 
@@ -1728,10 +1728,10 @@ mod tests {
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
 
-        let loaded = registry
+        let loaded_arc = registry
             .get(&SessionId("test-session".into()))
             .expect("get");
-        let loaded = loaded.blocking_read();
+        let loaded = loaded_arc.blocking_read();
         assert_eq!(loaded.id, SessionId("test-session".into()));
         assert_eq!(loaded.kind, SessionKind::new(SessionKind::CONVERSATION));
         assert_eq!(loaded.state, SessionState::Active);
@@ -2039,8 +2039,8 @@ mod tests {
         // Reload from disk -- should load the latest (compacted) version.
         let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
-        let loaded = registry.get(&SessionId("roundtrip".into())).expect("get");
-        let loaded = loaded.blocking_read();
+        let loaded_arc = registry.get(&SessionId("roundtrip".into())).expect("get");
+        let loaded = loaded_arc.blocking_read();
         assert_eq!(loaded.transcript_file_index, 1);
         assert_eq!(loaded.compaction_count, 1);
         // Should have compaction message.

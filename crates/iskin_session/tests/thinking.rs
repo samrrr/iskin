@@ -61,8 +61,8 @@ async fn thinking_blocks_appear_in_transcript() {
     let continued = run_one_step(&session_ptr, "You are an AI.", &mock_llm, &tools, None).await;
     assert!(!continued, "session should stop after text-only response");
 
-    let session = session_ptr.read().await;
-    let messages = &session.messages;
+    let session_guard = session_ptr.read().await;
+    let messages = &session_guard.messages;
 
     assert_eq!(
         messages.len(),
@@ -93,7 +93,7 @@ async fn thinking_blocks_appear_in_transcript() {
     }
 
     // Verify to_llm_messages() propagates reasoning_content.
-    let llm_msgs = session.to_llm_messages();
+    let llm_msgs = session_guard.to_llm_messages();
     assert_eq!(llm_msgs.len(), 3);
     assert_eq!(llm_msgs[2].content, "Hello, human!");
     assert_eq!(

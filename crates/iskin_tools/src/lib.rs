@@ -247,12 +247,14 @@ impl ToolExecutorImpl {
         let child_for_thread = Arc::clone(&child_holder);
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let child = match child_for_thread.lock() {
+            let child_taken = match child_for_thread.lock() {
                 Ok(mut guard) => guard.take(),
                 Err(_) => return,
             };
-            let Some(child) = child else { return };
-            let result = child.wait_with_output();
+            let Some(child_process) = child_taken else {
+                return;
+            };
+            let result = child_process.wait_with_output();
             let _ = sender.send(result);
         });
 

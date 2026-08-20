@@ -82,8 +82,8 @@ impl Strategy {
 /// Headings follow ATX markdown rules (1-6 `#` then a space/tab or EOL),
 /// and `#`/`##`/`###` lines inside fenced code blocks (``` or ~~~) are
 /// ignored.
-fn parse_strategy(text: &str) -> Result<Strategy, String> {
-    let text = text.trim();
+fn parse_strategy(raw: &str) -> Result<Strategy, String> {
+    let text = raw.trim();
     if text.is_empty() {
         return Err("document is empty".to_string());
     }
@@ -147,7 +147,7 @@ fn parse_strategy(text: &str) -> Result<Strategy, String> {
         }
     }
 
-    let title = title.ok_or("missing `# Title` heading".to_string())?;
+    let title_value = title.ok_or("missing `# Title` heading".to_string())?;
     if plan.is_empty() {
         return Err("missing `## Plan` section or no `### N. ` items".to_string());
     }
@@ -159,7 +159,7 @@ fn parse_strategy(text: &str) -> Result<Strategy, String> {
     }
 
     Ok(Strategy {
-        title,
+        title: title_value,
         plan,
         pros,
         cons,
@@ -1000,14 +1000,14 @@ impl Stage1 {
         let done_dir = dir.clone();
 
         for (i, strategy) in strategies.into_iter().enumerate() {
-            let llm = Arc::clone(&llm);
-            let model = model.clone();
-            let review_prompt = review_prompt.clone();
-            let fix_prompt = fix_prompt.clone();
+            let llm_clone = Arc::clone(&llm);
+            let model_clone = model.clone();
+            let review_prompt_clone = review_prompt.clone();
+            let fix_prompt_clone = fix_prompt.clone();
             let plan_index = i as u64 + 1;
-            let dir = dir.clone();
-            let done_dir = done_dir.clone();
-            let remaining = Arc::clone(&remaining);
+            let dir_clone = dir.clone();
+            let done_dir_clone = done_dir.clone();
+            let remaining_clone = Arc::clone(&remaining);
 
             tokio::spawn(async move {
                 iskin_logger::log!(
@@ -1015,10 +1015,10 @@ impl Stage1 {
                     "[stage1] review #{plan_index}: starting"
                 );
                 let (final_strategy, final_review) = review_and_fix_one(
-                    &llm,
-                    &model,
-                    &review_prompt,
-                    &fix_prompt,
+                    &llm_clone,
+                    &model_clone,
+                    &review_prompt_clone,
+                    &fix_prompt_clone,
                     strategy,
                     plan_index,
                 )
@@ -1027,14 +1027,14 @@ impl Stage1 {
                 // Survivors are written to disk; "destroy" verdicts leave no
                 // file behind (they are dropped from the pipeline).
                 if final_review.verdict != "destroy" {
-                    let path = dir.join(format!("plan_{plan_index}.md"));
+                    let path = dir_clone.join(format!("plan_{plan_index}.md"));
                     if let Err(e) = std::fs::write(&path, final_strategy.to_markdown()) {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
                             "[stage1] review #{plan_index}: cannot write plan: {e}"
                         );
                     }
-                    if let Err(e) = write_review_sidecar(&dir, plan_index, &final_review) {
+                    if let Err(e) = write_review_sidecar(&dir_clone, plan_index, &final_review) {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
                             "[stage1] review #{plan_index}: cannot write sidecar: {e}"
@@ -1043,8 +1043,8 @@ impl Stage1 {
                 }
 
                 // Last reviewer standing drops the completion marker.
-                if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    if let Err(e) = write_done_marker(&done_dir) {
+                if remaining_clone.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    if let Err(e) = write_done_marker(&done_dir_clone) {
                         iskin_logger::log!(
                             iskin_logger::Level::Warning,
                             "[stage1] failed to write review marker: {e}"
@@ -1251,8 +1251,8 @@ impl Stage1 {
 }
 
 /// Extract JSON object or array from text (handles markdown fences).
-fn extract_json(text: &str) -> String {
-    let text = text.trim();
+fn extract_json(raw: &str) -> String {
+    let text = raw.trim();
     // Try to extract from ```json ... ``` fence.
     if let Some(start) = text.find("```json") {
         let rest = &text[start + 7..];
@@ -1284,8 +1284,8 @@ fn extract_json(text: &str) -> String {
         let rest = &text[start..];
         // Simple extraction: take from start to the last } or ].
         let end = rest.rfind('}').or_else(|| rest.rfind(']'));
-        if let Some(end) = end {
-            return rest[..=end].to_string();
+        if let Some(end_pos) = end {
+            return rest[..=end_pos].to_string();
         }
     }
     text.to_string()
@@ -1319,7 +1319,7 @@ impl Stage for Stage1 {
                     self.stream_done[1].load(Ordering::SeqCst),
                     self.stream_done[2].load(Ordering::SeqCst),
                 ];
-                let all_done = done.iter().all(|done| *done);
+                let all_done = done.iter().all(|is_done| *is_done);
 
                 // tick() is a busy loop -- log progress only when the
                 // completion state changes, otherwise it spams the log.
@@ -1328,13 +1328,13 @@ impl Stage for Stage1 {
                     let waiting: Vec<&str> = STREAM_NAMES
                         .iter()
                         .zip(done.iter())
-                        .filter(|(_, done)| !**done)
+                        .filter(|(_, is_done)| !**is_done)
                         .map(|(name, _)| *name)
                         .collect();
                     iskin_logger::log!(
                         iskin_logger::Level::Info,
                         "[stage1] generation progress: {}/3 complete; waiting for: {}",
-                        done.iter().filter(|done| **done).count(),
+                        done.iter().filter(|is_done| **is_done).count(),
                         waiting.join(", ")
                     );
                 }
@@ -1440,9 +1440,9 @@ impl Stage for Stage1 {
                     .dialogue_session_id
                     .as_ref()
                     .expect_log("dialogue_session_id set");
-                let session_ptr = self.registry.get(sid);
+                let session_ptr_opt = self.registry.get(sid);
 
-                let Some(session_ptr) = session_ptr else {
+                let Some(session_ptr) = session_ptr_opt else {
                     return StageResult::Running;
                 };
 
@@ -1724,9 +1724,9 @@ mod tests {
             "# T\n\n## Plan\n\n### 1. A\n\n## Pros\n\n- P\n",
         )
         .unwrap();
-        let err = validate_generated_strategies(dir).unwrap_err();
-        assert!(err.contains("plan_1.md"), "got: {err}");
-        assert!(err.contains("Cons"), "got: {err}");
+        let err_plan = validate_generated_strategies(dir).unwrap_err();
+        assert!(err_plan.contains("plan_1.md"), "got: {err_plan}");
+        assert!(err_plan.contains("Cons"), "got: {err_plan}");
 
         // Valid plan file → Ok.
         std::fs::write(dir.join("plan_1.md"), VALID_STRATEGY).unwrap();

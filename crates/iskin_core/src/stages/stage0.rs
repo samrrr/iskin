@@ -172,9 +172,9 @@ impl Stage for Stage0 {
             .session_id
             .as_ref()
             .expect_log("session_id should be set after spawn");
-        let session_ptr = self.registry.get(sid);
+        let session_ptr_opt = self.registry.get(sid);
 
-        let Some(session_ptr) = session_ptr else {
+        let Some(session_ptr) = session_ptr_opt else {
             return StageResult::Running;
         };
 
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(registry.len(), 1);
 
         // Second tick: no-op for creation
-        let _result = stage.tick().await;
+        let _result2 = stage.tick().await;
         assert_eq!(registry.len(), 1);
     }
 
@@ -434,8 +434,8 @@ mod tests {
         assert_eq!(result, StageResult::Advance(1));
 
         // After consuming, next tick returns Running.
-        let result = stage.tick().await;
-        assert_eq!(result, StageResult::Running);
+        let result2 = stage.tick().await;
+        assert_eq!(result2, StageResult::Running);
     }
 
     #[tokio::test]

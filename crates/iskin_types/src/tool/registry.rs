@@ -678,10 +678,10 @@ mod tests {
         assert_eq!(back.arguments.len(), 3);
 
         let err = ValidationError::new(ValidationStage::TypesMatch, "bad type");
-        let json = serde_json::to_string(&err).unwrap();
-        let back: ValidationError = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.stage, ValidationStage::TypesMatch);
-        assert_eq!(back.message, "bad type");
+        let err_json = serde_json::to_string(&err).unwrap();
+        let back_err: ValidationError = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(back_err.stage, ValidationStage::TypesMatch);
+        assert_eq!(back_err.message, "bad type");
 
         let stage: ValidationStage = serde_json::from_str("\"tool_exists\"").unwrap();
         assert_eq!(stage, ValidationStage::ToolExists);

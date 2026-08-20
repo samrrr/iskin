@@ -212,8 +212,11 @@ async fn handle_client_frame(
     };
 
     match envelope {
-        ClientEnvelope::Send { session_id, text } => {
-            let trimmed = text.trim();
+        ClientEnvelope::Send {
+            session_id,
+            text: message_text,
+        } => {
+            let trimmed = message_text.trim();
             if trimmed.is_empty() {
                 let err = serde_json::json!({"type":"error","text":"text must be non-empty"});
                 return send_json(socket, &err).await;
@@ -245,27 +248,27 @@ async fn handle_client_frame(
             // Read transcript from disk.
             match load_transcript(&session_id).await {
                 Ok(entries) => {
-                    let frame = serde_json::json!({
+                    let payload = serde_json::json!({
                         "type": "transcript",
                         "session_id": session_id,
                         "entries": entries,
                     });
-                    send_json(socket, &frame).await
+                    send_json(socket, &payload).await
                 }
                 Err(_) => {
-                    let frame = serde_json::json!({
+                    let payload = serde_json::json!({
                         "type": "transcript",
                         "session_id": session_id,
                         "entries": [],
                     });
-                    send_json(socket, &frame).await
+                    send_json(socket, &payload).await
                 }
             }
         }
         ClientEnvelope::Sessions => {
             let sessions = list_sessions().await;
-            let frame = serde_json::json!({ "type": "sessions", "sessions": sessions });
-            send_json(socket, &frame).await
+            let payload = serde_json::json!({ "type": "sessions", "sessions": sessions });
+            send_json(socket, &payload).await
         }
     }
 }

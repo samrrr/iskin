@@ -278,8 +278,8 @@ mod tests {
             reason: "no clang".into(),
             recoverable: true,
         };
-        let json = serde_json::to_string(&failure).unwrap();
-        assert!(json.contains("\"failure\""));
+        let json_failure = serde_json::to_string(&failure).unwrap();
+        assert!(json_failure.contains("\"failure\""));
     }
 
     #[test]
@@ -435,9 +435,9 @@ mod tests {
             status: StreamEventStatus::Running,
             state: SessionState::Active,
         };
-        let json: serde_json::Value = serde_json::to_value(&running).unwrap();
-        assert_eq!(json["status"], "running");
-        assert_eq!(json["state"], "active");
+        let json_running: serde_json::Value = serde_json::to_value(&running).unwrap();
+        assert_eq!(json_running["status"], "running");
+        assert_eq!(json_running["state"], "active");
     }
 
     #[test]
@@ -459,9 +459,9 @@ mod tests {
             step: Some(2),
             state: SessionState::Active,
         };
-        let json: serde_json::Value = serde_json::to_value(&with_step).unwrap();
-        assert_eq!(json["step"], 2);
-        assert_eq!(json["state"], "active");
+        let json_with_step: serde_json::Value = serde_json::to_value(&with_step).unwrap();
+        assert_eq!(json_with_step["step"], 2);
+        assert_eq!(json_with_step["state"], "active");
     }
 
     #[test]

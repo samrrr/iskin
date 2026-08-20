@@ -297,7 +297,7 @@ fn deep_merge_json(base: &mut serde_json::Value, override_val: &serde_json::Valu
                 }
             }
         }
-        (base_val, override_val) => *base_val = override_val.clone(),
+        (base_val, override_value) => *base_val = override_value.clone(),
     }
 }
 

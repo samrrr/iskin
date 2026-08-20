@@ -33,9 +33,9 @@ todo = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 must_use_candidate = "warn"
-shadow_reuse = "warn"
-shadow_same = "warn"
-shadow_unrelated = "warn"
+shadow_reuse = "deny"
+shadow_same = "deny"
+shadow_unrelated = "deny"
 redundant_clone = "warn"
 
 [workspace.dependencies]
