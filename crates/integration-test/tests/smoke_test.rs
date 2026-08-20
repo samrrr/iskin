@@ -1,5 +1,5 @@
 // Integration test: unwrap/expect is idiomatic here (a failing test should panic).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, unused_crate_dependencies)]
 
 //! Smoke test: binary starts → Stage 0 creates dialogue session.
 //!

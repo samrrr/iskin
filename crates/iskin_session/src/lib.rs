@@ -4,6 +4,8 @@
 //! SessionRegistry. Depends on iskin_types for shared domain types
 //! (SessionState, etc.).
 
+#![allow(unused_crate_dependencies)]
+
 pub mod session;
 pub mod transcript;
 

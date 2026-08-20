@@ -1,5 +1,5 @@
 // Integration test: unwrap/expect is idiomatic here (a failing test should panic).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, unused_crate_dependencies)]
 
 //! Integration test for iskin_logger -- verifies file output, multi-level
 //! logging, and the uninitialised fallback path.
