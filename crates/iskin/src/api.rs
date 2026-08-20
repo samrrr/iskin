@@ -127,18 +127,20 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
 // ── Router ──────────────────────────────────────────────────────────────────
 
 pub fn build_router(state: AppState) -> Router {
-    let webui_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let webui_dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect_log("CARGO_MANIFEST_DIR has no parent")
         .parent()
         .expect_log("workspace root has no parent")
-        .join("webui");
-    // Serve the webui/ directory directly: index.html (with inline CSS) sits
-    // at the root and loads `dist/main.js`, which `tsc` emits. Serving
-    // webui/dist instead would miss index.html -- `tsc` only compiles main.js
-    // and does not copy index.html/style.css into dist/.
-    let serve_dir = ServeDir::new(&webui_root)
-        .fallback(ServeDir::new(&webui_root).append_index_html_on_directories(true));
+        .join("webui")
+        .join("dist");
+    // Serve the self-contained bundle in webui/dist/, produced by
+    // iskin_webui/build.rs: it runs `tsc`, content-hashes main.js/style.css,
+    // and writes a dist/index.html that references the hashed assets. The
+    // source webui/index.html still points at the un-hashed dist/main.js,
+    // which build.rs renames away -- so serving webui/ would 404 on main.js.
+    let serve_dir = ServeDir::new(&webui_dist)
+        .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)

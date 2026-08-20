@@ -18,4 +18,9 @@ fn main() {
     println!("cargo:rustc-env=GIT_DIRTY={dirty}");
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../.git/refs/heads/main");
+
+    // Touch the iskin_webui marker so its build script (which compiles the
+    // TypeScript frontend into webui/dist/) runs before this binary is
+    // compiled, and so the build-dependency is not flagged as unused.
+    iskin_webui::unused_marker();
 }

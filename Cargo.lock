@@ -882,6 +882,7 @@ dependencies = [
  "iskin_logger",
  "iskin_tools",
  "iskin_types",
+ "iskin_webui",
  "serde",
  "serde_json",
  "tempfile",
