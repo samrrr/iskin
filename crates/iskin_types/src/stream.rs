@@ -226,9 +226,6 @@ pub struct DecomposedIntent {
     pub goal: String,
     /// Explicit constraints the user stated (language, files, style, deadlines).
     pub constraints: Vec<String>,
-    /// Entities referenced in the user message (P25).
-    /// M2.6: populated by the caller; the LLM only extracts text-level intent.
-    pub entities: Vec<crate::EntityId>,
     /// When `Some`, the decomposer could not resolve an ambiguity but
     /// forwarded as-is.
     /// The string describes what remains unclear.

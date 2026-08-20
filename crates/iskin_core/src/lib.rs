@@ -196,17 +196,7 @@ pub(crate) fn extract_json_block(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MockEntityGraph, VALID_READ_FILE_JSON, VALID_WRITE_FILE_JSON};
-    use iskin_types::traits::EntityGraph;
-    use iskin_types::EntityId;
-
-    // Confirm MockEntityGraph still compiles and is usable.
-    #[test]
-    fn mock_entity_graph_returns_no_neighbors() {
-        let graph = MockEntityGraph;
-        assert!(graph.neighbors(EntityId(42)).unwrap().is_empty());
-        assert!(graph.related(EntityId(1), "depends_on").unwrap().is_empty());
-    }
+    use crate::test_support::{VALID_READ_FILE_JSON, VALID_WRITE_FILE_JSON};
 
     // ------------------------------------------------------------------
     // parse_transition tests

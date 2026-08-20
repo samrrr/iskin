@@ -1,8 +1,6 @@
 //! Transcript types -- accumulated chat history for reasoning streams.
 //!
 //! A transcript is a persistent chat between the model, tools, and the system.
-//! Facts are drip-fed into the transcript as system messages between turns,
-//! per the Fact Feed design.
 
 use crate::session::{Message, MessageVariant};
 
@@ -48,17 +46,6 @@ impl Transcript {
                     // Don't emit -- hold for the next Assistant message.
                     pending_thinking = Some(text.clone());
                     continue;
-                }
-                MessageVariant::Facts { items } => {
-                    let lines: Vec<String> = items
-                        .iter()
-                        .map(|item| format!("- {}", item.content))
-                        .collect();
-                    (
-                        LlmRole::System,
-                        format!("RELEVANT FACTS:\n{}", lines.join("\n")),
-                        None,
-                    )
                 }
                 MessageVariant::User { text } => (LlmRole::User, text.clone(), None),
                 MessageVariant::ModelToolCalls { text, tool_calls } => {
@@ -205,8 +192,6 @@ impl Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::FactItem;
-    use iskin_types::FactId;
 
     #[test]
     fn transcript_render_includes_goal_and_entries_in_order() {
@@ -315,47 +300,6 @@ mod tests {
         let compacted = transcript.render_for_llm(100);
         // Should be compacted -- the older messages are dropped.
         assert!(compacted.contains("older messages compacted"));
-    }
-
-    #[test]
-    fn transcript_with_injected_facts_preserves_them() {
-        let fact_ids = [FactId(1), FactId(2), FactId(3)];
-        let items: Vec<FactItem> = fact_ids
-            .iter()
-            .map(|fid| FactItem {
-                fact_id: fid.0.to_string(),
-                content: format!("fact {}", fid.0),
-            })
-            .collect();
-
-        let entry = Message::new(
-            0,
-            MessageVariant::Facts {
-                items: items.clone(),
-            },
-        );
-
-        let transcript = Transcript {
-            pinned: vec![],
-            entries: vec![entry],
-        };
-
-        let rendered = transcript.render_for_llm(usize::MAX);
-        assert!(rendered.contains("RELEVANT FACTS"));
-        // The Facts variant stores items rather than injected_fact_ids directly.
-        match &transcript.entries[0].variant {
-            MessageVariant::Facts { items: stored } => {
-                assert_eq!(stored.len(), 3);
-                assert_eq!(stored[0].fact_id, "1");
-                // Verify the full fact_id mapping: all three fact IDs
-                // must be preserved in order.
-                assert!(stored
-                    .iter()
-                    .enumerate()
-                    .all(|(i, f)| f.fact_id == (i + 1).to_string()));
-            }
-            _ => panic!("expected Facts variant"),
-        }
     }
 
     #[test]

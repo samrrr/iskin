@@ -326,11 +326,10 @@ fn make_llm(
 
 // ── Demo pipeline ────────────────────────────────────────────────────────
 /// Build [`OrchestratorComponents`] for the server mode. Creates all
-/// sub-components: WorldModel, Env, three LLM callers (Impl, Planner,
-/// Decomposer), PushSelector, ToolExecutorImpl, Planner,
-/// IntentDecomposer.
+/// sub-components: Env, three LLM callers (Impl, Planner,
+/// Decomposer), ToolExecutorImpl, Planner, IntentDecomposer.
 ///
-/// Directories are created if they don't exist. Memory and cache live
+/// Directories are created if they don't exist. Cache lives
 /// under `data_dir`; prompts under `config_dir`; file operations are
 /// sandboxed to `project_dir`.
 fn build_orchestrator_components(

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use crate::action::{Action, ActionResult};
 use crate::config::ThinkingLevel;
 use crate::env::{FileEntry, FileMetadata};
-use crate::fact::{EntityId, Fact};
 
 /// Errors shared by the trait boundaries.
 /// TODO: split into per-boundary error types once the shapes are clear.
@@ -234,9 +233,6 @@ pub trait LlmCaller {
 
 /// Environment observer. Implemented by `iskin_env`. Read-only.
 pub trait Environment {
-    /// Snapshot the environment as facts (files, system, installed programs).
-    fn observe(&self) -> Result<Vec<Fact>, IskinError>;
-
     /// Read a file within the workspace, truncated to `max_bytes` at a character boundary.
     fn read_file(&self, path: &str, max_bytes: usize) -> Result<String, IskinError>;
 
@@ -262,13 +258,4 @@ pub trait Environment {
 /// Action executor. Implemented by `iskin_tools`. All mutations go through here.
 pub trait ToolExecutor {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError>;
-}
-
-/// Entity-graph traversal. Implemented by `iskin_memory`.
-pub trait EntityGraph {
-    /// Entities directly related to `id` by the given relation kind.
-    fn related(&self, id: EntityId, relation: &str) -> Result<Vec<EntityId>, IskinError>;
-    /// Entities directly connected to `id` by any relation, in either
-    /// direction. Used by the selector to expand context over the graph.
-    fn neighbors(&self, id: EntityId) -> Result<Vec<EntityId>, IskinError>;
 }

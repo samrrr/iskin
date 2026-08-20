@@ -211,11 +211,6 @@ pub enum MessageVariant {
     /// No special metadata -- the transcript file index IS the compaction marker.
     Compaction { text: String },
 
-    /// One or more facts injected by the memory layer (selector).
-    /// Batched into one message so the transcript doesn't blow up with
-    /// individual fact-insertion noise.
-    Facts { items: Vec<FactItem> },
-
     /// Result of a tool execution -- ok or error.
     ///
     /// `ok: false` means the tool call was REJECTED before execution:
@@ -305,7 +300,6 @@ impl MessageVariant {
             MessageVariant::ModelMessage { .. } => "Model:",
             MessageVariant::Tool { .. } => "Tool:",
             MessageVariant::Compaction { .. } => "System:",
-            MessageVariant::Facts { .. } => "System:",
             MessageVariant::ToolResult { .. } => "Tool:",
         }
     }
@@ -330,13 +324,6 @@ impl MessageVariant {
                     text.clone()
                 }
             }
-            MessageVariant::Facts { items } => {
-                let lines: Vec<String> = items
-                    .iter()
-                    .map(|item| format!("- {}", item.content))
-                    .collect();
-                format!("RELEVANT FACTS:\n{}", lines.join("\n"))
-            }
             MessageVariant::ToolResult {
                 tool,
                 ok,
@@ -356,12 +343,6 @@ impl MessageVariant {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FactItem {
-    pub fact_id: String,
-    pub content: String,
 }
 
 // ── Pinned Data ────────────────────────────────────────────────────
@@ -593,20 +574,6 @@ impl Session {
                 MessageVariant::ModelThinking { text } => {
                     // Don't emit -- just hold for the next Assistant message.
                     pending_thinking = Some(text.clone());
-                }
-                MessageVariant::Facts { items } => {
-                    let lines: Vec<String> = items
-                        .iter()
-                        .map(|item| format!("- {}", item.content))
-                        .collect();
-                    messages.push(LlmMessage {
-                        role: LlmRole::System,
-                        content: format!("RELEVANT FACTS:\n{}", lines.join("\n")),
-                        reasoning_content: None,
-                        tool_calls: None,
-                        tool_call_id: None,
-                        name: None,
-                    });
                 }
                 MessageVariant::User { text } => {
                     messages.push(LlmMessage {

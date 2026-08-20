@@ -56,14 +56,6 @@ impl Env {
 }
 
 impl Environment for Env {
-    fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
-        // TODO: produce structured facts about the workspace -- file tree,
-        // installed programs, system info. For M1 the snapshot is empty;
-        // callers use the granular methods (read_file, list_directory, etc.)
-        // directly.
-        Ok(Vec::new())
-    }
-
     fn resolve_safe(&self, relative_path: &str) -> Result<PathBuf, IskinError> {
         let candidate = self.workspace_root.join(relative_path);
 
@@ -697,16 +689,5 @@ mod tests {
             .permissions();
         restore.set_mode(0o600);
         std::fs::set_permissions(&file_path, restore).expect("chmod 600 restore");
-    }
-
-    // ── observe ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn observe_returns_empty_for_m1() {
-        let temp_dir =
-            tempfile::TempDir::with_prefix("iskin_env_test").expect("failed to create temp dir");
-        let env = Env::new(temp_dir.path().to_path_buf());
-        let facts = env.observe().expect("observe failed");
-        assert!(facts.is_empty());
     }
 }

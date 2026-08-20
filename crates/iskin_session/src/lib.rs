@@ -2,7 +2,7 @@
 //!
 //! Owns the Session model, Transcript, persistence logic, and the
 //! SessionRegistry. Depends on iskin_types for shared domain types
-//! (SessionState, FactId, etc.).
+//! (SessionState, etc.).
 
 pub mod session;
 pub mod transcript;
@@ -10,8 +10,8 @@ pub mod transcript;
 pub use session::{
     compact_session, compact_session_with_text, compute_compaction_layout, default_compaction_text,
     persist_session_to_disk, run_one_step, session_needs_compaction, spawn_session_worker,
-    CompactionLayout, FactItem, Message, MessageVariant, PinnedData, PinnedDataKind, RunState,
-    Session, SessionConfig, SessionId, SessionKind, SessionRegistry,
+    CompactionLayout, Message, MessageVariant, PinnedData, PinnedDataKind, RunState, Session,
+    SessionConfig, SessionId, SessionKind, SessionRegistry,
 };
 pub use transcript::Transcript;
 

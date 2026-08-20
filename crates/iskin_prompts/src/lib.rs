@@ -2,7 +2,7 @@
 //!
 //! Every prompt sent to an LLM lives as a `.md` file in `src/prompts/`
 //! and is embedded into the binary via `include_str!()`.
-//! This crate is pure text: it knows nothing about facts, goals, actions
+//! This crate is pure text: it knows nothing about goals, actions
 //! as types, or LLM transports (W4). Callers format their typed data into
 //! strings and pass them in.
 //!
@@ -24,8 +24,6 @@ fn normalize_lf(raw: &str) -> String {
 
 // ===== Prompts (embedded from src/prompts/) =====
 
-pub static INGRESS_FACT_EXTRACTION: LazyLock<String> =
-    LazyLock::new(|| normalize_lf(include_str!("prompts/ingress-fact-extraction.md")));
 pub static CORE_ACTION_SELECTION: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/core-action-selection.md")));
 pub static PLANNER_PLAN_GENERATION: LazyLock<String> =
@@ -50,14 +48,7 @@ pub static STAGE_1_RANK: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-rank.md")));
 pub static STAGE_1_DIALOGUE: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-dialogue.md")));
-pub static RECORDER_CLASSIFICATION: LazyLock<String> =
-    LazyLock::new(|| normalize_lf(include_str!("prompts/recorder-classification.md")));
-
 // ===== Render functions =====
-
-pub fn render_ingress_prompt(message: &str) -> String {
-    INGRESS_FACT_EXTRACTION.replace("{message}", message)
-}
 
 pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
     CORE_ACTION_SELECTION
@@ -88,12 +79,6 @@ pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> S
          What is unclear: {unclear_summary}\n\n\
          Ask ONE question:"
     )
-}
-
-pub fn render_recorder_prompt(action_desc: &str, result_desc: &str) -> String {
-    RECORDER_CLASSIFICATION
-        .replace("{action_description}", action_desc)
-        .replace("{result_description}", result_desc)
 }
 
 // ===== SystemPrompts =====
@@ -162,24 +147,8 @@ impl SystemPrompts {
 mod tests {
     use super::*;
 
-    const ALL_PLACEHOLDER_KEYS: &[&str] = &[
-        "{message}",
-        "{goal}",
-        "{context}",
-        "{actions}",
-        "{intent}",
-        "{action_description}",
-        "{result_description}",
-    ];
-
-    #[test]
-    fn test_render_ingress_prompt() {
-        let prompt = render_ingress_prompt("I live in Saint Petersburg");
-        assert!(prompt.contains("I live in Saint Petersburg"));
-        assert!(prompt.contains("JSON array"));
-        assert!(prompt.contains("\"World\""));
-        assert!(prompt.contains("\"UserSaid\""));
-    }
+    const ALL_PLACEHOLDER_KEYS: &[&str] =
+        &["{message}", "{goal}", "{context}", "{actions}", "{intent}"];
 
     #[test]
     fn test_render_core_prompt() {
@@ -214,21 +183,11 @@ mod tests {
     }
 
     #[test]
-    fn test_render_recorder_prompt() {
-        let prompt = render_recorder_prompt("read /etc/hosts", "file contained 3 host entries");
-        assert!(prompt.contains("Action: read /etc/hosts"));
-        assert!(prompt.contains("Result: file contained 3 host entries"));
-        assert!(prompt.contains("worth_remembering"));
-    }
-
-    #[test]
     fn test_all_placeholders_replaced() {
         let rendered_prompts = [
-            render_ingress_prompt("some message"),
             render_core_prompt("some goal", "some context", "some actions"),
             render_planner_prompt("some intent"),
             render_intent_decomposition_prompt("some conversation"),
-            render_recorder_prompt("some action", "some result"),
         ];
         for prompt in &rendered_prompts {
             for placeholder_key in ALL_PLACEHOLDER_KEYS {
@@ -245,14 +204,12 @@ mod tests {
         // Every prompt must contain these -- enforced at build time.
         // If a prompt is missing one, this test fails and CI blocks the PR.
         let prompts: &[(&str, &str)] = &[
-            ("INGRESS_FACT_EXTRACTION", INGRESS_FACT_EXTRACTION.as_str()),
             ("CORE_ACTION_SELECTION", CORE_ACTION_SELECTION.as_str()),
             ("PLANNER_PLAN_GENERATION", PLANNER_PLAN_GENERATION.as_str()),
             ("INTENT_DECOMPOSITION", INTENT_DECOMPOSITION.as_str()),
             ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT.as_str()),
             ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY.as_str()),
             ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT.as_str()),
-            ("RECORDER_CLASSIFICATION", RECORDER_CLASSIFICATION.as_str()),
         ];
 
         const MANDATORY: &[&str] = &["{workspace_dir}", "{storage_dir}"];

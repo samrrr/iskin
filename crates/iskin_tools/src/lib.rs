@@ -3,7 +3,7 @@
 //! Executes `Action` variants produced by the LLM transition. All
 //! world-mutating code and its safety policy live here.
 //!
-//! W4: tools executes, does NOT observe. Filesystem reads go through
+//! W4: tools executes. Filesystem reads go through
 //! `iskin_env::Environment`, not through raw `std::fs`.
 //!
 //! The `tools` submodule defines the LLM-facing Tool catalog:
@@ -432,9 +432,6 @@ mod tests {
     }
 
     impl Environment for MockEnvironment {
-        fn observe(&self) -> Result<Vec<iskin_types::Fact>, IskinError> {
-            Ok(Vec::new())
-        }
         fn read_file(&self, path: &str, _max_bytes: usize) -> Result<String, IskinError> {
             self.files
                 .get(path)

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use iskin_types::config::Limits;
-use iskin_types::traits::{EntityGraph, LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
+use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{Action, ActionResult, IskinError};
 
 pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"read": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
@@ -83,26 +83,6 @@ impl ToolExecutor for MockToolExecutor {
     fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
         self.calls.push(action.clone());
         Ok(ActionResult::Read(String::new()))
-    }
-}
-
-/// Entity graph that returns no neighbors for any query.
-pub(crate) struct MockEntityGraph;
-
-impl EntityGraph for MockEntityGraph {
-    fn related(
-        &self,
-        _id: iskin_types::EntityId,
-        _relation: &str,
-    ) -> Result<Vec<iskin_types::EntityId>, IskinError> {
-        Ok(Vec::new())
-    }
-
-    fn neighbors(
-        &self,
-        _id: iskin_types::EntityId,
-    ) -> Result<Vec<iskin_types::EntityId>, IskinError> {
-        Ok(Vec::new())
     }
 }
 
