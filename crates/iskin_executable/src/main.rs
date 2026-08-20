@@ -4,6 +4,10 @@
 //! envelope protocol). Stage machine drives the planning pipeline
 //! across stages 0-5.
 
+// The CLI intentionally prints startup errors and the server URL directly
+// to the terminal (this is the primary user-facing output channel).
+#![allow(clippy::print_stderr, clippy::print_stdout)]
+
 use iskin::api;
 
 use std::sync::{Arc, Mutex};

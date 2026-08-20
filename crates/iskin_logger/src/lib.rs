@@ -12,6 +12,10 @@
 //! log!(Level::Error, "cannot open {}: {}", path, err);
 //! ```
 
+// The logger's last-resort fallback writes straight to stderr when it
+// cannot write to its own log file (avoids recursive failure).
+#![allow(clippy::print_stderr)]
+
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};

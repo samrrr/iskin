@@ -1,5 +1,10 @@
 // Integration test: unwrap/expect is idiomatic here (a failing test should panic).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stderr,
+    clippy::print_stdout
+)]
 
 //! Integration test: full Stage 0 dialogue flow with real LLM.
 //!
