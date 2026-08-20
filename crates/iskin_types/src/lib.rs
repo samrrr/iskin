@@ -12,7 +12,7 @@ pub mod stream;
 pub mod tool;
 pub mod traits;
 
-pub use action::{Action, ActionResult, ActionTier, Transition};
+pub use action::{Action, ActionResult, ActionTier};
 pub use config::{FoldersConfig, LayerSettings, Limits, ThinkingLevel};
 pub use env::{FileEntry, FileMetadata};
 pub use goal::{Goal, GoalId};

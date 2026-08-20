@@ -9,10 +9,6 @@ use iskin_types::config::Limits;
 use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
 use iskin_types::{Action, ActionResult, IskinError};
 
-pub(crate) const VALID_READ_FILE_JSON: &str = r#"{"action": {"read": {"path": "/tmp/test.txt"}}, "expected_state": "File /tmp/test.txt is readable"}"#;
-
-pub(crate) const VALID_WRITE_FILE_JSON: &str = r#"{"action": {"write": {"path": "/tmp/out.txt", "content": "hello"}}, "expected_state": "File /tmp/out.txt contains hello"}"#;
-
 /// LLM caller that returns a fixed text response.
 pub(crate) struct MockLlmCaller {
     response: String,

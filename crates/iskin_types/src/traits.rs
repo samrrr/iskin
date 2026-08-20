@@ -187,7 +187,7 @@ impl LlmRequest {
     }
 }
 
-/// Raw LLM response. Typed parsing (into `Transition` etc.) happens upstream.
+/// Raw LLM response. Typed parsing (into tool calls / actions) happens upstream.
 #[derive(Debug, Clone, Default)]
 pub struct LlmResponse {
     pub text: String,

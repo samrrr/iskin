@@ -1,4 +1,4 @@
-//! Actions, their results, and typed state transitions (L4).
+//! Actions and their results (L4).
 
 use std::path::PathBuf;
 
@@ -169,15 +169,6 @@ impl ActionResult {
             }
         }
     }
-}
-
-/// LLM output as a typed state transition: chosen action + expected new state.
-/// The expected state enables verification by monitors (expected vs. actual).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Transition {
-    pub action: Action,
-    /// What the world should look like after the action succeeds.
-    pub expected_state: String,
 }
 
 #[cfg(test)]
