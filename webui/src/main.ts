@@ -204,7 +204,15 @@ function renderTranscript(view: SessionView, entry: TranscriptEntry): void {
 function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
   LOG("apply transcript:", view.id, entries.length, "entries");
 
-  // Skip if unchanged — preserves user selection and scroll position.
+  // If the transcript shrank (compaction dropped old messages), the
+  // append-only diff below would leave stale DOM behind — wipe and re-render.
+  if (entries.length < view.entries.length) {
+    LOG("transcript shrank — full re-render");
+    view.entries = [];
+    view.container.innerHTML = "";
+    view.transcriptContainer.innerHTML = "";
+  }
+
   const prevCount = view.entries.length;
   if (prevCount === entries.length) {
     LOG("transcript unchanged, skipping render");
