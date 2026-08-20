@@ -104,7 +104,7 @@ macro_rules! log {
 /// Emit a log entry. Called by the `log!` macro -- you can also call it
 /// directly when the format string is built by the caller.
 ///
-/// Format: `[SEC.MSEC] [THREAD] [FILE:LINE] [LEVEL] "MESSAGE"\n`
+/// Format: `[YYYY-MM-DD HH:MM:SS.mmm] [THREAD] [FILE:LINE] [LEVEL] "MESSAGE"\n`
 pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
     let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration,
@@ -117,9 +117,8 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
     };
 
     let entry = format!(
-        "[{}.{:03}] [{}] [{}:{}] [{level}] \"{message}\"\n",
-        timestamp.as_secs(),
-        timestamp.subsec_millis(),
+        "[{}] [{}] [{}:{}] [{level}] \"{message}\"\n",
+        format_timestamp(timestamp.as_secs(), timestamp.subsec_millis()),
         thread,
         file,
         line,
@@ -265,19 +264,33 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Render UTC calendar date+time from epoch seconds as `YYYY-MM-DD_HH-MM-SS`.
-///
-/// Second precision, no colons (colons are illegal in file names on Windows).
-fn format_log_name(epoch_secs: u64) -> String {
+/// Split epoch seconds into UTC calendar components: year, month, day,
+/// hour, minute, second.
+fn civil_components(epoch_secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     let days = (epoch_secs / SECONDS_PER_DAY) as i64;
     let seconds_of_day = epoch_secs % SECONDS_PER_DAY;
 
     let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3600;
-    let minute = (seconds_of_day % 3600) / 60;
-    let second = seconds_of_day % 60;
+    let hour = (seconds_of_day / 3600) as u32;
+    let minute = ((seconds_of_day % 3600) / 60) as u32;
+    let second = (seconds_of_day % 60) as u32;
 
+    (year, month, day, hour, minute, second)
+}
+
+/// Render UTC calendar date+time from epoch seconds as `YYYY-MM-DD_HH-MM-SS`.
+///
+/// Second precision, no colons (colons are illegal in file names on Windows).
+fn format_log_name(epoch_secs: u64) -> String {
+    let (year, month, day, hour, minute, second) = civil_components(epoch_secs);
     format!("{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}")
+}
+
+/// Render UTC calendar date+time from epoch seconds and milliseconds as
+/// `YYYY-MM-DD HH:MM:SS.mmm` -- the human-readable log-entry timestamp.
+fn format_timestamp(epoch_secs: u64, millis: u32) -> String {
+    let (year, month, day, hour, minute, second) = civil_components(epoch_secs);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03}")
 }
 
 /// Convert days since the Unix epoch to a proleptic Gregorian calendar date.
@@ -426,6 +439,15 @@ mod tests {
     #[test]
     fn format_log_name_day_after_leap_day() {
         assert_eq!(format_log_name(951_868_800), "2000-03-01_00-00-00");
+    }
+
+    #[test]
+    fn format_timestamp_readable_utc() {
+        // 2000-02-29 00:00:00.123 UTC.
+        assert_eq!(
+            format_timestamp(951_782_400, 123),
+            "2000-02-29 00:00:00.123"
+        );
     }
 
     #[test]
