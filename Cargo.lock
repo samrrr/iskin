@@ -725,6 +725,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
+ "iskin_executable",
  "iskin_llm",
  "iskin_logger",
  "iskin_session",

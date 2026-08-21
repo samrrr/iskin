@@ -148,7 +148,7 @@ impl Stage for Stage0 {
             // Persist immediately so list_sessions() can find it on disk.
             iskin_logger::log!(
                 iskin_logger::Level::Debug,
-                "[stage0] session created: dialogue"
+                "[stage0] session created: stage0_dialogue"
             );
             let storage = iskin_config::storage_path();
             {
