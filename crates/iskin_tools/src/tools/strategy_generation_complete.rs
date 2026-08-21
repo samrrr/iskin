@@ -9,6 +9,7 @@ use iskin_types::tool::{Tool, ToolHandler, ToolOutput};
 /// (with the specific problem) so it can fix the files and retry.
 pub type ValidationFn = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
+#[must_use]
 pub fn definition(validate: ValidationFn) -> Tool {
     Tool {
         name: "strategy_generation_complete".into(),

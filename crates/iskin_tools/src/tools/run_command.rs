@@ -11,6 +11,7 @@ use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutpu
 /// Maximum characters of stdout returned by a single run_command.
 const MAX_CHARS: usize = 5000;
 
+#[must_use]
 pub fn definition() -> Tool {
     Tool {
         name: "run_command".into(),

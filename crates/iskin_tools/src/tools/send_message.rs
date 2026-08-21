@@ -4,6 +4,7 @@ use iskin_types::tool::{ArgumentKind, Tool, ToolArgument};
 
 use super::noop::NoopHandler;
 
+#[must_use]
 pub fn definition() -> Tool {
     Tool {
         name: "send_message".into(),

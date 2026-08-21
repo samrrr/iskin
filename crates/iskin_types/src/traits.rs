@@ -164,6 +164,7 @@ impl LlmRequest {
     /// so the transport falls back to the injected [`LayerSettings`]; any of
     /// these can be overridden per-call. Suitable for tests and callers that
     /// don't need per-call parameter control.
+    #[must_use]
     pub fn from_prompt(prompt: String) -> Self {
         Self {
             messages: vec![LlmMessage {

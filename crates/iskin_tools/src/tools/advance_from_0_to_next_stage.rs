@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use iskin_types::tool::{Tool, ToolHandler, ToolOutput};
 
+#[must_use]
 pub fn definition() -> Tool {
     Tool {
         name: "advance_from_0_to_next_stage".into(),

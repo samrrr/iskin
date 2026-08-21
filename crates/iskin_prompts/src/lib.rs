@@ -65,6 +65,7 @@ pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
     INTENT_DECOMPOSITION.replace("{message}", conversation)
 }
 
+#[must_use]
 pub fn render_assessment_prompt(history: &str, current_message: &str) -> String {
     format!(
         "Conversation history:\n{history}\n\n\
@@ -73,6 +74,7 @@ pub fn render_assessment_prompt(history: &str, current_message: &str) -> String 
     )
 }
 
+#[must_use]
 pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> String {
     format!(
         "User said: {original_message}\n\n\

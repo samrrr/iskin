@@ -75,6 +75,7 @@ impl Action {
     /// Return the base tier of this action. The final tier may be upgraded
     /// by the [`ToolExecutor`] (e.g. a `Write` whose resolved path
     /// escapes the workspace root becomes `DestructiveSuspicious`).
+    #[must_use]
     pub fn tier(&self) -> ActionTier {
         match self {
             Action::Read { .. }
@@ -135,6 +136,7 @@ pub enum ActionResult {
 
 impl ActionResult {
     /// Whether the action completed successfully.
+    #[must_use]
     pub fn is_success(&self) -> bool {
         match self {
             Self::Read(_) | Self::Write(_) | Self::Edit(_) | Self::Delete => true,
@@ -146,6 +148,7 @@ impl ActionResult {
     }
 
     /// Human-readable summary of the result for logging and recording.
+    #[must_use]
     pub fn summary(&self) -> String {
         match self {
             Self::Read(content) => content.clone(),

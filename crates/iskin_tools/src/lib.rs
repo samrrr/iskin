@@ -76,6 +76,7 @@ pub struct ToolExecutorImpl {
 }
 
 impl ToolExecutorImpl {
+    #[must_use]
     pub fn new(env: Box<dyn Environment + Send>, allow_shell_commands: bool) -> Self {
         ToolExecutorImpl {
             env,
@@ -85,6 +86,7 @@ impl ToolExecutorImpl {
     }
 
     #[cfg(test)]
+    #[must_use]
     pub fn new_with_bypass(env: Box<dyn Environment + Send>, allow_shell_commands: bool) -> Self {
         ToolExecutorImpl {
             env,

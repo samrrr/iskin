@@ -19,6 +19,7 @@ impl Transcript {
     ///
     /// Pinned context → System. ModelThinking → skipped, propagated as
     /// reasoning_content to the next Assistant message.
+    #[must_use]
     pub fn to_llm_messages(&self) -> Vec<iskin_types::LlmMessage> {
         use iskin_types::traits::{LlmMessage, LlmRole};
         let mut messages: Vec<LlmMessage> = Vec::new();
@@ -106,6 +107,7 @@ impl Transcript {
     }
 
     /// Render the transcript as a prompt for the LLM -- compacted from the top if needed.
+    #[must_use]
     pub fn render_for_llm(&self, max_tokens: usize) -> String {
         let mut lines: Vec<String> = Vec::new();
 
@@ -157,6 +159,7 @@ impl Transcript {
     }
 
     /// Last N bytes of the transcript -- for the FactFeed query LLM.
+    #[must_use]
     pub fn tail(&self, bytes: usize) -> String {
         let full = self.render_for_llm(usize::MAX);
         if full.len() <= bytes {

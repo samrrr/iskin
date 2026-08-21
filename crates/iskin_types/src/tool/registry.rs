@@ -14,6 +14,7 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
@@ -36,6 +37,7 @@ impl ToolRegistry {
     }
 
     /// Look up a tool by name.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Tool> {
         self.tools.get(name)
     }
@@ -46,6 +48,7 @@ impl ToolRegistry {
     }
 
     /// Convenience: all registered tool names.
+    #[must_use]
     pub fn tool_names(&self) -> Vec<&str> {
         self.tools.keys().map(|s| s.as_str()).collect()
     }
@@ -58,6 +61,7 @@ impl ToolRegistry {
     /// Convert all registered tools to OpenAI-compatible function descriptors.
     /// Returns a `Vec<serde_json::Value>` suitable for the `tools` field
     /// in a chat completion request.
+    #[must_use]
     pub fn to_openai_tools(&self) -> Vec<serde_json::Value> {
         self.tools
             .values()
@@ -183,6 +187,7 @@ impl ToolRegistry {
     ///
     /// One line per tool in the format:
     /// `tool_name { arg: Type, opt_arg?: Type } -- description`
+    #[must_use]
     pub fn format_for_llm(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         for tool in self.tools.values() {

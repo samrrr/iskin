@@ -21,6 +21,7 @@ pub mod write;
 use iskin_types::tool::ToolRegistry;
 
 /// Basic tools available to every session.
+#[must_use]
 pub fn base_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(read::definition());
@@ -32,6 +33,7 @@ pub fn base_toolset() -> ToolRegistry {
 }
 
 /// Tools for the Stage 0 conversation/dialogue session.
+#[must_use]
 pub fn conversation_toolset() -> ToolRegistry {
     let mut reg = base_toolset();
     reg.register(advance_from_0_to_next_stage::definition());
@@ -39,6 +41,7 @@ pub fn conversation_toolset() -> ToolRegistry {
 }
 
 /// Tools for the implementation session.
+#[must_use]
 pub fn impl_toolset() -> ToolRegistry {
     let mut reg = base_toolset();
     reg.register(implementation_complete::definition());
@@ -46,6 +49,7 @@ pub fn impl_toolset() -> ToolRegistry {
 }
 
 /// Tools for the main orchestrator session.
+#[must_use]
 pub fn main_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(send_message::definition());

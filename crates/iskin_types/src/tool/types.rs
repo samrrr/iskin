@@ -127,6 +127,7 @@ pub enum ArgumentKind {
 
 impl ArgumentKind {
     /// Human-readable name used in error messages.
+    #[must_use]
     pub fn type_name(&self) -> &'static str {
         match self {
             ArgumentKind::String => "a string",
@@ -139,6 +140,7 @@ impl ArgumentKind {
     }
 
     /// Check whether `value` matches this kind's JSON type.
+    #[must_use]
     pub fn matches(&self, value: &serde_json::Value) -> bool {
         match self {
             ArgumentKind::String | ArgumentKind::Path => value.is_string(),
@@ -172,6 +174,7 @@ pub(crate) fn is_integer(value: &serde_json::Value) -> bool {
 impl Tool {
     /// Convert this tool definition to an OpenAI-compatible function
     /// descriptor for the `tools` array in a chat completion request.
+    #[must_use]
     pub fn to_openai_function(&self) -> serde_json::Value {
         let mut properties = serde_json::Map::new();
         let mut required = Vec::new();
@@ -235,6 +238,7 @@ impl SessionKind {
     pub fn new(kind: impl Into<String>) -> Self {
         Self(kind.into())
     }
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

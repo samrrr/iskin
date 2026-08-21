@@ -169,6 +169,7 @@ impl DeepSeekClient {
 
     /// Override the base URL for the DeepSeek API.
     /// Useful for tests that run a mock API server.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -176,6 +177,7 @@ impl DeepSeekClient {
 
     /// Set an optional channel for API interaction log entries.
     /// One-line summaries are sent after each request (success or failure).
+    #[must_use]
     pub fn with_log_sender(mut self, sender: mpsc::UnboundedSender<String>) -> Self {
         self.log_sender = Some(sender);
         self

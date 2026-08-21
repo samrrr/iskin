@@ -10,6 +10,7 @@ use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutpu
 /// Maximum characters returned by a single read. Larger files are truncated.
 const MAX_CHARS: usize = 5000;
 
+#[must_use]
 pub fn definition() -> Tool {
     Tool {
         name: "read".into(),

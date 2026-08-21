@@ -32,6 +32,7 @@ impl Env {
     /// The root is canonicalized eagerly. If canonicalization fails (e.g. the
     /// path does not exist yet), the raw path is kept as-is and individual
     /// operations will produce clear IO errors.
+    #[must_use]
     pub fn new(workspace_root: PathBuf) -> Self {
         let resolved_root = workspace_root
             .canonicalize()
@@ -49,6 +50,7 @@ impl Env {
     /// # Panics
     ///
     /// Panics if [`iskin_config::set_workspace_path`] has not been called yet.
+    #[must_use]
     pub fn new_default() -> Self {
         let project_dir = iskin_config::workspace_path().clone();
         Self::new(project_dir)

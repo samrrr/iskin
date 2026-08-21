@@ -70,6 +70,7 @@ impl LayerSettings {
     /// Deterministic settings for unit tests: cheapest model, no thinking,
     /// temperature 0. Not a `Default` impl on purpose -- production code must
     /// take settings from the config file, not from a silent default (P17).
+    #[must_use]
     pub fn test_default() -> Self {
         Self {
             model: "deepseek-chat".to_string(),
@@ -110,6 +111,7 @@ pub struct Limits {
 impl Limits {
     /// Deterministic limits for unit tests. See
     /// [`LayerSettings::test_default`] for why this is not a `Default` impl.
+    #[must_use]
     pub fn test_default() -> Self {
         Self {
             max_context_facts: 50,

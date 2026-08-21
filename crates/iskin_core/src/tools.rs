@@ -11,6 +11,7 @@ use iskin_tools::tools as t;
 use iskin_types::tool::ToolRegistry;
 
 /// Tools for the Stage 1 strategy selection dialogue session.
+#[must_use]
 pub fn stage1_dialogue_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
@@ -23,6 +24,7 @@ pub fn stage1_dialogue_toolset() -> ToolRegistry {
 }
 
 /// Tools for a Stage 1 strategy generation session.
+#[must_use]
 pub fn strategy_generation_toolset(
     validate: t::strategy_generation_complete::ValidationFn,
 ) -> ToolRegistry {

@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use iskin_types::tool::{ArgumentKind, Tool, ToolArgument, ToolHandler, ToolOutput};
 
+#[must_use]
 pub fn definition() -> Tool {
     Tool {
         name: "write".into(),

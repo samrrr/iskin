@@ -43,6 +43,7 @@ impl SessionKind {
     pub fn new(kind: impl Into<String>) -> Self {
         Self(kind.into())
     }
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -159,6 +160,7 @@ pub struct Message {
 }
 
 impl Message {
+    #[must_use]
     pub fn new(index: u64, variant: MessageVariant) -> Self {
         Self {
             index,
@@ -168,6 +170,7 @@ impl Message {
     }
 
     /// Render the message for the LLM prompt -- role prefix + content.
+    #[must_use]
     pub fn render(&self) -> String {
         let prefix = self.variant.role_prefix();
         let body = self.variant.body();
@@ -262,6 +265,7 @@ impl MessageVariant {
     }
 
     /// Convenience: ToolResult with should_stop.
+    #[must_use]
     pub fn tool_result(tool: &str, ok: bool, output: &str, should_stop: bool) -> Self {
         MessageVariant::ToolResult {
             tool: tool.to_string(),
@@ -274,6 +278,7 @@ impl MessageVariant {
     }
 
     /// Convenience: ToolResult with tool_call_id and should_stop.
+    #[must_use]
     pub fn tool_result_with_id(
         tool: &str,
         ok: bool,
@@ -292,6 +297,7 @@ impl MessageVariant {
     }
 
     /// Role tag used in LLM prompt rendering.
+    #[must_use]
     pub fn role_prefix(&self) -> &'static str {
         match self {
             MessageVariant::System { .. } => "System:",
@@ -306,6 +312,7 @@ impl MessageVariant {
     }
 
     /// Body text for LLM prompt rendering.
+    #[must_use]
     pub fn body(&self) -> String {
         match self {
             MessageVariant::System { text }
@@ -369,6 +376,7 @@ impl Session {
     ///
     /// The system prompt is empty and must be set separately.
     /// `next_message_index` starts at 0; `transcript_file_index` starts at 0.
+    #[must_use]
     pub fn new(id: SessionId, kind: SessionKind, state: SessionState) -> Self {
         Self {
             id,
@@ -390,6 +398,7 @@ impl Session {
 
     /// Build a [`Session`] from a [`Transcript`], inferring the session kind
     /// from the stream id prefix.
+    #[must_use]
     pub fn from_transcript(stream_id: &str, transcript: &Transcript) -> Self {
         let kind = if stream_id == "conversation" {
             SessionKind::new(SessionKind::CONVERSATION)
@@ -753,6 +762,7 @@ pub fn compute_compaction_layout(session: &Session, keep_recent_tokens: usize) -
 /// Generate the default deterministic compaction summary text.
 /// Used when LLM-generated summary is unavailable (registry compaction,
 /// tests, or LLM call failure).
+#[must_use]
 pub fn default_compaction_text(layout: &CompactionLayout) -> String {
     if layout.compacted_count == 0 {
         "session start".to_string()
@@ -877,6 +887,7 @@ pub struct SessionRegistry {
 }
 
 impl SessionRegistry {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             sessions: std::sync::Mutex::new(HashMap::new()),
@@ -1182,6 +1193,7 @@ impl SessionRegistry {
 // ── Persistence helpers ─────────────────────────────────────────────
 
 /// Build the on-disk directory for a session: `{base_path}/sessions/{id}`.
+#[must_use]
 pub fn session_dir(base_path: &Path, session_id: &str) -> PathBuf {
     base_path.join("sessions").join(session_id)
 }
@@ -1246,6 +1258,7 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
 /// Expand `{TOOLS}` placeholder in a prompt template by removing it.
 /// With function calling, tools are sent through the API `tools` array,
 /// so the prompt only needs the placeholder removed.
+#[must_use]
 pub fn expand_tools(template: &str) -> String {
     template.replace("{TOOLS}", "")
 }

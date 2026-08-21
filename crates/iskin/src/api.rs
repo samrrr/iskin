@@ -52,6 +52,7 @@ pub struct AppState {
 
 // ── Spawn ───────────────────────────────────────────────────────────────────
 
+#[must_use]
 pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
     let (inbound_tx, inbound_rx) = mpsc::channel(CHANNEL_BUFFER);
 
