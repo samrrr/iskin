@@ -24,6 +24,7 @@ edition = "2021"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_crate_dependencies = "warn"
+unused_mut = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -36,7 +37,9 @@ must_use_candidate = "warn"
 shadow_reuse = "deny"
 shadow_same = "deny"
 shadow_unrelated = "deny"
-redundant_clone = "warn"
+redundant_clone = "deny"
+needless_lifetimes = "deny"
+doc_lazy_continuation = "deny"
 
 [workspace.dependencies]
 axum = { version = "0.8", features = ["ws"] }

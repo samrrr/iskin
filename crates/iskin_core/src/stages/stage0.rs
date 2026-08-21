@@ -88,7 +88,7 @@ impl Stage0 {
         // set the advance signal to transition to Stage 1.
         // plan.md is NOT written by the stage -- it is the implementer's
         // responsibility in Stage 4 to persist the final plan if needed.
-        let advance = advance_signal.clone();
+        let advance = advance_signal;
         let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
             if name == "advance_from_0_to_next_stage" {
                 *advance.lock().expect_log("advance_signal poisoned") =

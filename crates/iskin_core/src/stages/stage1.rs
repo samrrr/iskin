@@ -192,7 +192,7 @@ fn heading_level(line: &str) -> Option<u8> {
 /// Parse a plan-item heading like "3. Do the thing", requiring the number
 /// to equal `expected` (1-based). Returns the step text, or a specific error
 /// describing the mismatch.
-fn parse_numbered_plan_item<'a>(content: &'a str, expected: usize) -> Result<&'a str, String> {
+fn parse_numbered_plan_item(content: &str, expected: usize) -> Result<&str, String> {
     let digits = content.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 {
         return Err(format!(

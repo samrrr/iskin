@@ -95,6 +95,7 @@ pub struct RunState {
 ///   - ~10-20ms during `persist_session_to_disk` (serde serialization + fs
 ///     write), so readers are blocked for that time on each persist;
 ///   - microseconds everywhere else (snapshot/clone, push a message).
+///
 /// The LLM call itself runs WITHOUT the session lock held.
 pub struct Session {
     pub id: SessionId,
@@ -1805,7 +1806,7 @@ mod tests {
         assert!(data_dir.join("sessions").join("to-archive").is_dir());
 
         // Load into registry.
-        let mut registry = SessionRegistry::load_from_disk(data_dir).expect("load");
+        let registry = SessionRegistry::load_from_disk(data_dir).expect("load");
         assert_eq!(registry.len(), 1);
 
         // Archive.

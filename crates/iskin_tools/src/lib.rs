@@ -154,7 +154,7 @@ impl ToolExecutorImpl {
         let original = std::fs::read_to_string(&resolved).map_err(|error| {
             IskinError::Tool(format!("cannot read file '{path}' for edit: {error}"))
         })?;
-        let mut modified = original.clone();
+        let mut modified = original;
         let mut edit_count = 0u32;
         for edit in edits {
             let occurrences = modified.matches(&edit.old_text).count();

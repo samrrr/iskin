@@ -1145,7 +1145,7 @@ mod tests {
                 }
             }
         }]);
-        let tools_vec: Vec<serde_json::Value> = serde_json::from_value(tools.clone()).unwrap();
+        let tools_vec: Vec<serde_json::Value> = serde_json::from_value(tools).unwrap();
         let request = LlmRequest {
             messages: vec![LlmMessage::system("You are helpful.")],
             tools: Some(tools_vec),
