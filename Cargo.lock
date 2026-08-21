@@ -720,22 +720,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "integration-test"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "iskin_llm",
- "iskin_logger",
- "iskin_session",
- "iskin_types",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.26.2",
-]
-
-[[package]]
 name = "integration-test-with-llm"
 version = "0.1.0"
 dependencies = [
@@ -810,6 +794,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "futures-util",
  "iskin",
  "iskin_config",
  "iskin_core",
@@ -823,6 +808,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.26.2",
 ]
 
 [[package]]

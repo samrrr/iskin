@@ -125,12 +125,13 @@ canonical description and exact commands.
 | 3 | Integration (LLM) | Yes | **ONLY Nikita** |
 
 Command mapping:
-- CI: `cargo test --lib && cargo test -p integration-test` (types 1 + 2)
-- Nikita: `cargo test --lib && cargo test -p integration-test && cargo test -p integration-test-with-llm -- --ignored` (types 1 + 2 + 3)
+- CI: `cargo test --lib && cargo test -p iskin_executable -p iskin_logger` (types 1 + 2)
+- Nikita: `cargo test --lib && cargo test -p iskin_executable -p iskin_logger && cargo test -p integration-test-with-llm -- --ignored` (types 1 + 2 + 3)
 
 Unit test rule: must not write to project directories (`storage/`, `data/`,
 `iskin_config::storage_path()`). Writing to disk means it's an integration
-test — move to `integration-test`. `tempfile::TempDir` is fine (auto-cleans,
+test — move to the crate's `tests/` dir (`iskin_executable` for binary-spawning
+tests, `iskin_logger` for logger tests). `tempfile::TempDir` is fine (auto-cleans,
 never touches project state).
 
 ### TR2 — No Silent Exits, Even in Hopeless Paths

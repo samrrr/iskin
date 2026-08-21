@@ -14,8 +14,9 @@ no I/O except temp files when the code under test IS filesystem logic
 
 **Rule: unit tests must not write to project directories.** If a test
 creates files in `storage/`, `data/`, or any path resolved through
-`iskin_config::storage_path()` — it is NOT a unit test. Move it to
-`integration-test`.
+`iskin_config::storage_path()` — it is NOT a unit test. Move it to the
+crate's `tests/` dir (`iskin_executable` for binary-spawning tests,
+`iskin_logger` for logger tests).
 
 `tempfile::TempDir` is acceptable because it auto-cleans and never
 touches project state.
@@ -28,7 +29,7 @@ Examples:
 ## Type 2 — Integration tests (no LLM)
 
 ```bash
-cargo test -p integration-test
+cargo test -p iskin_executable -p iskin_logger
 ```
 
 Starts the real `iskin` binary, connects via WebSocket, and verifies:
@@ -66,7 +67,7 @@ Examples:
 | Type | Command | Needs key | CI |
 |---|---|---|---|
 | 1 — Unit | `cargo test --lib` | No | ✅ |
-| 2 — Integration (no LLM) | `cargo test -p integration-test` | No | ✅ |
+| 2 — Integration (no LLM) | `cargo test -p iskin_executable -p iskin_logger` | No | ✅ |
 | 3 — Integration (LLM) | `cargo test -p integration-test-with-llm -- --ignored` | Yes | ❌ |
 
 ## Batch files (Windows)

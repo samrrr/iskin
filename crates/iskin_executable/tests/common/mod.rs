@@ -31,54 +31,11 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Locate the compiled `iskin` binary.
 ///
-/// Tries `CARGO_BIN_EXE_iskin` first (set when the test crate is run
-/// via `cargo test` in a crate that depends on the `iskin` binary).
-/// Falls back to `<workspace>/target/<profile>/iskin`.
-///
-/// # Panics
-///
-/// Panics if the binary cannot be found.
+/// These tests live in the `iskin_executable` package (same package as the
+/// `iskin` binary), so cargo sets `CARGO_BIN_EXE_iskin` at compile time and
+/// builds the binary automatically before running the tests.
 pub fn iskin_binary() -> PathBuf {
-    // First try the env var (works from within the iskin crate).
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_iskin") {
-        let p = PathBuf::from(&path);
-        if p.exists() {
-            return p;
-        }
-    }
-
-    // Fall back: compute from workspace target directory.
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // Crate is at crates/integration-test, workspace root is 2 levels up.
-    let workspace = manifest
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root");
-
-    let exe_name = format!("iskin{}", std::env::consts::EXE_SUFFIX);
-
-    let candidates = [
-        workspace.join("target").join(profile).join(&exe_name),
-        PathBuf::from("./target").join(profile).join(&exe_name),
-    ];
-
-    for candidate in &candidates {
-        if candidate.exists() {
-            return candidate.clone();
-        }
-    }
-
-    panic!(
-        "iskin binary not found. Tried:\n  {}\n  {}\n\
-         (hint: run `cargo build --bin iskin` first)",
-        candidates[0].display(),
-        candidates[1].display()
-    )
+    PathBuf::from(env!("CARGO_BIN_EXE_iskin"))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

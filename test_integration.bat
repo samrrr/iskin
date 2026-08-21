@@ -6,15 +6,7 @@ echo.
 echo Integration tests that do NOT call the real LLM.
 echo Includes smoke test, mock LLM flow, persistence, retry.
 echo.
-echo Building iskin binary first (integration tests spawn it as a subprocess)...
-cargo build -p iskin_executable
-if %ERRORLEVEL% NEQ 0 (
-    echo BUILD FAILED
-    pause
-    exit /b 1
-)
-echo.
-cargo test -p integration-test -p iskin_session -p iskin_llm --tests
+cargo test -p iskin_executable -p iskin_session -p iskin_llm -p iskin_logger --tests
 if %ERRORLEVEL% NEQ 0 (
     echo INTEGRATION TESTS FAILED
     pause

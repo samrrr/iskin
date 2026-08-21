@@ -17,7 +17,7 @@ cargo build --workspace
 
 # Test (units + integration, no LLM)
 cargo test --lib
-cargo test -p integration-test
+cargo test -p iskin_executable -p iskin_logger
 
 # See docs/testing.md for all three test types.
 
