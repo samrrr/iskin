@@ -600,6 +600,10 @@ async fn review_and_fix_one(
                 let fix_system = fix_prompt
                     .replace("{STRATEGY}", &strategy.to_markdown())
                     .replace("{ISSUES}", &format!("- {}", issues_text));
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] fix #{plan_index} round {round}: applying"
+                );
                 let fix_request = LlmRequest {
                     messages: vec![
                         LlmMessage::system(&fix_system),
@@ -619,6 +623,10 @@ async fn review_and_fix_one(
                     Ok(fix_response) => match parse_strategy(&fix_response.text) {
                         Ok(fixed) => {
                             strategy = fixed;
+                            iskin_logger::log!(
+                                iskin_logger::Level::Info,
+                                "[stage1] fix #{plan_index} round {round}: applied"
+                            );
                         }
                         Err(parse_error) => {
                             iskin_logger::log!(
@@ -648,7 +656,13 @@ async fn review_and_fix_one(
                             };
                             match llm.call(retry_request).await {
                                 Ok(retry_response) => match parse_strategy(&retry_response.text) {
-                                    Ok(fixed) => strategy = fixed,
+                                    Ok(fixed) => {
+                                        strategy = fixed;
+                                        iskin_logger::log!(
+                                            iskin_logger::Level::Info,
+                                            "[stage1] fix #{plan_index} round {round}: applied (after retry)"
+                                        );
+                                    }
                                     Err(retry_error) => {
                                         iskin_logger::log!(
                                                 iskin_logger::Level::Warning,
