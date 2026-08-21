@@ -14,7 +14,6 @@ tempfile = "3"
 [dev-dependencies]
 axum.workspace = true
 futures-util.workspace = true
-iskin_executable = { path = "../iskin_executable" }
 serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
