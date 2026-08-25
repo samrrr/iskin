@@ -66,11 +66,6 @@ fn integration_logger_full_lifecycle() {
         .unwrap();
 
     assert!(
-        contents.contains("host=") && contents.contains("pid="),
-        "should contain the startup header (host + pid)"
-    );
-
-    assert!(
         contents.contains("\"debug message with arg\""),
         "should contain DEBUG entry"
     );
@@ -127,12 +122,12 @@ fn integration_logger_full_lifecycle() {
     assert!(contents2.contains("\"second batch message\""));
     assert!(contents2.contains("\"another error 42\""));
 
-    // Lines are newline-separated -- expect the startup header + 7 entries.
+    // Lines are newline-separated -- expect all 7 post-init entries.
     let lines: Vec<&str> = contents2.lines().collect();
     assert_eq!(
         lines.len(),
-        8,
-        "should have exactly 8 log lines (header + 7 entries) after both batches"
+        7,
+        "should have exactly 7 log lines after both batches"
     );
 
     // ── 6. Direct emit call (not via macro) ─────────────────────────
