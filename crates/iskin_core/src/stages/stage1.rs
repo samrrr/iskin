@@ -572,7 +572,7 @@ fn aggregate_and_rank(reviewed: &[(Strategy, ReviewResult)], dir: &Path) -> std:
         .collect();
 
     // Highest overall first; stable sort keeps ties in input order.
-    entries.sort_by(|a, b| b.overall.cmp(&a.overall));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.overall));
     for (i, entry) in entries.iter_mut().enumerate() {
         entry.rank = i as u32 + 1;
     }

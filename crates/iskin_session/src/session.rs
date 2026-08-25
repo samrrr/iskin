@@ -664,6 +664,10 @@ impl Session {
         self.messages.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
     pub fn transcript_dir(&self, base_path: &Path) -> PathBuf {
         session_dir(base_path, &self.id.0)
     }
