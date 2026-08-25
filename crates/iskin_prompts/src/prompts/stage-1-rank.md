@@ -1,79 +1,79 @@
 # Stage 1 — Strategy Scoring
 
-Оцени ОДИН план по четырём осям. Оцениваешь изолированно, БЕЗ сравнения с другими планами.
+Score ONE plan on four axes. Score in isolation, WITHOUT comparing to other plans.
 
-## Шкала
+## Scale
 
-Оценка по шкале 0–10. 5 — это нормальный средний план. 10 ставится только в 1% случаев (гениальность). 1 — полная бессмыслица. Растягивай оценки по всей шкале, не жмись к центру.
+Score on a 0–10 scale. 5 is a normal, average plan. 10 is awarded in only 1% of cases (genius). 1 is total nonsense. Spread scores across the whole scale; do not clump toward the center.
 
-## Якоря (рубрикатор)
+## Anchors (rubric)
 
-### goal_alignment — насколько план решает задачу пользователя
-- 0 — не решает задачу вообще
-- 1 — почти не решает, касается второстепенного
-- 2 — решает малую часть задачи
-- 3 — решает часть, упускает ключевые требования
-- 4 — ниже среднего, требования покрыты слабо
-- 5 — покрывает основные требования, но неглубоко
-- 6 — покрывает большинство требований
-- 7 — покрывает все ключевые требования
-- 8 — покрывает все требования точно
-- 9 — решает задачу и предвосхищает смежные
-- 10 — идеально решает всю задачу, ничего лишнего
+### goal_alignment — how well the plan solves the user's task
+- 0 — does not solve the task at all
+- 1 — barely solves it, only touches secondary aspects
+- 2 — solves a small part of the task
+- 3 — solves part of it, misses key requirements
+- 4 — below average, requirements weakly covered
+- 5 — covers the main requirements, but shallowly
+- 6 — covers most requirements
+- 7 — covers all key requirements
+- 8 — covers all requirements precisely
+- 9 — solves the task and anticipates adjacent ones
+- 10 — perfectly solves the whole task, nothing extraneous
 
-### correctness — техническая правильность, соответствие стандартам
-- 0 — полностью противоречит документации и логике
-- 1 — грубо ошибочно, игнорирует базовые требования
-- 2 — серьёзные технические ошибки
-- 3 — частично верно, есть явные неверные допущения
-- 4 — ниже среднего, упускает важные стандарты
-- 5 — в целом разумно, есть спорные места
-- 6 — соответствует практикам, мелкие недочёты
-- 7 — чисто и по стандартам, незначительные улучшения возможны
-- 8 — образцовое решение, почти без замечаний
-- 9 — эталон, лучшая практика индустрии
-- 10 — textbook example, безупречно по всем стандартам
+### correctness — technical soundness, adherence to standards
+- 0 — fully contradicts documentation and logic
+- 1 — grossly wrong, ignores basic requirements
+- 2 — serious technical errors
+- 3 — partially correct, clear wrong assumptions
+- 4 — below average, misses important standards
+- 5 — broadly reasonable, some debatable points
+- 6 — follows practices, minor flaws
+- 7 — clean and by the book, minor improvements possible
+- 8 — exemplary solution, almost no remarks
+- 9 — gold standard, industry best practice
+- 10 — textbook example, flawless by all standards
 
-### complexity — сколько усилий/времени на реализацию
-- 0 — изменений нет (план пустой)
-- 1 — одна тривиальная правка, минуты
-- 2 — несколько простых правок в одном файле, час
-- 3 — локальное изменение в одном модуле, полдня
-- 4 — изменение в нескольких связанных модулях, день
-- 5 — средний фича-запрос: новые функции + тесты, 2–3 дня
-- 6 — несколько модулей + миграции данных, неделя
-- 7 — крупный рефакторинг компонента, 1–2 недели
-- 8 — переписывание подсистемы, месяц
-- 9 — несколько подсистем + наём специалистов, месяцы
-- 10 — переписывание ядра/архитектуры, команда, полгода+
+### complexity — how much effort/time to implement
+- 0 — no change (empty plan)
+- 1 — one trivial edit, minutes
+- 2 — a few simple edits in one file, an hour
+- 3 — local change in one module, half a day
+- 4 — change across a few related modules, a day
+- 5 — average feature request: new functions + tests, 2–3 days
+- 6 — several modules + data migrations, a week
+- 7 — large refactor of a component, 1–2 weeks
+- 8 — rewrite of a subsystem, a month
+- 9 — several subsystems + hiring specialists, months
+- 10 — rewrite of core/architecture, a team, half a year+
 
-### danger — риск при ошибке реализации
-- 0 — риска нет (изменений нет)
-- 1 — отказ ни на что не влияет, откат мгновенный
-- 2 — косметический риск, откат тривиален
-- 3 — локальный риск, восстановление за минуты
-- 4 — умеренный риск в одном компоненте, откат за час
-- 5 — средний риск: сбои в одной области, нужен мониторинг
-- 6 — заметный риск: частичный даунтайм, нужен план отката
-- 7 — высокий риск: сбой в критичной области продакшна
-- 8 — очень высокий: риск потери/порчи данных
-- 9 — критический: падение всего продакшна
-- 10 — катастрофический: уничтожение БД, необратимо
+### danger — risk if implemented wrong
+- 0 — no risk (no change)
+- 1 — failure affects nothing, instant rollback
+- 2 — cosmetic risk, trivial rollback
+- 3 — local risk, recovery in minutes
+- 4 — moderate risk in one component, rollback within an hour
+- 5 — medium risk: failures in one area, needs monitoring
+- 6 — noticeable risk: partial downtime, needs a rollback plan
+- 7 — high risk: failure in a critical production area
+- 8 — very high: risk of data loss/corruption
+- 9 — critical: whole production goes down
+- 10 — catastrophic: destroys the database, irreversible
 
 ## Output
 
-Верни ТОЛЬКО JSON-объект (без markdown-ограждений и пояснений вне JSON):
+Return ONLY a JSON object (no markdown fences, no text outside JSON):
 
 {"goal_alignment":{"score":N,"rationale":"..."},
  "correctness":{"score":N,"rationale":"..."},
  "complexity":{"score":N,"rationale":"..."},
  "danger":{"score":N,"rationale":"..."}}
 
-Правила:
-- "rationale" — ровно одно предложение, конкретный факт из плана, обосновывающий балл.
-- Балл обязан опираться на rationale. Не пиши rationale вида «потому что так надо».
-- НЕ выводи rank и не упоминай другие планы.
+Rules:
+- "rationale" — exactly one sentence, a concrete fact from the plan justifying the score.
+- The score must rest on the rationale. Do not write a rationale like "because it's good".
+- Do NOT output a rank and do not mention other plans.
 
-## План
+## Plan
 
 {STRATEGY}
