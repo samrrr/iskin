@@ -27,12 +27,39 @@ impl ToolHandler for AdvanceFrom1ToNextStageHandler {
             .join("plan")
             .join("stage_1")
             .join("plan.md");
-        if !plan_path.exists() {
+        iskin_logger::log!(
+            iskin_logger::Level::Debug,
+            "[advance_from_1] checking plan at {}",
+            plan_path.display()
+        );
+        let plan_len = match std::fs::metadata(&plan_path) {
+            Ok(meta) => meta.len(),
+            Err(_) => {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[advance_from_1] plan.md NOT found — refusing to advance to Stage 2"
+                );
+                return Err(format!(
+                    "plan.md not found at {} — save the chosen plan first using the write tool, then call advance.",
+                    plan_path.display()
+                ));
+            }
+        };
+        if plan_len == 0 {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[advance_from_1] plan.md is empty — refusing to advance to Stage 2"
+            );
             return Err(format!(
-                "plan.md not found at {} — save the chosen plan first using the write tool, then call advance.",
+                "plan.md at {} is empty — write the chosen plan first, then call advance.",
                 plan_path.display()
             ));
         }
+        iskin_logger::log!(
+            iskin_logger::Level::Info,
+            "[advance_from_1] plan.md found ({} bytes) — advancing to Stage 2",
+            plan_len
+        );
         Ok(ToolOutput::terminal("advancing to Stage 2"))
     }
 }

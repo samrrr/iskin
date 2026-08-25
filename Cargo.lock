@@ -876,6 +876,7 @@ dependencies = [
  "async-trait",
  "iskin_config",
  "iskin_env",
+ "iskin_logger",
  "iskin_types",
  "serde_json",
  "tempfile",

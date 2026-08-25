@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 iskin_types.workspace = true
 iskin_config.workspace = true
+iskin_logger.workspace = true
 async-trait = "0.1"
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "process"] }
