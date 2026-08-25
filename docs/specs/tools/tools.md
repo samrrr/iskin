@@ -258,9 +258,9 @@ pub struct ToolOutput {
 | Tool | Behavior |
 |------|----------|
 | `advance_from_0_to_next_stage` | Transitions Stage 0 → Stage 1, then stops the worker |
-| `advance_from_1_to_next_stage` | Transitions Stage 1 → Stage 2, then stops the worker |
+| `advance_from_1_to_next_stage` | Verifies the chosen plan.md is present and non-empty, then transitions Stage 1 → Stage 2 and stops the worker |
 | `implementation_complete` | Marks implementation finished, then stops the worker |
-| `strategy_generation_complete` | Signals a strategy stream finished, then stops the worker |
+| `strategy_generation_complete` | Validates the written plan files, then stops the worker; reports a specific error to the LLM if a plan is malformed |
 
 ### 5.1 When should_stop fires
 

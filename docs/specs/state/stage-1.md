@@ -24,9 +24,9 @@ Each strategy is a **simple markdown document** with a strict structure:
 
 ## Plan
 
-1. First numbered item — what to do
-2. Second numbered item — what to do
-3. ...
+### 1. First item — what to do
+### 2. Second item — what to do
+### 3. ...
 
 ## Pros
 
@@ -43,10 +43,11 @@ Each strategy is a **simple markdown document** with a strict structure:
 
 **Structure validation:**
 - MUST have a `# Title` heading
-- MUST have a `## Plan` section with numbered items
+- MUST have a `## Plan` section with `### N. ` items, numbered **sequentially from 1**
 - MUST have a `## Pros` section (non-empty — at minimum "none identified")
 - MUST have a `## Cons` section (non-empty — at minimum "none identified")
-- Missing any section → malformed → error → retry (up to 20 attempts)
+- Missing/misnumbered section → malformed → the `strategy_generation_complete`
+  tool rejects it with a specific error; the LLM fixes and retries.
 
 ## Flow
 
@@ -128,16 +129,28 @@ Each round = fresh LLM call from scratch.
 
 ### Step 4: Merge #2 — Ranking
 
-One LLM call. Takes all surviving plans and ranks them by quality:
-- How well does the plan address the user's goal?
-- Are the pros/cons well-reasoned?
-- Flagged plans (fixable after 3 rounds) rank lower.
+**Isolated scoring, then code-computed rank.** Each surviving plan is scored
+in its own LLM call (no comparison to siblings — avoids position bias).
+
+Each call scores the plan on **four rubric axes** (0–10, each with a
+one-sentence rationale):
+- `goal_alignment` — how well the plan solves the user's task
+- `correctness` — technical soundness, adherence to standards
+- `complexity` — effort/time to implement
+- `danger` — risk if implemented wrong
+
+The full 0–10 anchors per axis live in `stage-1-rank.md`. The code, not the
+LLM, computes the rank:
+
+`overall = 2·goal_alignment + 2·correctness − 1·complexity − 2·danger`
+
+Highest `overall` first; flagged plans keep their reviewer-note flag.
 
 ### Step 5: User Dialogue — Plan Selection
 
 A **dialogue session** is spawned — same pattern as Stage 0. The session's
-system prompt includes the ranked list of strategies with their titles,
-plan summaries, pros, and cons.
+system prompt includes the ranked list of strategies with their rank,
+overall score, and the four axis scores with rationales.
 
 The user discusses the options with the LLM in free-form natural language:
 - "I like plan #2, but can we add error handling from plan #1?"
