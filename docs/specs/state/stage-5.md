@@ -4,7 +4,7 @@ Status: 📋 DESIGN (2026-07-21).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage5-flow.html](stage5-flow.html).
 
-Prompts: [`prompts/stage-5-review.md`](../../../prompts/stage-5-review.md).
+Prompts: [`prompts/stage-5-review.md`](../../../crates/iskin_prompts/src/prompts/stage-5-review.md).
 
 ## Purpose
 

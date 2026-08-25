@@ -8,10 +8,9 @@ IskIn lives in a single application directory. Inside it:
 
 ```
 iskin/
-├── bin/                       ← static app data (executables, libs, prompts)
+├── bin/                       ← static app data (executables, libs)
 │   ├── iskin.exe              ← main binary
 │   ├── *.dll / *.so           ← runtime libraries
-│   ├── prompts/               ← prompt templates (copied from repo during build)
 │   └── folders-config.json    ← the only mutable file in bin/
 ├── storage/                   ← agent-owned dynamic state
 │   ├── state/
@@ -30,10 +29,11 @@ iskin/
 
 ## `bin/` — Static Application Data
 
-Read-only at runtime. Contains the executable, dynamic libraries, prompt
-templates, and any other bundled resources. Prompts live in the repository
-at `prompts/` and are **copied into `bin/prompts/` during the build** —
-they are static application data, not user-editable.
+Read-only at runtime. Contains the executable, dynamic libraries, and any
+other bundled resources. Prompts are markdown templates embedded into the
+binary at compile time via `include_str!` (from
+`crates/iskin_prompts/src/prompts/`) — they are static application data,
+not user-editable.
 
 The **only** mutable file is `folders-config.json`. It declares the
 relative paths to the other two root directories:
@@ -198,7 +198,7 @@ user's project: `read`, `write`, `edit`, `run_command`.
 | Old location | New location |
 |---|---|
 | `config.user` | `bin/folders-config.json` |
-| `prompts/` | `bin/prompts/` |
+| `prompts/` (old repo dir) | embedded via `include_str!` (`crates/iskin_prompts/src/prompts/`) |
 | `data/sessions/` | `storage/state/sessions/` |
 | `data/memory/` | `storage/state/` (merged into `state.json`) |
 | `data/cache/` | `history/llm_cache/` |

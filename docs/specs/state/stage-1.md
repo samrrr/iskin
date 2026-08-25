@@ -4,7 +4,7 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage1-flow.html](stage1-flow.html).
 
-Prompts: [`prompts/stage-1-strategy.md`](../../../prompts/stage-1-strategy.md), [`prompts/stage-1-dedup.md`](../../../prompts/stage-1-dedup.md), [`prompts/stage-1-review.md`](../../../prompts/stage-1-review.md), [`prompts/stage-1-fix.md`](../../../prompts/stage-1-fix.md), [`prompts/stage-1-rank.md`](../../../prompts/stage-1-rank.md).
+Prompts: [`prompts/stage-1-strategy.md`](../../../crates/iskin_prompts/src/prompts/stage-1-strategy.md), [`prompts/stage-1-dedup.md`](../../../crates/iskin_prompts/src/prompts/stage-1-dedup.md), [`prompts/stage-1-review.md`](../../../crates/iskin_prompts/src/prompts/stage-1-review.md), [`prompts/stage-1-fix.md`](../../../crates/iskin_prompts/src/prompts/stage-1-fix.md), [`prompts/stage-1-rank.md`](../../../crates/iskin_prompts/src/prompts/stage-1-rank.md).
 
 ## Purpose
 

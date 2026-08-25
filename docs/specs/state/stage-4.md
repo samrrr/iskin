@@ -4,7 +4,7 @@ Status: 📋 DESIGN (2026-07-21).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage4-flow.html](stage4-flow.html).
 
-Prompts: [`prompts/stage-4-orchestrator.md`](../../../prompts/stage-4-orchestrator.md), [`prompts/stage-4-impl.md`](../../../prompts/stage-4-impl.md).
+Prompts: [`prompts/stage-4-orchestrator.md`](../../../crates/iskin_prompts/src/prompts/stage-4-orchestrator.md), [`prompts/stage-4-impl.md`](../../../crates/iskin_prompts/src/prompts/stage-4-impl.md).
 
 ## Purpose
 

@@ -4,7 +4,7 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage3-flow.html](stage3-flow.html).
 
-Prompts: [`prompts/stage-3-verify.md`](../../../prompts/stage-3-verify.md).
+Prompts: [`prompts/stage-3-verify.md`](../../../crates/iskin_prompts/src/prompts/stage-3-verify.md).
 
 ## Purpose
 

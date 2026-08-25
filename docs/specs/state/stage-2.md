@@ -4,7 +4,7 @@ Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage2-flow.html](stage2-flow.html).
 
-Prompts: [`prompts/stage-2-architect.md`](../../../prompts/stage-2-architect.md), [`prompts/stage-2-concretize.md`](../../../prompts/stage-2-concretize.md), [`prompts/review.md`](../../../prompts/review.md), [`prompts/fix.md`](../../../prompts/fix.md).
+Prompts: [`prompts/stage-2-architect.md`](../../../crates/iskin_prompts/src/prompts/stage-2-architect.md), [`prompts/stage-2-concretize.md`](../../../crates/iskin_prompts/src/prompts/stage-2-concretize.md), [`prompts/stage-2-review.md`](../../../crates/iskin_prompts/src/prompts/stage-2-review.md), [`prompts/stage-2-fix.md`](../../../crates/iskin_prompts/src/prompts/stage-2-fix.md).
 
 ## Purpose
 
@@ -50,7 +50,7 @@ which files, expected result. Words only, no code blocks.
 - Every row in the table must have a corresponding `.md` file
 - Every item file must appear as a row in the table
 - All IDs must be exactly 3 characters
-- Malformed → error → retry (up to 20 attempts)
+- Malformed → error with a specific message naming the problem → fix and retry
 
 ## Flow
 

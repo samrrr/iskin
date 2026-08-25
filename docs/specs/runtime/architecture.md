@@ -85,7 +85,7 @@ Crate names use underscores everywhere.
 | `iskin_env` | Environment representative: files, system, installed programs. Read-only. |
 | `iskin_tools` | Action executor: read/write files, run commands. All mutations + safety policy live here. |
 | `iskin_session` | Session model: `Session`, `Message`, `Transcript`, multi-file rotation, compaction, `SessionRegistry` |
-| `iskin_prompts` | System prompts: stored in repo `prompts/`, copied to `bin/prompts/` during build |
+| `iskin_prompts` | System prompts: markdown templates embedded into the binary via `include_str!` (`crates/iskin_prompts/src/prompts/`) |
 | `iskin_config` | Configuration: reads `bin/folders-config.json`, resolves storage and workspace paths |
 | `iskin_logger` | Structured logging |
 | `iskin_core` | Assembler: orchestrator, session spawning, planning pipeline entry points |
