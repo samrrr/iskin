@@ -26,10 +26,7 @@ tokio.workspace = true
 iskin_webui = { path = "../iskin_webui" }
 
 [dev-dependencies]
-futures-util.workspace = true
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true
