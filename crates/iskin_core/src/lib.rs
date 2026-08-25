@@ -5,7 +5,6 @@
 //! All knowledge of the whole system lives here and only here.
 
 pub mod orchestrator;
-pub mod session_registry;
 pub mod stage_machine;
 pub mod stages;
 pub mod tools;

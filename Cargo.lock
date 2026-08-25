@@ -853,9 +853,6 @@ dependencies = [
 [[package]]
 name = "iskin_prompts"
 version = "0.1.0"
-dependencies = [
- "tempfile",
-]
 
 [[package]]
 name = "iskin_session"
