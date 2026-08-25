@@ -40,7 +40,7 @@ Plan directory (Stage 2)
        │
        ▼
   ┌─────────────────────────┐
-  │  N parallel streams     │  one per item
+  │  N parallel sessions     │  one per item
   │  Each reads actual code  │
   │  Checks feasibility      │
   └──────────┬──────────────┘
@@ -66,16 +66,16 @@ Plan directory (Stage 2)
 
 ## Steps
 
-### Step 1: Parallel Code Verification (N streams)
+### Step 1: Parallel Code Verification (N sessions)
 
-One LLM stream per plan item. All run in parallel.
+One LLM session per plan item. All run in parallel.
 
-Each stream receives:
+Each session receives:
 - Its specific item file (e.g., `a3k.md`)
 - The actual code from referenced files (read from disk)
 - Context: "the preceding items X, Y, Z have already been implemented"
 
-Each stream must answer:
+Each session must answer:
 
 | Question | Response |
 |----------|----------|
@@ -84,7 +84,7 @@ Each stream must answer:
 | Is the plan fundamentally impossible? | yes, explain why / no |
 | What changes to the item are needed? | list of specific corrections |
 
-**After all streams complete:**
+**After all sessions complete:**
 plan moves to user-LLM dialogue for review and any needed changes.
 
 ### Step 2: User-LLM Dialogue

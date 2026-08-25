@@ -40,7 +40,7 @@ Repository after execution (Stage 4)
              │  N reports
              ▼
   ┌──────────────────────────┐
-  │  Merge stream            │  1 LLM
+  │  Merge session            │  1 session
   │  Combines N reports      │
   │  Deduplicates findings   │
   │  Produces 1 master report│
@@ -100,7 +100,7 @@ Each reviewer produces a report — a list of findings:
 
 ### Step 2: Merge Reports
 
-One LLM stream. Receives all N review reports and does exactly ONE thing:
+One LLM session. Receives all N review reports and does exactly ONE thing:
 remove duplicates. Multiple reviewers may flag the same issue — the merge
 identifies near-duplicates and keeps the best-described version.
 

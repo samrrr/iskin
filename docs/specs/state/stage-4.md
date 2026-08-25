@@ -27,7 +27,7 @@ Verified plan (Stage 3)
        │
        ▼
   ┌──────────────────────────┐
-  │  Orchestrating Thread    │
+  │  Orchestrator Session    │
   │                          │
   │  ┌────────────────────┐  │
   │  │  Main loop:        │  │
@@ -84,7 +84,7 @@ The impl session receives:
 The impl session works autonomously: reads code, makes changes, runs tests,
 iterates. When done, returns success or failure.
 
-### Orchestrating Thread (also a session)
+### Orchestrator Session
 
 The orchestrator session is itself a **session** — data in the registry
 (see [session-structure.md](../../concepts/session-structure.md)). Its tools:

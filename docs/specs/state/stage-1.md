@@ -58,7 +58,7 @@ Stage 0 plan (free form)
   ┌─────────────────────┐
   │  Stage 1: Strategy  │
   │                     │
-  │  3 parallel streams │
+  │  3 parallel sessions │
   │  ┌─────┐ ┌─────┐ ┌──┴──┐
   │  │ Min │ │ Bal │ │Deep │
   │  └──┬──┘ └──┬──┘ └──┬──┘
@@ -78,26 +78,26 @@ Stage 0 plan (free form)
 
 ## Steps
 
-### Step 1: Parallel Strategy Generation (3 streams)
+### Step 1: Parallel Strategy Generation (3 sessions)
 
 All three share the same **system prompt**. They differ only in the
 **goal directive** appended to the user's request.
 
-| Stream | Directive | Output |
+| Session | Directive | Output |
 |--------|-----------|--------|
 | **Minimal Fix** | "Find 1-3 solutions with the **smallest possible change**. Minimize code delta, risk, and side effects." | 1-3 strategies |
 | **Balanced** | "Find 1-3 **reasonable solutions** that balance effort and quality. Pragmatic, well-scoped." | 1-3 strategies |
 | **Deep Fix** | "Find 1-3 solutions that address the **root cause**, not just the symptom. Consider refactoring, architectural changes, or systemic improvements." | 1-3 strategies |
 
 Rules:
-- Minimum 1 strategy, maximum 3 per stream
-- If a stream cannot find a viable strategy, returns empty list (valid)
+- Minimum 1 strategy, maximum 3 per session
+- If a session cannot find a viable strategy, returns empty list (valid)
 - Structure validation applies — up to 20 retries per output
 - Each strategy is ~1-2 pages of markdown, words only, no code
 
 ### Step 2: Merge #1 — Deduplication Only
 
-One LLM call. Receives all strategies from all 3 streams.
+One LLM call. Receives all strategies from all 3 sessions.
 
 Does exactly ONE thing: remove near-duplicates. Keeps the best-worded version
 of each unique approach.
@@ -117,7 +117,7 @@ Each reviewer receives **only the plan**. One job: catch LLM nonsense.
 | `destroy` | Fundamentally impossible — eliminate |
 
 Fix loop: exactly **3 rounds** (review → fix → review → fix → review).
-Each round = fresh LLM call from scratch.
+Each round = fresh LLM session from scratch.
 
 **After Round 3:**
 

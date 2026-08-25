@@ -29,7 +29,7 @@
 
   <!-- Title -->
   <text x="550" y="35" text-anchor="middle" fill="#ccd6f6" font-size="20" font-weight="bold">Stage 1 — Strategy Generation Flow</text>
-  <text x="550" y="55" text-anchor="middle" fill="#8892b0" font-size="12">3 streams → dedup → review+fix → rank → user decides</text>
+  <text x="550" y="55" text-anchor="middle" fill="#8892b0" font-size="12">3 sessions → dedup → review+fix → rank → user decides</text>
 
   <!-- ===== LAYER 0: Trigger ===== -->
   <rect x="400" y="75" width="300" height="44" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
@@ -50,21 +50,21 @@
 
   <!-- Stream 1: Minimal Fix -->
   <rect x="55" y="170" width="290" height="80" rx="6" fill="#112240" stroke="#ffd700" stroke-width="1.2"/>
-  <text x="200" y="195" text-anchor="middle" fill="#ffd700" font-size="12" font-weight="bold">Stream 1: Minimal Fix</text>
+  <text x="200" y="195" text-anchor="middle" fill="#ffd700" font-size="12" font-weight="bold">Session 1: Minimal Fix</text>
   <text x="200" y="212" text-anchor="middle" fill="#a8b2d1" font-size="10">"Smallest possible change"</text>
   <text x="200" y="228" text-anchor="middle" fill="#8892b0" font-size="10">Produces 1–3 strategies</text>
   <text x="200" y="244" text-anchor="middle" fill="#5a6a8a" font-size="9">pros + cons mandatory</text>
 
   <!-- Stream 2: Balanced -->
   <rect x="405" y="170" width="290" height="80" rx="6" fill="#112240" stroke="#57a6ff" stroke-width="1.2"/>
-  <text x="550" y="195" text-anchor="middle" fill="#57a6ff" font-size="12" font-weight="bold">Stream 2: Balanced</text>
+  <text x="550" y="195" text-anchor="middle" fill="#57a6ff" font-size="12" font-weight="bold">Session 2: Balanced</text>
   <text x="550" y="212" text-anchor="middle" fill="#a8b2d1" font-size="10">"Pragmatic, well-scoped"</text>
   <text x="550" y="228" text-anchor="middle" fill="#8892b0" font-size="10">Produces 1–3 strategies</text>
   <text x="550" y="244" text-anchor="middle" fill="#5a6a8a" font-size="9">pros + cons mandatory</text>
 
   <!-- Stream 3: Deep Fix -->
   <rect x="755" y="170" width="290" height="80" rx="6" fill="#112240" stroke="#ff6b6b" stroke-width="1.2"/>
-  <text x="900" y="195" text-anchor="middle" fill="#ff6b6b" font-size="12" font-weight="bold">Stream 3: Deep Fix</text>
+  <text x="900" y="195" text-anchor="middle" fill="#ff6b6b" font-size="12" font-weight="bold">Session 3: Deep Fix</text>
   <text x="900" y="212" text-anchor="middle" fill="#a8b2d1" font-size="10">"Address root cause"</text>
   <text x="900" y="228" text-anchor="middle" fill="#8892b0" font-size="10">Produces 1–3 strategies</text>
   <text x="900" y="244" text-anchor="middle" fill="#5a6a8a" font-size="9">pros + cons mandatory</text>
@@ -89,11 +89,11 @@
   <text x="560" y="370" fill="#5a6a8a" font-size="9">N plans</text>
 
   <!-- ===== LAYER 3: Review + Fix (N parallel) ===== -->
-  <text x="550" y="393" text-anchor="middle" fill="#8892b0" font-size="10" font-style="italic">parallel — one review thread per plan</text>
+  <text x="550" y="393" text-anchor="middle" fill="#8892b0" font-size="10" font-style="italic">parallel — one review session per plan</text>
 
   <!-- Review thread box -->
   <rect x="80" y="403" width="280" height="155" rx="6" fill="#0d1b2a" stroke="#4a5568" stroke-width="1"/>
-  <text x="220" y="422" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">Review Thread — Plan A</text>
+  <text x="220" y="422" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">Review Session — Plan A</text>
 
   <rect x="98" y="432" width="244" height="32" rx="4" fill="#1a2744" stroke="#ff6b6b" stroke-width="1"/>
   <text x="220" y="452" text-anchor="middle" fill="#ff6b6b" font-size="10">Review #1</text>
@@ -110,7 +110,7 @@
 
   <!-- Review thread box right -->
   <rect x="740" y="403" width="280" height="155" rx="6" fill="#0d1b2a" stroke="#4a5568" stroke-width="1"/>
-  <text x="880" y="422" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">Review Thread — Plan N</text>
+  <text x="880" y="422" text-anchor="middle" fill="#a8b2d1" font-size="10" font-weight="bold">Review Session — Plan N</text>
 
   <rect x="758" y="432" width="244" height="32" rx="4" fill="#1a2744" stroke="#ff6b6b" stroke-width="1"/>
   <text x="880" y="452" text-anchor="middle" fill="#ff6b6b" font-size="10">Review #1</text>
@@ -165,7 +165,7 @@
   <rect x="360" y="852" width="8" height="8" rx="2" fill="#1a2744" stroke="#8892b0" stroke-dasharray="4,2"/>
   <text x="373" y="862" fill="#8892b0" font-size="10">Merge</text>
   <rect x="430" y="852" width="8" height="8" rx="2" fill="#0d1b2a" stroke="#4a5568"/>
-  <text x="443" y="862" fill="#a8b2d1" font-size="10">Review thread</text>
+  <text x="443" y="862" fill="#a8b2d1" font-size="10">Review session</text>
   <rect x="545" y="852" width="8" height="8" rx="2" fill="#0a192f" stroke="#64ffda"/>
   <text x="558" y="862" fill="#64ffda" font-size="10">Dialogue session</text>
 </svg>

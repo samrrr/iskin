@@ -31,7 +31,7 @@
 
   <!-- Title -->
   <text x="500" y="30" text-anchor="middle" fill="#ccd6f6" font-size="18" font-weight="bold">Stage 3 — Final Plan Verification</text>
-  <text x="500" y="48" text-anchor="middle" fill="#8892b0" font-size="11">N-stream code verification → user-LLM dialogue → final presentation</text>
+  <text x="500" y="48" text-anchor="middle" fill="#8892b0" font-size="11">N-session code verification → user-LLM dialogue → final presentation</text>
 
   <!-- Input -->
   <rect x="300" y="65" width="400" height="38" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
@@ -41,11 +41,11 @@
 
   <!-- Step 1: Parallel Verification -->
   <rect x="80" y="130" width="840" height="150" rx="6" fill="#0d1b2a" stroke="#4a5568" stroke-width="1"/>
-  <text x="500" y="155" text-anchor="middle" fill="#ccd6f6" font-size="13" font-weight="bold">Step 1: Parallel Code Verification — N streams (one per item)</text>
+  <text x="500" y="155" text-anchor="middle" fill="#ccd6f6" font-size="13" font-weight="bold">Step 1: Parallel Code Verification — N sessions (one per item)</text>
 
   <!-- Item a3k -->
   <rect x="100" y="168" width="250" height="95" rx="4" fill="#112240" stroke="#57a6ff" stroke-width="1"/>
-  <text x="225" y="188" text-anchor="middle" fill="#57a6ff" font-size="11" font-weight="bold">Stream: item a3k</text>
+  <text x="225" y="188" text-anchor="middle" fill="#57a6ff" font-size="11" font-weight="bold">Session: item a3k</text>
   <text x="225" y="205" text-anchor="middle" fill="#a8b2d1" font-size="9">Read actual code from files</text>
   <text x="225" y="220" text-anchor="middle" fill="#a8b2d1" font-size="9">Check feasibility</text>
   <text x="225" y="235" text-anchor="middle" fill="#a8b2d1" font-size="9">Suggest split if needed</text>
@@ -53,7 +53,7 @@
 
   <!-- Item bf7 -->
   <rect x="375" y="168" width="250" height="95" rx="4" fill="#112240" stroke="#ffd700" stroke-width="1"/>
-  <text x="500" y="188" text-anchor="middle" fill="#ffd700" font-size="11" font-weight="bold">Stream: item bf7</text>
+  <text x="500" y="188" text-anchor="middle" fill="#ffd700" font-size="11" font-weight="bold">Session: item bf7</text>
   <text x="500" y="205" text-anchor="middle" fill="#a8b2d1" font-size="9">Read actual code from files</text>
   <text x="500" y="220" text-anchor="middle" fill="#a8b2d1" font-size="9">Check feasibility</text>
   <text x="500" y="235" text-anchor="middle" fill="#a8b2d1" font-size="9">Suggest split if needed</text>
@@ -64,13 +64,13 @@
 
   <!-- Item N -->
   <rect x="700" y="168" width="200" height="95" rx="4" fill="#112240" stroke="#ff6b6b" stroke-width="1"/>
-  <text x="800" y="188" text-anchor="middle" fill="#ff6b6b" font-size="11" font-weight="bold">Stream: item xq2</text>
+  <text x="800" y="188" text-anchor="middle" fill="#ff6b6b" font-size="11" font-weight="bold">Session: item xq2</text>
   <text x="800" y="205" text-anchor="middle" fill="#a8b2d1" font-size="9">Read code</text>
   <text x="800" y="220" text-anchor="middle" fill="#a8b2d1" font-size="9">Check feasibility</text>
   <text x="800" y="235" text-anchor="middle" fill="#a8b2d1" font-size="9">Suggest split</text>
   <text x="800" y="250" text-anchor="middle" fill="#a8b2d1" font-size="9">Flag impossible</text>
 
-  <text x="500" y="275" text-anchor="middle" fill="#8892b0" font-size="9">Each stream sees: item description + actual file contents from disk + context of preceding items</text>
+  <text x="500" y="275" text-anchor="middle" fill="#8892b0" font-size="9">Each session sees: item description + actual file contents from disk + context of preceding items</text>
 
   <!-- Arrow: verification → dialogue (always) -->
   <line x1="500" y1="280" x2="500" y2="310" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
