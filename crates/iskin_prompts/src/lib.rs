@@ -30,10 +30,6 @@ pub static PLANNER_PLAN_GENERATION: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/planner-plan-generation.md")));
 pub static INTENT_DECOMPOSITION: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/intent-decomposition.md")));
-pub static DECOMPOSER_ASSESSMENT: LazyLock<String> =
-    LazyLock::new(|| normalize_lf(include_str!("prompts/decomposer-assessment.md")));
-pub static DECOMPOSER_CLARIFY: LazyLock<String> =
-    LazyLock::new(|| normalize_lf(include_str!("prompts/decomposer-clarify.md")));
 pub static STAGE_0_DIALOGUE_PROMPT: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-0-dialogue.md")));
 pub static STAGE_1_STRATEGY: LazyLock<String> =
@@ -48,41 +44,6 @@ pub static STAGE_1_RANK: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-rank.md")));
 pub static STAGE_1_DIALOGUE: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-dialogue.md")));
-// ===== Render functions =====
-
-pub fn render_core_prompt(goal: &str, context: &str, actions: &str) -> String {
-    CORE_ACTION_SELECTION
-        .replace("{goal}", goal)
-        .replace("{context}", context)
-        .replace("{actions}", actions)
-}
-
-pub fn render_planner_prompt(intent: &str) -> String {
-    PLANNER_PLAN_GENERATION.replace("{intent}", intent)
-}
-
-pub fn render_intent_decomposition_prompt(conversation: &str) -> String {
-    INTENT_DECOMPOSITION.replace("{message}", conversation)
-}
-
-#[must_use]
-pub fn render_assessment_prompt(history: &str, current_message: &str) -> String {
-    format!(
-        "Conversation history:\n{history}\n\n\
-         CURRENT MESSAGE: {current_message}\n\n\
-         Assess this message. Output ONLY valid JSON."
-    )
-}
-
-#[must_use]
-pub fn render_clarify_prompt(original_message: &str, unclear_summary: &str) -> String {
-    format!(
-        "User said: {original_message}\n\n\
-         What is unclear: {unclear_summary}\n\n\
-         Ask ONE question:"
-    )
-}
-
 // ===== SystemPrompts =====
 
 /// Holds the system prompts for the orchestrator sessions:
@@ -149,58 +110,6 @@ impl SystemPrompts {
 mod tests {
     use super::*;
 
-    const ALL_PLACEHOLDER_KEYS: &[&str] =
-        &["{message}", "{goal}", "{context}", "{actions}", "{intent}"];
-
-    #[test]
-    fn test_render_core_prompt() {
-        let prompt = render_core_prompt(
-            "Fix the build error",
-            "- build.rs line 42 fails",
-            "read, write, edit, report_to_main",
-        );
-        assert!(prompt.contains("Fix the build error"));
-        assert!(prompt.contains("- build.rs line 42 fails"));
-        assert!(prompt.contains("expected_state"));
-        assert!(prompt.contains("report_to_main"));
-    }
-
-    #[test]
-    fn test_render_planner_prompt() {
-        let prompt = render_planner_prompt("create a hello world crate");
-        assert!(prompt.contains("User intent: create a hello world crate"));
-        assert!(prompt.contains("\"goal\""));
-        assert!(prompt.contains("\"steps\""));
-        assert!(prompt.contains("never exceed 10"));
-        assert!(prompt.contains("execution order"));
-    }
-
-    #[test]
-    fn test_render_intent_decomposition_prompt() {
-        let prompt = render_intent_decomposition_prompt("fix it");
-        assert!(prompt.contains("Conversation:\nfix it"));
-        assert!(prompt.contains("\"status\": \"ready\""));
-        assert!(prompt.contains("\"status\": \"clarify\""));
-        assert!(prompt.contains("intent decomposition front-end"));
-    }
-
-    #[test]
-    fn test_all_placeholders_replaced() {
-        let rendered_prompts = [
-            render_core_prompt("some goal", "some context", "some actions"),
-            render_planner_prompt("some intent"),
-            render_intent_decomposition_prompt("some conversation"),
-        ];
-        for prompt in &rendered_prompts {
-            for placeholder_key in ALL_PLACEHOLDER_KEYS {
-                assert!(
-                    !prompt.contains(placeholder_key),
-                    "stray placeholder {placeholder_key} left in rendered prompt:\n{prompt}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn test_mandatory_placeholders_present() {
         // Every prompt must contain these -- enforced at build time.
@@ -209,8 +118,6 @@ mod tests {
             ("CORE_ACTION_SELECTION", CORE_ACTION_SELECTION.as_str()),
             ("PLANNER_PLAN_GENERATION", PLANNER_PLAN_GENERATION.as_str()),
             ("INTENT_DECOMPOSITION", INTENT_DECOMPOSITION.as_str()),
-            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT.as_str()),
-            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY.as_str()),
             ("STAGE_0_DIALOGUE_PROMPT", STAGE_0_DIALOGUE_PROMPT.as_str()),
         ];
 
@@ -228,56 +135,6 @@ mod tests {
                      when one occurrence gets updated and the other doesn't."
                 );
             }
-        }
-    }
-
-    #[test]
-    fn test_decomposer_assessment_is_not_empty() {
-        assert!(!DECOMPOSER_ASSESSMENT.is_empty());
-        assert!(DECOMPOSER_ASSESSMENT.contains("clarity"));
-        assert!(DECOMPOSER_ASSESSMENT.contains("actionability"));
-        assert!(DECOMPOSER_ASSESSMENT.contains("JSON"));
-    }
-
-    #[test]
-    fn test_render_assessment_prompt() {
-        let prompt = render_assessment_prompt("history line 1\nhistory line 2", "fix the bug");
-        assert!(prompt.contains("Conversation history:"));
-        assert!(prompt.contains("history line 1"));
-        assert!(prompt.contains("history line 2"));
-        assert!(prompt.contains("CURRENT MESSAGE: fix the bug"));
-        assert!(prompt.contains("Output ONLY valid JSON"));
-    }
-
-    #[test]
-    fn test_decomposer_clarify_is_not_empty() {
-        assert!(!DECOMPOSER_CLARIFY.is_empty());
-        assert!(DECOMPOSER_CLARIFY.contains("ONE specific question"));
-    }
-
-    #[test]
-    fn test_render_clarify_prompt() {
-        let prompt = render_clarify_prompt("fix it", "clarity: missing what to fix");
-        assert!(prompt.contains("User said: fix it"));
-        assert!(prompt.contains("What is unclear: clarity: missing what to fix"));
-        assert!(prompt.contains("Ask ONE question:"));
-    }
-
-    #[test]
-    fn test_static_templates_are_not_empty() {
-        let static_templates: &[(&str, &str)] = &[
-            ("DECOMPOSER_ASSESSMENT", DECOMPOSER_ASSESSMENT.as_str()),
-            ("DECOMPOSER_CLARIFY", DECOMPOSER_CLARIFY.as_str()),
-        ];
-        for (name, template) in static_templates {
-            assert!(
-                !template.is_empty(),
-                "static template {name} must not be empty"
-            );
-            assert!(
-                !template.trim().is_empty(),
-                "static template {name} must contain non-whitespace content"
-            );
         }
     }
 
