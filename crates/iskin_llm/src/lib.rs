@@ -291,7 +291,13 @@ impl DeepSeekClient {
 
         let endpoint_url = format!("{}{}", self.base_url, CHAT_COMPLETIONS_PATH);
 
-        // Log the outgoing request (prompt truncated for readability).
+        // Log the outgoing request in detail so a misconfigured call is
+        // diagnosable: budget, sampling, thinking, message count, prompt size.
+        let prompt_chars: usize = request_body
+            .messages
+            .iter()
+            .map(|m| m.content.chars().count())
+            .sum();
         let prompt_snippet = truncate_for_log(
             request_body
                 .messages
@@ -301,9 +307,21 @@ impl DeepSeekClient {
             REQUEST_LOG_MAX_CHARS,
         );
         self.emit_log(&format!(
-            "REQ  model={} prompt={}...",
-            request_body.model, prompt_snippet
+            "REQ  model={} max_tokens={} temp={} thinking={} effort={} msgs={} prompt_chars={} url={}",
+            request_body.model,
+            request_body.max_tokens,
+            request_body.temperature,
+            request_body
+                .thinking
+                .as_ref()
+                .map(|t| t.type_.as_str())
+                .unwrap_or("off"),
+            request_body.reasoning_effort.as_deref().unwrap_or("none"),
+            request_body.messages.len(),
+            prompt_chars,
+            endpoint_url,
         ));
+        self.emit_log(&format!("REQ  prompt={}...", prompt_snippet));
 
         let start = Instant::now();
 
@@ -317,7 +335,8 @@ impl DeepSeekClient {
         let response = match http_response {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
-                let _elapsed_ms = start.elapsed().as_millis();
+                let elapsed_ms = start.elapsed().as_millis();
+                self.emit_log(&format!("STATUS HTTP {code} after {elapsed_ms}ms"));
                 let status_code = code;
                 let body_text = r.into_string().unwrap_or_default();
                 return Ok(RawHttpResponse {
@@ -326,15 +345,25 @@ impl DeepSeekClient {
                 });
             }
             Err(e) => {
+                let elapsed_ms = start.elapsed().as_millis();
+                self.emit_log(&format!("CONNECT error after {elapsed_ms}ms: {e}"));
                 return Err(IskinError::Llm(format!("request failed: {e}")));
             }
         };
 
-        let elapsed_ms = start.elapsed().as_millis();
+        let headers_ms = start.elapsed().as_millis();
         let status_code = response.status();
+        self.emit_log(&format!("HEADERS HTTP {status_code} after {headers_ms}ms"));
+
         let response_body_text = response.into_string().map_err(|read_error| {
+            let elapsed_ms = start.elapsed().as_millis();
+            self.emit_log(&format!(
+                "BODY read error after {elapsed_ms}ms: {read_error}"
+            ));
             IskinError::Llm(format!("failed to read response body: {read_error}"))
         })?;
+
+        let elapsed_ms = start.elapsed().as_millis();
 
         // Log the response.
         if (200..300).contains(&status_code) {
@@ -372,8 +401,11 @@ impl DeepSeekClient {
         })
     }
 
-    /// Send a log line to the optional log channel (non-blocking).
+    /// Log an API interaction line. Written to the regular log file so it is
+    /// always visible for forensics, and also forwarded to the optional Web UI
+    /// channel (best-effort) when one is attached.
     fn emit_log(&self, line: &str) {
+        iskin_logger::log!(iskin_logger::Level::Debug, "[iskin_llm] {line}");
         if let Some(ref sender) = self.log_sender {
             let _ = sender.send(line.to_string());
         }
