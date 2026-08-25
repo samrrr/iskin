@@ -847,7 +847,6 @@ dependencies = [
 name = "iskin_logger"
 version = "0.1.0"
 dependencies = [
- "rustix",
  "tempfile",
 ]
 

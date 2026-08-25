@@ -110,7 +110,10 @@ macro_rules! log {
 ///
 /// Format: `[YYYY-MM-DD HH:MM:SS.mmm] [THREAD_ID THREAD_NAME] [FILE:LINE] [LEVEL] "MESSAGE"\n`
 pub fn emit(level: Level, message: &str, file: &str, line: u32, thread_name: &str) {
-    let thread_id = rustix::thread::gettid().as_raw_pid() as u64;
+    // std's ThreadId is the platform-independent thread identifier
+    // (process-local, not the OS tid). `as_u64()` is still unstable, so we
+    // render its Debug form `ThreadId(N)`.
+    let thread_id = std::thread::current().id();
     let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration,
         Err(error) => {
@@ -122,7 +125,7 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread_name: &st
     };
 
     let entry = format!(
-        "[{ts}] [{thread_id} {thread_name}] [{file}:{line}] [{level}] \"{message}\"\n",
+        "[{ts}] [{thread_id:?} {thread_name}] [{file}:{line}] [{level}] \"{message}\"\n",
         ts = format_timestamp(timestamp.as_secs(), timestamp.subsec_millis()),
     );
 
