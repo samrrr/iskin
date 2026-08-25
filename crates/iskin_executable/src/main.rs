@@ -122,42 +122,20 @@ fn load_folders_config(path: &std::path::Path) -> Option<iskin_types::FoldersCon
 
 // ── Machine info ─────────────────────────────────────────────────────────
 
-/// One-line summary of the machine the process runs on (best-effort).
-///
-/// `os_version` and RAM come from `/etc/os-release` + `/proc/meminfo`,
-/// which are Linux-only -- on other platforms they fall back to "unknown"
-/// and 0 respectively.
+/// One-line summary of the machine the process runs on (cross-platform via
+/// `sysinfo`).
 #[must_use]
 fn machine_info() -> String {
-    let host = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "unknown".to_string());
+    let system = sysinfo::System::new_all();
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "unknown".to_string());
+    let os = sysinfo::System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_string());
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    let os_version = std::fs::read_to_string("/etc/os-release")
-        .ok()
-        .and_then(|contents| {
-            contents.lines().find_map(|line| {
-                line.strip_prefix("PRETTY_NAME=")
-                    .map(|value| value.trim_matches('"').to_string())
-            })
-        })
-        .unwrap_or_else(|| "unknown".to_string());
-    let ram_bytes = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|contents| {
-            contents.lines().find_map(|line| {
-                let rest = line.strip_prefix("MemTotal:")?;
-                let kb: u64 = rest.trim().split_whitespace().next()?.parse().ok()?;
-                Some(kb * 1024)
-            })
-        })
-        .unwrap_or(0);
+    let ram_bytes = system.total_memory();
 
     format!(
-        "host={host} os={} {os_version} arch={} cpus={cpus} ram={:.1} GB pid={} args={}",
-        std::env::consts::OS,
+        "host={host} os={os} arch={} cpus={cpus} ram={:.1} GB pid={} args={}",
         std::env::consts::ARCH,
         ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         std::process::id(),
