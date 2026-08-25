@@ -334,12 +334,38 @@ struct ReviewResult {
 
 // ── Ranked entry ───────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize)]
+/// Score on one rubric axis (0..=10) plus the rationale that justifies it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Axis {
+    score: i32,
+    rationale: String,
+}
+
+/// Per-strategy scoring on the four rubric axes (LLM output, no rank).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct StrategyScore {
+    goal_alignment: Axis,
+    correctness: Axis,
+    complexity: Axis,
+    danger: Axis,
+}
+
+/// Weights for the aggregate ranking formula (integers — no float drift).
+const W_GOAL: i32 = 2;
+const W_CORRECT: i32 = 2;
+const W_COMPLEX: i32 = 1;
+const W_DANGER: i32 = 2;
+
+/// A ranked strategy as persisted to `ranked.json`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct RankedEntry {
     rank: u32,
     title: String,
-    summary: String,
-    strength: String,
+    overall: i32,
+    goal_alignment: Axis,
+    correctness: Axis,
+    complexity: Axis,
+    danger: Axis,
     #[serde(default)]
     flag: Option<String>,
 }
@@ -421,6 +447,153 @@ fn write_ranked_json(dir: &Path, json: &str) -> std::io::Result<()> {
 /// Read the ranking result; empty array when absent.
 fn read_ranked_json(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("ranked.json")).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Compute the aggregate ranking score from the four axis scores.
+fn overall_score(s: &StrategyScore) -> i32 {
+    W_GOAL * s.goal_alignment.score + W_CORRECT * s.correctness.score
+        - W_COMPLEX * s.complexity.score
+        - W_DANGER * s.danger.score
+}
+
+/// Clamp axis scores to 0..=10 (the LLM may emit out-of-range values).
+fn sanitize_score(mut s: StrategyScore) -> StrategyScore {
+    s.goal_alignment.score = s.goal_alignment.score.clamp(0, 10);
+    s.correctness.score = s.correctness.score.clamp(0, 10);
+    s.complexity.score = s.complexity.score.clamp(0, 10);
+    s.danger.score = s.danger.score.clamp(0, 10);
+    s
+}
+
+/// A neutral all-zero score for the fallback path (LLM error / bad JSON).
+fn default_score() -> StrategyScore {
+    StrategyScore {
+        goal_alignment: Axis {
+            score: 0,
+            rationale: String::new(),
+        },
+        correctness: Axis {
+            score: 0,
+            rationale: String::new(),
+        },
+        complexity: Axis {
+            score: 0,
+            rationale: String::new(),
+        },
+        danger: Axis {
+            score: 0,
+            rationale: String::new(),
+        },
+    }
+}
+
+fn score_file(dir: &Path, index: u64) -> PathBuf {
+    dir.join(format!("plan_{index}.score.json"))
+}
+
+fn write_score(dir: &Path, index: u64, score: &StrategyScore) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(score).map_err(std::io::Error::other)?;
+    std::fs::write(score_file(dir, index), json)?;
+    Ok(())
+}
+
+fn read_score(dir: &Path, index: u64) -> Option<StrategyScore> {
+    let json = std::fs::read_to_string(score_file(dir, index)).ok()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Evaluate a single strategy via the LLM and return its (sanitised) score.
+async fn score_one(
+    llm: &Arc<dyn LlmCaller + Send + Sync>,
+    model: &str,
+    prompt: &str,
+) -> StrategyScore {
+    let request = LlmRequest {
+        messages: vec![
+            LlmMessage::system(prompt),
+            LlmMessage::user("Evaluate this plan by the rubric and return the JSON."),
+        ],
+        model: model.to_string(),
+        temperature: Some(0.2),
+        max_tokens: 4096,
+        thinking: Some(ThinkingLevel::Off),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        stop_tokens: vec![],
+        tools: None,
+    };
+    match llm.call(request).await {
+        Ok(response) => {
+            let json_str = extract_json(&response.text);
+            match serde_json::from_str::<StrategyScore>(&json_str) {
+                Ok(score) => sanitize_score(score),
+                Err(error) => {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage1] score parse error: {error}"
+                    );
+                    default_score()
+                }
+            }
+        }
+        Err(error) => {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage1] score LLM error: {error}"
+            );
+            default_score()
+        }
+    }
+}
+
+/// Aggregate per-strategy scores into a ranked list and write `ranked.json`.
+fn aggregate_and_rank(reviewed: &[(Strategy, ReviewResult)], dir: &Path) -> std::io::Result<()> {
+    let mut entries: Vec<RankedEntry> = reviewed
+        .iter()
+        .enumerate()
+        .map(|(i, (strategy, review))| {
+            let score = read_score(dir, i as u64 + 1).unwrap_or_else(default_score);
+            RankedEntry {
+                rank: 0,
+                title: strategy.title.clone(),
+                overall: overall_score(&score),
+                goal_alignment: score.goal_alignment,
+                correctness: score.correctness,
+                complexity: score.complexity,
+                danger: score.danger,
+                flag: if review.verdict == "fixable" {
+                    Some("Has known issues".to_string())
+                } else {
+                    None
+                },
+            }
+        })
+        .collect();
+
+    // Highest overall first; stable sort keeps ties in input order.
+    entries.sort_by(|a, b| b.overall.cmp(&a.overall));
+    for (i, entry) in entries.iter_mut().enumerate() {
+        entry.rank = i as u32 + 1;
+    }
+
+    let json = serde_json::to_string_pretty(&entries).map_err(std::io::Error::other)?;
+    write_ranked_json(dir, &json)
+}
+
+/// A single-entry fallback ranking for edge cases (empty phases).
+fn fallback_ranked_json(title: &str, flag: &str) -> String {
+    let entry = serde_json::json!({
+        "rank": 1,
+        "title": title,
+        "overall": 0,
+        "goal_alignment": {"score": 0, "rationale": ""},
+        "correctness": {"score": 0, "rationale": ""},
+        "complexity": {"score": 0, "rationale": ""},
+        "danger": {"score": 0, "rationale": ""},
+        "flag": flag,
+    });
+    serde_json::to_string(&[entry]).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// Read `plan_N.md` files from `dir` as `(index, strategy)`, sorted by index.
@@ -1075,85 +1248,58 @@ impl Stage1 {
     fn start_ranking(&self, reviewed: Vec<(Strategy, ReviewResult)>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
+        let count = reviewed.len();
+        let reviewed_shared = Arc::new(reviewed);
+        let dir = ranked_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage1] cannot create ranked dir {}: {e}",
+                dir.display()
+            );
+        }
+        let remaining = Arc::new(AtomicUsize::new(count));
 
-        let strategies_text: String = reviewed
-            .iter()
-            .enumerate()
-            .map(|(i, (s, r))| {
-                let flag = if r.verdict == "fixable" {
-                    format!("\n⚠️ Reviewer notes: {}", r.issues.join("; "))
-                } else {
-                    String::new()
-                };
-                format!("### Strategy {}\n{flag}\n{}", i + 1, s.to_markdown())
-            })
-            .collect::<Vec<_>>()
-            .join("\n---\n");
+        for (i, (strategy, _review)) in reviewed_shared.iter().enumerate() {
+            let llm_clone = Arc::clone(&llm);
+            let model_clone = model.clone();
+            let reviewed_clone = Arc::clone(&reviewed_shared);
+            let plan_index = i as u64 + 1;
+            let dir_clone = dir.clone();
+            let remaining_clone = Arc::clone(&remaining);
+            let prompt = iskin_prompts::STAGE_1_RANK.replace("{STRATEGY}", &strategy.to_markdown());
 
-        let prompt = iskin_prompts::STAGE_1_RANK.replace("{STRATEGIES}", &strategies_text);
-
-        tokio::spawn(async move {
-            iskin_logger::log!(iskin_logger::Level::Info, "[stage1] ranking started");
-            let request = LlmRequest {
-                messages: vec![
-                    LlmMessage::system(&prompt),
-                    LlmMessage::user("Rank these strategies from best to worst. Output only JSON."),
-                ],
-                model,
-                temperature: Some(0.2),
-                max_tokens: 65536,
-                thinking: Some(ThinkingLevel::Off),
-                top_p: None,
-                frequency_penalty: None,
-                presence_penalty: None,
-                stop_tokens: vec![],
-                tools: None,
-            };
-            let ranked_json = match llm.call(request).await {
-                Ok(response) => {
-                    let json_str = extract_json(&response.text);
-                    iskin_logger::log!(iskin_logger::Level::Info, "[stage1] ranking complete");
-                    json_str
-                }
-                Err(e) => {
+            tokio::spawn(async move {
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] score #{plan_index}: starting"
+                );
+                let score = score_one(&llm_clone, &model_clone, &prompt).await;
+                if let Err(e) = write_score(&dir_clone, plan_index, &score) {
                     iskin_logger::log!(
                         iskin_logger::Level::Warning,
-                        "[stage1] ranking LLM error: {e}"
+                        "[stage1] score #{plan_index}: cannot write: {e}"
                     );
-                    // Fallback: simple numbered list.
-                    let fallback: Vec<serde_json::Value> = reviewed
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (s, r))| {
-                            serde_json::json!({
-                                "rank": i + 1,
-                                "title": s.title,
-                                "summary": s.plan.first().cloned().unwrap_or_default(),
-                                "strength": "See full plan for details",
-                                "flag": if r.verdict == "fixable" { serde_json::json!("Has known issues") } else { serde_json::Value::Null }
-                            })
-                        })
-                        .collect();
-                    serde_json::to_string_pretty(&fallback)
-                        .expect_log("serializing fallback strategies")
                 }
-            };
 
-            // Persist the ranking to disk.
-            let dir = ranked_dir();
-            if let Err(e) = write_ranked_json(&dir, &ranked_json) {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[stage1] failed to write ranked.json: {e}"
-                );
-            }
-            if let Err(e) = write_done_marker(&dir) {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[stage1] failed to write ranking marker: {e}"
-                );
-            }
-        });
+                // Last scorer aggregates all scores and drops the marker.
+                if remaining_clone.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    if let Err(e) = aggregate_and_rank(reviewed_clone.as_slice(), &dir_clone) {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] ranking aggregation failed: {e}"
+                        );
+                    }
+                    if let Err(e) = write_done_marker(&dir_clone) {
+                        iskin_logger::log!(
+                            iskin_logger::Level::Warning,
+                            "[stage1] failed to write ranking marker: {e}"
+                        );
+                    }
+                    iskin_logger::log!(iskin_logger::Level::Info, "[stage1] ranking complete");
+                }
+            });
+        }
     }
 
     // ── Phase 5: Dialogue ────────────────────────────────────────────────
@@ -1167,11 +1313,18 @@ impl Stage1 {
                 .iter()
                 .map(|e| {
                     format!(
-                        "#{}: **{}**\nSummary: {}\nStrength: {}{}\n",
+                        "#{}: **{}** (overall: {})\n- Goal: {} — {}\n- Correct: {} — {}\n- Complex: {} — {}\n- Danger: {} — {}{}\n",
                         e.rank,
                         e.title,
-                        e.summary,
-                        e.strength,
+                        e.overall,
+                        e.goal_alignment.score,
+                        e.goal_alignment.rationale,
+                        e.correctness.score,
+                        e.correctness.rationale,
+                        e.complexity.score,
+                        e.complexity.rationale,
+                        e.danger.score,
+                        e.danger.rationale,
                         e.flag
                             .as_ref()
                             .map(|f| format!("\n⚠️ {}", f))
@@ -1376,8 +1529,11 @@ impl Stage for Stage1 {
                             iskin_logger::Level::Warning,
                             "[stage1] no strategies generated — advancing to dialogue with empty list"
                         );
-                        let fallback = r#"[{"rank":1,"title":"No strategies found","summary":"The LLM was unable to generate any strategies.","strength":"N/A","flag":"All three streams returned empty"}]"#;
-                        self.spawn_dialogue_session(fallback).await;
+                        let fallback = fallback_ranked_json(
+                            "No strategies found",
+                            "All three streams returned empty",
+                        );
+                        self.spawn_dialogue_session(&fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1398,8 +1554,9 @@ impl Stage for Stage1 {
                             iskin_logger::Level::Warning,
                             "[stage1] dedup returned empty"
                         );
-                        let fallback = r#"[{"rank":1,"title":"Deduplication failed","summary":"All strategies were eliminated during dedup.","strength":"N/A","flag":"Dedup returned empty"}]"#;
-                        self.spawn_dialogue_session(fallback).await;
+                        let fallback =
+                            fallback_ranked_json("Deduplication failed", "Dedup returned empty");
+                        self.spawn_dialogue_session(&fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1421,8 +1578,11 @@ impl Stage for Stage1 {
                             iskin_logger::Level::Warning,
                             "[stage1] all strategies destroyed during review"
                         );
-                        let fallback = r#"[{"rank":1,"title":"All strategies rejected","summary":"All strategies were found to be fundamentally flawed during review.","strength":"N/A","flag":"All strategies destroyed during review"}]"#;
-                        self.spawn_dialogue_session(fallback).await;
+                        let fallback = fallback_ranked_json(
+                            "All strategies rejected",
+                            "All strategies destroyed during review",
+                        );
+                        self.spawn_dialogue_session(&fallback).await;
                         self.phase = Stage1Phase::Dialoguing;
                         return StageResult::Running;
                     }
@@ -1752,6 +1912,216 @@ mod tests {
         assert_eq!(extract_json("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert_eq!(extract_json("prefix {\"a\":1} suffix"), "{\"a\":1}");
         assert_eq!(extract_json("[1,2,3]"), "[1,2,3]");
+    }
+
+    #[test]
+    fn overall_score_formula() {
+        let best = StrategyScore {
+            goal_alignment: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+        };
+        // 2*10 + 2*10 - 1*0 - 2*0 = 40
+        assert_eq!(overall_score(&best), 40);
+
+        let worst = StrategyScore {
+            goal_alignment: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+        };
+        // 0 + 0 - 1*10 - 2*10 = -30
+        assert_eq!(overall_score(&worst), -30);
+    }
+
+    #[test]
+    fn sanitize_score_clamps_to_range() {
+        let raw = StrategyScore {
+            goal_alignment: Axis {
+                score: 999,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: -5,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 7,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: -1,
+                rationale: String::new(),
+            },
+        };
+        let s = sanitize_score(raw);
+        assert_eq!(s.goal_alignment.score, 10);
+        assert_eq!(s.correctness.score, 0);
+        assert_eq!(s.complexity.score, 7);
+        assert_eq!(s.danger.score, 0);
+    }
+
+    #[test]
+    fn score_file_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let score = StrategyScore {
+            goal_alignment: Axis {
+                score: 8,
+                rationale: "solves it".into(),
+            },
+            correctness: Axis {
+                score: 7,
+                rationale: "sound".into(),
+            },
+            complexity: Axis {
+                score: 4,
+                rationale: "small".into(),
+            },
+            danger: Axis {
+                score: 2,
+                rationale: "low".into(),
+            },
+        };
+        write_score(dir, 1, &score).unwrap();
+        let read = read_score(dir, 1).expect("read score");
+        assert_eq!(read.goal_alignment.score, 8);
+        assert_eq!(read.goal_alignment.rationale, "solves it");
+        assert_eq!(read.danger.score, 2);
+        assert!(read_score(dir, 99).is_none());
+    }
+
+    #[test]
+    fn aggregate_and_rank_sorts_by_overall() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        let s1 = parse_strategy(VALID_STRATEGY).unwrap();
+        let s2 = parse_strategy(&VALID_STRATEGY.replace("Fix the build", "Refactor")).unwrap();
+        let s3 = parse_strategy(&VALID_STRATEGY.replace("Fix the build", "Optimize")).unwrap();
+
+        let reviewed = vec![
+            (
+                s1.clone(),
+                ReviewResult {
+                    verdict: "ok".into(),
+                    issues: vec![],
+                },
+            ),
+            (
+                s2.clone(),
+                ReviewResult {
+                    verdict: "fixable".into(),
+                    issues: vec!["x".into()],
+                },
+            ),
+            (
+                s3.clone(),
+                ReviewResult {
+                    verdict: "ok".into(),
+                    issues: vec![],
+                },
+            ),
+        ];
+
+        let hi = StrategyScore {
+            goal_alignment: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+        };
+        let mid = StrategyScore {
+            goal_alignment: Axis {
+                score: 5,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: 5,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 5,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: 5,
+                rationale: String::new(),
+            },
+        };
+        let lo = StrategyScore {
+            goal_alignment: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            correctness: Axis {
+                score: 0,
+                rationale: String::new(),
+            },
+            complexity: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+            danger: Axis {
+                score: 10,
+                rationale: String::new(),
+            },
+        };
+
+        write_score(dir, 1, &mid).unwrap(); // s1 → mid (5)
+        write_score(dir, 2, &lo).unwrap(); // s2 → lo (-30)
+        write_score(dir, 3, &hi).unwrap(); // s3 → hi (40)
+
+        aggregate_and_rank(&reviewed, dir).expect("aggregate");
+
+        let entries: Vec<RankedEntry> = serde_json::from_str(&read_ranked_json(dir)).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].title, s3.title);
+        assert_eq!(entries[0].rank, 1);
+        assert_eq!(entries[0].overall, 40);
+        assert_eq!(entries[1].title, s1.title);
+        assert_eq!(entries[1].rank, 2);
+        assert_eq!(entries[2].title, s2.title);
+        assert_eq!(entries[2].rank, 3);
+        // fixable strategy keeps its flag; ok ones have none.
+        assert_eq!(entries[2].flag.as_deref(), Some("Has known issues"));
+        assert_eq!(entries[0].flag, None);
     }
 
     #[test]
