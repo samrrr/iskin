@@ -208,6 +208,7 @@ async fn main() {
     // Logger init -- each run writes its own timestamped log file under storage/logs/.
     let logs_dir = storage_path.join(LOGS_DIR_NAME);
     let log_path = iskin_logger::init(&logs_dir);
+    iskin_logger::log!(iskin_logger::Level::Info, "{}", machine_info());
     iskin_logger::log!(
         iskin_logger::Level::Info,
         "log file opened: {}",
@@ -228,7 +229,6 @@ async fn main() {
             "(clean)"
         }
     );
-    iskin_logger::log!(iskin_logger::Level::Info, "{}", machine_info());
     iskin_logger::log!(
         iskin_logger::Level::Info,
         "storage={} workspace={}",
