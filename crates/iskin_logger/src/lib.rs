@@ -57,6 +57,28 @@ impl std::fmt::Display for Level {
 
 static INSTANCE: std::sync::OnceLock<Mutex<LoggerInner>> = std::sync::OnceLock::new();
 
+/// Best-effort hostname: `HOSTNAME` on Unix, `COMPUTERNAME` on Windows.
+fn hostname() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+/// One-line startup header describing the machine the process runs on.
+fn startup_header() -> String {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    format!(
+        "[{}] === host={} os={} arch={} cpus={cpus} pid={} ===\n",
+        format_timestamp(now_epoch_secs(), 0),
+        hostname(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::process::id(),
+    )
+}
+
 /// Initialise the logger. Call once at startup, before any `log!()` calls.
 ///
 /// `logs_dir` is the directory that will hold the log files. The logger
@@ -74,12 +96,13 @@ pub fn init(logs_dir: &Path) -> PathBuf {
     if INSTANCE.get().is_some() {
         panic!("iskin_logger::init called more than once");
     }
-    let (inner, path) = LoggerInner::open(logs_dir).unwrap_or_else(|error| {
+    let (mut inner, path) = LoggerInner::open(logs_dir).unwrap_or_else(|error| {
         panic!(
             "iskin_logger: cannot create log file in '{}': {error}",
             logs_dir.display()
         )
     });
+    inner.write(&startup_header());
     INSTANCE
         .set(Mutex::new(inner))
         .unwrap_or_else(|_| panic!("iskin_logger::init called more than once"));
