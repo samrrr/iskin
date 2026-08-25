@@ -59,7 +59,7 @@ Selected plan (Stage 1)
        │
        ▼
   ┌─────────────────────┐
-  │  Expand to items    │  1 LLM: split into atomic sub-items
+  │  Expand to items    │  1 session: split into atomic sub-items
   │  + per-item files   │  words only, no code blocks
   └──────────┬──────────┘
              │
@@ -72,7 +72,7 @@ Selected plan (Stage 1)
              │
              ▼
   ┌─────────────────────┐
-  │  Concretize         │  1 LLM: fill testing+review steps
+  │  Concretize         │  1 session: fill testing+review steps
   │                     │  with specifics
   └──────────┬──────────┘
              │
@@ -96,7 +96,7 @@ Selected plan (Stage 1)
 
 ### Step 1: Expand the Plan
 
-One LLM stream. Splits the Stage 1 plan into atomic sub-items.
+One LLM session (with read/write tools). Splits the Stage 1 plan into atomic sub-items.
 
 - Each sub-item must be ONE relatively simple operation
 - Describe what changes, approximate files, expected result
@@ -126,7 +126,7 @@ checks (e.g., "after item a3k, run integration tests before continuing").
 
 ### Step 3: Concretize Testing & Review Steps
 
-One LLM call. Analyzes the expanded plan and fills in the testing and review
+One LLM session (with read/write tools). Analyzes the expanded plan and fills in the testing and review
 steps with **concrete specifics**:
 
 - **Testing:** what exactly to test, which framework, expected outcomes
@@ -143,7 +143,7 @@ more surface area for errors).
 Plan → Review #1 → fix → Review #2 → fix → … → Review #5
 ```
 
-Each round = fresh LLM call from scratch. Fixer sees plan + issues.
+Each round = fresh LLM session. Fixer sees plan + issues.
 Reviewer sees current plan only.
 
 | Round 5 verdict | Result |

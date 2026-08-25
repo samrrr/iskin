@@ -38,9 +38,9 @@
 
   <!-- ===== Step 1: Expand ===== -->
   <rect x="200" y="135" width="600" height="65" rx="6" fill="#112240" stroke="#57a6ff" stroke-width="1.2"/>
-  <text x="500" y="158" text-anchor="middle" fill="#57a6ff" font-size="12" font-weight="bold">Step 1: Expand Plan — 1 LLM stream</text>
+  <text x="500" y="158" text-anchor="middle" fill="#57a6ff" font-size="12" font-weight="bold">Step 1: Expand Plan — 1 LLM session</text>
   <text x="500" y="174" text-anchor="middle" fill="#a8b2d1" font-size="10">Split into atomic sub-items • words only, no code</text>
-  <text x="500" y="190" text-anchor="middle" fill="#8892b0" font-size="10">Output: plan.md + item-001.md … item-00N.md</text>
+  <text x="500" y="190" text-anchor="middle" fill="#8892b0" font-size="10">Output: plan.md + a3k.md, bf7.md, xq2.md (3-char IDs)</text>
 
   <line x1="500" y1="200" x2="500" y2="220" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
 
@@ -53,7 +53,7 @@
 
   <!-- ===== Step 3: Concretize ===== -->
   <rect x="225" y="303" width="550" height="65" rx="6" fill="#112240" stroke="#ff6b6b" stroke-width="1.2"/>
-  <text x="500" y="326" text-anchor="middle" fill="#ff6b6b" font-size="12" font-weight="bold">Step 3: Concretize Testing &amp; Review — 1 LLM stream</text>
+  <text x="500" y="326" text-anchor="middle" fill="#ff6b6b" font-size="12" font-weight="bold">Step 3: Concretize Testing &amp; Review — 1 LLM session</text>
   <text x="500" y="342" text-anchor="middle" fill="#a8b2d1" font-size="10">Fill the testing step: what exactly to test, expected outcomes</text>
   <text x="500" y="358" text-anchor="middle" fill="#a8b2d1" font-size="10">Fill the review step: what to focus on, edge cases, what could break</text>
 
@@ -91,7 +91,7 @@
   <rect x="655" y="430" width="100" height="28" rx="4" fill="#1a2744" stroke="#64ffda" stroke-width="1"/>
   <text x="705" y="449" text-anchor="middle" fill="#64ffda" font-size="10">Review #5</text>
 
-  <text x="500" y="488" text-anchor="middle" fill="#8892b0" font-size="9">Each round = fresh LLM from scratch • Fixer sees plan + issues only • Reviewer sees current plan only</text>
+  <text x="500" y="488" text-anchor="middle" fill="#8892b0" font-size="9">Each round = fresh LLM session • Fixer sees plan + issues only • Reviewer sees current plan only</text>
 
   <line x1="500" y1="495" x2="500" y2="520" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
   <text x="510" y="515" fill="#5a6a8a" font-size="9">verified plan</text>
@@ -129,10 +129,10 @@
   <rect x="210" y="695" width="10" height="10" rx="2" fill="#112240" stroke="#57a6ff"/>
   <text x="225" y="705" fill="#57a6ff" font-size="10">plan.md</text>
   <rect x="290" y="695" width="10" height="10" rx="2" fill="#112240" stroke="#8892b0"/>
-  <text x="305" y="705" fill="#a8b2d1" font-size="10">item-001.md</text>
+  <text x="305" y="705" fill="#a8b2d1" font-size="10">a3k.md</text>
   <text x="390" y="705" fill="#8892b0" font-size="10">…</text>
   <rect x="410" y="695" width="10" height="10" rx="2" fill="#112240" stroke="#8892b0"/>
-  <text x="425" y="705" fill="#a8b2d1" font-size="10">item-00N.md</text>
+  <text x="425" y="705" fill="#a8b2d1" font-size="10">xq2.md</text>
 
   <text x="30" y="725" fill="#ccd6f6" font-size="11" font-weight="bold">Atomic item rule:</text>
   <text x="145" y="725" fill="#a8b2d1" font-size="10">Each item = one simple operation. Many small &gt; few huge. No "rewrite everything".</text>
@@ -146,7 +146,7 @@
   <text x="140" y="765" fill="#8892b0" font-size="10">Stage 1: 3 rounds. Stage 2: 5 rounds (more detail = more surface for errors).</text>
 
   <text x="30" y="785" fill="#ccd6f6" font-size="11" font-weight="bold">User review — key difference from Stage 1:</text>
-  <text x="220" y="785" fill="#a8b2d1" font-size="10">User is now a reviewer, not just a picker. Says "change item-003 to handle edge case X" → system regenerates. Unlimited rounds.</text>
+  <text x="220" y="785" fill="#a8b2d1" font-size="10">User is now a reviewer, not just a picker. Says "change bf7 to handle edge case X" → system regenerates. Unlimited rounds.</text>
 
   <text x="30" y="802" fill="#ccd6f6" font-size="11" font-weight="bold">Code:</text>
   <text x="80" y="802" fill="#8892b0" font-size="10">Still NO code blocks in Stage 2. Words only — what to change, where, expected result. Code comes in Stage 3.</text>
