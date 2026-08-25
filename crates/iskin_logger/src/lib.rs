@@ -108,8 +108,9 @@ macro_rules! log {
 /// Emit a log entry. Called by the `log!` macro -- you can also call it
 /// directly when the format string is built by the caller.
 ///
-/// Format: `[YYYY-MM-DD HH:MM:SS.mmm] [THREAD] [FILE:LINE] [LEVEL] "MESSAGE"\n`
-pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
+/// Format: `[YYYY-MM-DD HH:MM:SS.mmm] [THREAD_ID THREAD_NAME] [FILE:LINE] [LEVEL] "MESSAGE"\n`
+pub fn emit(level: Level, message: &str, file: &str, line: u32, thread_name: &str) {
+    let thread_id = rustix::thread::gettid().as_raw_pid() as u64;
     let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration,
         Err(error) => {
@@ -121,11 +122,8 @@ pub fn emit(level: Level, message: &str, file: &str, line: u32, thread: &str) {
     };
 
     let entry = format!(
-        "[{}] [{}] [{}:{}] [{level}] \"{message}\"\n",
-        format_timestamp(timestamp.as_secs(), timestamp.subsec_millis()),
-        thread,
-        file,
-        line,
+        "[{ts}] [{thread_id} {thread_name}] [{file}:{line}] [{level}] \"{message}\"\n",
+        ts = format_timestamp(timestamp.as_secs(), timestamp.subsec_millis()),
     );
 
     match INSTANCE.get() {
