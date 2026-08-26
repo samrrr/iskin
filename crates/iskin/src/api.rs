@@ -11,14 +11,18 @@ use axum::Router;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use iskin_core::orchestrator::OrchestratorComponents;
+use iskin_core::stage_machine::StageMachine;
+use iskin_core::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
 use iskin_logger::ExpectLog;
 use iskin_session::{MessageVariant, SessionId, SessionRegistry};
+use iskin_types::traits::LlmCaller;
 
 // ── Protocol types ──────────────────────────────────────────────────────────
 
@@ -35,6 +39,69 @@ pub enum ClientEnvelope {
     },
     #[serde(rename = "sessions")]
     Sessions,
+    #[serde(rename = "stage")]
+    Stage,
+    #[serde(rename = "set_stage")]
+    SetStage {
+        stage: u8,
+    },
+}
+
+// ── Stage switch (system-level) ────────────────────────────────────────────
+
+/// Shared handle for the system-level stage switch. The stage-machine loop
+/// owns one side (checks jump requests, reports the current stage); the
+/// WebSocket handler owns the other (issues jump requests, reads the current
+/// stage for the UI). Stages 0..=5.
+#[derive(Clone)]
+pub struct StageSwitch {
+    current: Arc<AtomicU8>,
+    jump: Arc<Mutex<Option<u8>>>,
+}
+
+impl StageSwitch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            current: Arc::new(AtomicU8::new(0)),
+            jump: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The stage currently active in the machine (0..=5).
+    #[must_use]
+    pub fn current(&self) -> u8 {
+        self.current.load(Ordering::SeqCst)
+    }
+
+    /// Request a jump to `target` (0..=5). Ignored when out of range.
+    pub fn request_jump(&self, target: u8) {
+        if target > 5 {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "stage switch: invalid target {target}"
+            );
+            return;
+        }
+        *self.jump.lock().expect_log("stage switch jump poisoned") = Some(target);
+    }
+
+    fn set_current(&self, n: u8) {
+        self.current.store(n.min(5), Ordering::SeqCst);
+    }
+
+    fn take_jump(&self) -> Option<u8> {
+        self.jump
+            .lock()
+            .expect_log("stage switch jump poisoned")
+            .take()
+    }
+}
+
+impl Default for StageSwitch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ── AppState ────────────────────────────────────────────────────────────────
@@ -42,6 +109,7 @@ pub enum ClientEnvelope {
 #[derive(Clone)]
 pub struct AppState {
     registry: Arc<SessionRegistry>,
+    stage_switch: StageSwitch,
 }
 
 // ── Spawn ───────────────────────────────────────────────────────────────────
@@ -50,21 +118,25 @@ pub struct AppState {
 pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
     let registry = iskin_session::SESSIONS.clone();
     let app_registry = registry.clone();
+    let switch = StageSwitch::new();
+    let loop_switch = switch.clone();
 
     tokio::spawn(async move {
-        use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
-        use iskin_core::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
+        use iskin_core::stage_machine::{Stage, StageResult};
 
         let llm = components.llm_caller.clone();
         let model = components.model.clone();
-        let mut machine = StageMachine::Stage0(Stage0::new(
-            iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
-            registry.clone(),
-            None,
-            llm.clone(),
-        ));
+        let mut machine = build_stage(0, llm.clone(), &model, registry.clone());
 
         loop {
+            // System-level jump takes priority (also restarts after Done).
+            if let Some(target) = loop_switch.take_jump() {
+                iskin_logger::log!(iskin_logger::Level::Info, "Stage switch → stage {target}");
+                loop_switch.set_current(target);
+                machine = build_stage(target, llm.clone(), &model, registry.clone());
+                continue;
+            }
+
             let result = match &mut machine {
                 StageMachine::Stage0(s) => s.tick().await,
                 StageMachine::Stage1(s) => s.tick().await,
@@ -72,7 +144,11 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                 StageMachine::Stage3(s) => s.tick().await,
                 StageMachine::Stage4(s) => s.tick().await,
                 StageMachine::Stage5(s) => s.tick().await,
-                StageMachine::Done => break,
+                StageMachine::Done => {
+                    // Pipeline finished — idle until a jump request arrives.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
             };
 
             match result {
@@ -81,35 +157,39 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                 }
                 StageResult::Advance(n) => {
                     iskin_logger::log!(iskin_logger::Level::Info, "Stage {n} → advancing");
-                    machine = match n {
-                        1 => StageMachine::Stage1(Stage1::new(
-                            llm.clone(),
-                            model.clone(),
-                            registry.clone(),
-                            None,
-                        )),
-                        2 => StageMachine::Stage2(Stage2::new(llm.clone(), registry.clone(), None)),
-                        3 => StageMachine::Stage3(Stage3::new(llm.clone(), registry.clone(), None)),
-                        4 => StageMachine::Stage4(Stage4::new(llm.clone(), registry.clone(), None)),
-                        5 => StageMachine::Stage5(Stage5::new(llm.clone(), registry.clone(), None)),
-                        6 => StageMachine::Done,
-                        _ => {
-                            iskin_logger::log!(
-                                iskin_logger::Level::Warning,
-                                "Stage {n}: no such stage, stopping"
-                            );
-                            break;
-                        }
-                    };
+                    loop_switch.set_current(n);
+                    machine = build_stage(n, llm.clone(), &model, registry.clone());
                 }
             }
         }
-
-        iskin_logger::log!(iskin_logger::Level::Info, "Stage machine stopped");
     });
 
     AppState {
         registry: app_registry,
+        stage_switch: switch,
+    }
+}
+
+/// Build the stage-machine variant for stage `n` (0..=5; `Done` otherwise).
+fn build_stage(
+    n: u8,
+    llm: Arc<dyn LlmCaller + Send + Sync>,
+    model: &str,
+    registry: Arc<SessionRegistry>,
+) -> StageMachine {
+    match n {
+        0 => StageMachine::Stage0(Stage0::new(
+            iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
+            registry,
+            None,
+            llm,
+        )),
+        1 => StageMachine::Stage1(Stage1::new(llm, model.to_string(), registry, None)),
+        2 => StageMachine::Stage2(Stage2::new(llm, registry, None)),
+        3 => StageMachine::Stage3(Stage3::new(llm, registry, None)),
+        4 => StageMachine::Stage4(Stage4::new(llm, registry, None)),
+        5 => StageMachine::Stage5(Stage5::new(llm, registry, None)),
+        _ => StageMachine::Done,
     }
 }
 
@@ -258,6 +338,20 @@ async fn handle_client_frame(
             let payload = serde_json::json!({ "type": "sessions", "sessions": sessions });
             send_json(socket, &payload).await
         }
+        ClientEnvelope::Stage => {
+            let payload =
+                serde_json::json!({ "type": "stage", "stage": state.stage_switch.current() });
+            send_json(socket, &payload).await
+        }
+        ClientEnvelope::SetStage { stage } => {
+            if stage > 5 {
+                let err = serde_json::json!({ "type": "error", "text": format!("invalid stage {stage} (0-5)") });
+                return send_json(socket, &err).await;
+            }
+            state.stage_switch.request_jump(stage);
+            let payload = serde_json::json!({ "type": "stage", "stage": stage });
+            send_json(socket, &payload).await
+        }
     }
 }
 
@@ -337,6 +431,7 @@ mod tests {
     fn test_state() -> AppState {
         AppState {
             registry: iskin_session::SESSIONS.clone(),
+            stage_switch: StageSwitch::new(),
         }
     }
 

@@ -123,6 +123,22 @@
   }
   .stage-session-row:hover { background: var(--panel); }
 
+  .stage-btn {
+    padding: 4px 10px;
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .stage-btn.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  .stage-btn:hover { color: var(--text); }
+
   .stream-row {
     display: flex;
     align-items: center;

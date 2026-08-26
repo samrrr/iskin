@@ -26,6 +26,7 @@ type ServerFrame = {
   session_id?: string;
   entries?: TranscriptEntry[];
   sessions?: Array<{ id: string; kind: string; label?: string }>;
+  stage?: number;
   text?: string;
 };
 
@@ -33,6 +34,7 @@ const LOG = (...args: unknown[]) => console.log("[iskin]", ...args);
 
 const sessions = new Map<string, SessionView>();
 let currentSessionId = "";
+let currentStage = 0;
 let activeTab: "stage" | "sessions" = "sessions";
 let activeSubTab: "live" | "transcript" = "live";
 let ws: WebSocket | null = null;
@@ -48,6 +50,7 @@ const tabSessions = q<HTMLButtonElement>("tab-sessions");
 const tabLive = q<HTMLButtonElement>("tab-live");
 const tabTranscript = q<HTMLButtonElement>("tab-transcript");
 const stageInfo = q<HTMLElement>("stage-info");
+const stageSwitch = q<HTMLElement>("stage-switch");
 const stageSessions = q<HTMLElement>("stage-sessions");
 const stagePanel = q<HTMLElement>("stage-panel");
 const sessionsPanel = q<HTMLElement>("sessions-panel");
@@ -234,9 +237,34 @@ function applyTranscript(view: SessionView, entries: TranscriptEntry[]): void {
 
 // ── Stage panel ──────────────────────────────────────────────────────────────
 
+function buildStageSwitch(): void {
+  stageSwitch.innerHTML = "";
+  for (let i = 0; i <= 5; i++) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "stage-btn";
+    btn.textContent = `Stage ${i}`;
+    btn.dataset.stage = String(i);
+    btn.addEventListener("click", () => {
+      LOG("switch to stage", i);
+      currentStage = i;
+      updateStageDisplay();
+      send({ type: "set_stage", stage: i });
+    });
+    stageSwitch.appendChild(btn);
+  }
+  updateStageDisplay();
+}
+
+function updateStageDisplay(): void {
+  stageInfo.textContent = `Stage ${currentStage}`;
+  stageSwitch.querySelectorAll("button").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.stage === String(currentStage));
+  });
+}
+
 function updateStagePanel(): void {
   LOG("update stage panel:", sessions.size, "sessions");
-  stageInfo.textContent = `Sessions (${sessions.size})`;
   stageSessions.innerHTML = "";
   for (const [id, view] of sessions) {
     const div = document.createElement("div");
@@ -316,6 +344,7 @@ function connect(): void {
     statusLine.classList.remove("visible");
     LOG("requesting sessions list");
     send({ type: "sessions" });
+    send({ type: "stage" });
     startPolling();
   });
 
@@ -385,6 +414,7 @@ function startPolling(): void {
     // Re-fetch the session list too, so sessions created after page load
     // (e.g. Stage 1 strategy sessions) appear without a full reload.
     send({ type: "sessions" });
+    send({ type: "stage" });
     if (currentSessionId) requestTranscript(currentSessionId);
   }, POLL_MS);
 }
@@ -425,6 +455,13 @@ function handleFrame(frame: ServerFrame): void {
         LOG("got transcript:", frame.session_id, frame.entries.length, "entries");
         const view = ensureSession(frame.session_id);
         applyTranscript(view, frame.entries);
+      }
+      break;
+
+    case "stage":
+      if (typeof frame.stage === "number") {
+        currentStage = frame.stage;
+        updateStageDisplay();
       }
       break;
 
@@ -469,6 +506,7 @@ tabTranscript.addEventListener("click", () => setSubTab("transcript"));
 LOG("boot: IskIn Web UI v2");
 try {
   setupApiBaseInput();
+  buildStageSwitch();
   connect();
 } catch (e) {
   LOG("boot error:", e);

@@ -759,6 +759,7 @@ dependencies = [
  "iskin_logger",
  "iskin_prompts",
  "iskin_session",
+ "iskin_types",
  "serde",
  "serde_json",
  "tokio",
