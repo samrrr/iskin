@@ -101,34 +101,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Install dependencies if TypeScript is missing. No `--silent` so npm's
     // own error (network/proxy) stays visible instead of being swallowed.
     if !webui.join("node_modules").join("typescript").exists() {
-        let status = Command::new(&npm_cmd)
+        let install = Command::new(&npm_cmd)
             .args(["install", "--include=dev"])
             .current_dir(&webui)
-            .status()
-            .map_err(|error| format!("webui: cannot run `{npm_cmd} install`: {error}"))?;
-        if !status.success() {
-            return Err(format!(
-                "webui: `{npm_cmd} install` failed (exit code {}) -- check network/proxy",
-                status.code().unwrap_or(-1)
-            )
-            .into());
+            .status();
+        match install {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                println!(
+                    "cargo:warning=webui: `{npm_cmd} install` failed (exit code {}) -- Web UI will not be available",
+                    s.code().unwrap_or(-1)
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                println!(
+                    "cargo:warning=webui: cannot run `{npm_cmd} install`: {error} -- Web UI will not be available"
+                );
+                return Ok(());
+            }
         }
     }
 
     // Compile TypeScript via npm (cross-platform: npm resolves `tsc` on Unix,
-    // `tsc.cmd` on Windows). Avoids the fragile manual
-    // `node node_modules/typescript/bin/tsc` path resolution.
-    let status = Command::new(&npm_cmd)
+    // `tsc.cmd` on Windows). On failure we WARN and skip the Web UI instead
+    // of failing the whole build -- the core binary does not depend on it.
+    let build = Command::new(&npm_cmd)
         .args(["run", "build"])
         .current_dir(&webui)
-        .status()
-        .map_err(|error| format!("webui: cannot run `{npm_cmd} run build`: {error}"))?;
-    if !status.success() {
-        return Err(format!(
-            "webui: `{npm_cmd} run build` (tsc) failed (exit code {})",
-            status.code().unwrap_or(-1)
-        )
-        .into());
+        .status();
+    match build {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            println!(
+                "cargo:warning=webui: `{npm_cmd} run build` (tsc) failed (exit code {}) -- Web UI will not be available",
+                s.code().unwrap_or(-1)
+            );
+            return Ok(());
+        }
+        Err(error) => {
+            println!(
+                "cargo:warning=webui: cannot run `{npm_cmd} run build`: {error} -- Web UI will not be available"
+            );
+            return Ok(());
+        }
+    }
+
+    // tsc must have emitted the bundle; if not, skip the Web UI rather than
+    // fail the whole build (seen on Windows where tsc exits 0 without output).
+    let main_js = webui.join("dist").join("main.js");
+    if !main_js.exists() {
+        println!(
+            "cargo:warning=webui: tsc ran but did not emit {} -- Web UI will not be available",
+            main_js.display()
+        );
+        return Ok(());
     }
 
     // Content-hash main.js and style.css.
@@ -138,7 +165,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(hex::encode(&Sha256::digest(&content)[..4]))
     };
 
-    let main_js = webui.join("dist").join("main.js");
     let js_hash = hash_file(&main_js)?;
     let hashed_js = webui.join("dist").join(format!("main.{js_hash}.js"));
     std::fs::rename(&main_js, &hashed_js)?;
