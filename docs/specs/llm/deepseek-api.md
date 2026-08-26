@@ -94,7 +94,7 @@ used for *response parsing*, or the `skip_serializing_if` must be removed.
 
 Currently (2026-07-20): `reasoning_content` is parsed from responses and
 stored in `LlmResponse.thinking`, but the wire-format `ChatMessage` skips it
-on serialization. Multi-turn transcripts with thinking-enabled streams will
+on serialization. Multi-turn transcripts with thinking-enabled sessions will
 need to carry it through.
 
 ---
@@ -179,7 +179,7 @@ message array from scratch every turn.
 
 | Level | `reasoning_effort` | Cost | Use in IskIn |
 |---|---|---|---|
-| Off | (omit `thinking`) | baseline | Impl streams doing simple edits |
+| Off | (omit `thinking`) | baseline | Impl sessions doing simple edits |
 | High | `"high"` | moderate | Main session planning, decomposition |
 | Max | `"max"` | highest | Complex multi-step reasoning |
 
@@ -289,7 +289,7 @@ multi-turn history.
   when absent (needs API confirmation that null is accepted).
 
 Additionally, the current `build_chat_completion_request_body` only sends a
-single user message. Multi-turn transcripts (as built by the stream model in
+single user message. Multi-turn transcripts (as built by the session model in
 `iskin_core`) will need the full message array passed through.
 
 ---

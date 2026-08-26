@@ -1,11 +1,11 @@
-# Stream Model — How IskIn Works
+# Session Model — How IskIn Works
 
 Status: ✅ IMPLEMENTED (M2.3–M2.9, complete 2026-07-17).
 Planning: [multi-stage architecture](../specs/state/architecture.md).
 
 ## Agent Identity
 
-IskIn is a **single system, single process**. Multiple reasoning streams
+IskIn is a **single system, single process**. Multiple reasoning sessions
 run inside one process. There are no agent boundaries. Which session types
 exist is defined by each planning stage — see
 [`architecture.md`](../specs/state/architecture.md).
@@ -13,16 +13,19 @@ exist is defined by each planning stage — see
 **Shared state is NOT yet implemented.** An ENV model — a shared
 representation of the environment (files, project structure, context) — is
 planned for a future milestone. Currently, all state lives in session
-transcripts. Streams communicate through tools, sending each other messages.
+transcripts. Sessions communicate through tools, sending each other messages.
 The transport mechanism is an implementation detail.
 
-## Streams Are Sessions
+## Sessions Are Self-Contained
 
-Every stream is a **session** — data + `run_one_step()`. No persistent async
-tasks, no parked threads. Between steps, the session is idle data in the
-registry (is_running = false). See [`session-structure.md`](session-structure.md) §1.0.
+Every session is a **self-contained reasoning unit** — its own transcript,
+tool set, and runtime dependencies (LLM caller + callbacks), attached via
+`.with_runtime(...)`. No persistent async tasks. Between steps the session
+is idle data in the registry (`SessionState::Idle`). See
+[`session-structure.md`](session-structure.md).
 
-Session states (is_running) and lifecycle: [`stream-lifecycle.md`](stream-lifecycle.md).
+Session states (`Running`/`Idle`) and lifecycle:
+[`session-lifecycle.md`](session-lifecycle.md).
 
 ## Session Types Are Owned by Stages
 
@@ -33,8 +36,8 @@ internally:
 - The stage creates sessions, sets their `kind`, `system_prompt`, and `tools`.
 - Externally, only the `Session` struct is visible — `kind` is an opaque tag
   used by the stage for its own logic.
-- A stage that needs user interaction designates one session as the
-  **current session** — the WebUI renders this session's transcript.
+- The user interacts with a dialogue session; the WebUI renders the
+  transcript of the session the user is viewing (identified by `session_id`).
 
 Examples (not an exhaustive list):
 
@@ -47,15 +50,15 @@ Examples (not an exhaustive list):
 
 These are defined in each stage's code, not in a global registry of types.
 
-## Streams Think on Transcripts
+## Sessions Think on Transcripts
 
-Every stream works on an **accumulated transcript** of its own messages:
+Every session works on an **accumulated transcript** of its own messages:
 thinking, tool calls, tool results, and system messages. The model receives
 the transcript compacted from the top (pinned context intact).
 
 ## See also
 
 - [Session Structure](session-structure.md) — data model, transcript, registry
-- [Stream Lifecycle](stream-lifecycle.md) — is_running, lifecycle, tool sets
+- [Session Lifecycle](session-lifecycle.md) — Running/Idle, lifecycle, tool sets
 - [Interface](../specs/api/user-interface.md) — how users talk to IskIn
 - [LLM & KV-cache](../specs/llm/llm-and-cache.md) — why transcripts are append-only

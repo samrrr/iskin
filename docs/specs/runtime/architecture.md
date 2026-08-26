@@ -6,7 +6,7 @@ sidecars, no external orchestration frameworks.
 **Runtime shape: session-based.** Internally IskIn runs as multiple
 **sessions** — each with its own transcript, tools, and system prompt.
 Session types are defined by planning stages, not by a fixed global list.
-See [`stream-model.md`](../../concepts/stream-model.md).
+See [`session-model.md`](../../concepts/session-model.md).
 
 ## Architecture
 
@@ -42,9 +42,10 @@ Expected new state: build.rs shows the mismatch
 
 ### Session-Based Execution
 
-All work happens in **sessions** — data + `run_one_step()`. Sessions are
-created by planning stages (0–5). Each session runs one LLM call + one
-tool execution per step. See [`session-structure.md`](../../concepts/session-structure.md).
+All work happens in **sessions** — self-contained data + runtime deps
+(LLM caller, tools, callbacks). Sessions are created by planning stages
+(0–5). A one-shot runner executes one LLM call + tool execution per step,
+then the session goes idle. See [`session-structure.md`](../../concepts/session-structure.md).
 
 The planning pipeline is defined in [`state/architecture.md`](../state/architecture.md):
 - Stage 0: user-LLM dialogue → free-form plan
@@ -63,14 +64,14 @@ context, tools, and LLM settings. Implemented as Rust enums + match dispatch.
 
 ### Runtime
 
-Custom Rust runtime on **tokio**: async tasks for sessions,
-channels for inter-session communication.
+Custom Rust runtime on **tokio**: each session runs a one-shot runner
+spawned by `send_message`; no long-lived worker loops.
 
 ## Rust Stack
 
 | Concern | Crate |
 |---|---|
-| Async runtime, parallel streams | `tokio` |
+| Async runtime, parallel sessions | `tokio` |
 | Typed transitions, serialization | `serde` + `serde_json` |
 | LLM API (DeepSeek) | `reqwest` |
 
@@ -80,11 +81,11 @@ Crate names use underscores everywhere.
 
 | Crate | Role |
 |---|---|
-| `iskin_types` | Shared vocabulary: `Action`, `Transition`, `SessionKind`, `StepResult`; traits: `LlmCaller`, `ToolExecutor`. Zero IO, zero logic. |
+| `iskin_types` | Shared vocabulary: `LlmRequest`/`LlmResponse`/`LlmMessage`, `SessionState`, `StreamEvent`, tool types (`Tool`, `ToolRegistry`, `ToolHandler`); traits: `LlmCaller`, `Environment`. Zero IO, zero logic. |
 | `iskin_llm` | LLM caller: DeepSeek client, prompt templates, response parsing, retry/timeout. Pure transport. |
 | `iskin_env` | Environment representative: files, system, installed programs. Read-only. |
 | `iskin_tools` | Action executor: read/write files, run commands. All mutations + safety policy live here. |
-| `iskin_session` | Session model: `Session`, `Message`, `Transcript`, multi-file rotation, compaction, `SessionRegistry` |
+| `iskin_session` | Self-contained `Session` (data + runtime deps), one-shot runner, `SessionMode`, `Message`/`MessageVariant`, compaction, `SessionRegistry` |
 | `iskin_prompts` | System prompts: markdown templates embedded into the binary via `include_str!` (`crates/iskin_prompts/src/prompts/`) |
 | `iskin_config` | Configuration: reads `bin/folders-config.json`, resolves storage and workspace paths |
 | `iskin_logger` | Structured logging |

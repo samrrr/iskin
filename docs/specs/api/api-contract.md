@@ -37,8 +37,8 @@ Server responds with `sessions` frame.
 ```
 
 Send a message to a specific session. If the session is busy, the message
-queues in its inbox and is processed after the current step. If idle,
-triggers a new `run_one_step()`.
+queues and is processed after the current step. If idle, it spawns the
+session's one-shot runner.
 
 ### `transcript`
 

@@ -1,7 +1,7 @@
 # LLM, KV-Cache, and Why Transcripts Are Append-Only
 
 Status: written 2026-07-18 with Nikita. Foundational background for
-[`stream-model.md`](../../concepts/stream-model.md).
+[`session-model.md`](../../concepts/session-model.md).
 Also see [`deepseek-api.md`](deepseek-api.md) for the DeepSeek-specific message format.
 This document explains the physics we build on: what an LLM call actually is,
 what the KV-cache does, why rewriting history is forbidden, and how compaction
@@ -27,7 +27,7 @@ Key consequences:
   *entire* transcript (system prompt + all messages) and the model predicts
   the continuation. The model never "remembers the previous message" — it
   re-reads it, every single time.
-- **For IskIn this means: the transcript IS the stream's state.** The model is
+- **For IskIn this means: the transcript IS the session's state.** The model is
   a stateless transition function applied to it (this is the LLM-as-state-transition model in
   [`architecture.md`](../runtime/architecture.md), generalized: the "state" is the visible window of the
   transcript). Whoever controls the transcript controls the cognition.
@@ -167,7 +167,7 @@ ENV model = long-term memory (planned).
 - **R1 — Append-only transcripts.** No edits, deletions, or reordering of
   existing messages outside compaction.
 - **R2 — Byte-stable prefix.** Pinned context and system prompt are identical
-  across calls within a stream. Nothing volatile (time, counters, randomness)
+  across calls within a session. Nothing volatile (time, counters, randomness)
   above the transcript tail.
 - **R3 — Compaction is a discrete event.** High-water trigger, large step to a
   low-water mark, oldest-unpinned-first, pinned context and recent tail
@@ -186,12 +186,12 @@ ENV model = long-term memory (planned).
 
 ## Open Questions
 
-- Exact high/low-water marks (config keys, per stream type?) — Session's
+- Exact high/low-water marks (config keys, per session type?) — Session's
   transcript is long-lived and may need different thresholds than short Impl
-  streams.
+  sessions.
 - Should the `[compacted]` marker enumerate dropped tool calls ("you already
   read src/lib.rs twice") to further suppress looping?
 - Do we ever need summarization, or is drop+summarize sufficient?
   Revisit after real usage data.
-- Surfacing provider cache metrics (hit/miss token counts per call) in stream
+- Surfacing provider cache metrics (hit/miss token counts per call) in session
   telemetry to catch accidental cache-busting regressions early.

@@ -264,7 +264,7 @@ pub struct ToolOutput {
 
 ### 5.1 When should_stop fires
 
-The worker loop decides whether to continue after each `run_one_step`:
+The runner decides whether to continue after each step:
 
 ```
 cont = new_pending || !last_should_stop

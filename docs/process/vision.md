@@ -32,10 +32,10 @@ This is not engineering. It is a chat loop with tools. The LLM is used as the en
 
 IskIn replaces the chat loop with a **designed cognitive architecture**:
 
-1. **Transcript-based working memory** — the stream's accumulated action history is its context
+1. **Transcript-based working memory** — the session's accumulated action history is its context
 2. **LLM as a state transition function** — typed input/output, not a chatbot
-3. **Parallel reasoning streams** — multiple LLM calls on independent sub-tasks
-4. **Monitor LLMs** — separate calls watch each stream, decide merge/continue/kill
+3. **Parallel reasoning sessions** — multiple LLM calls on independent sub-tasks
+4. **Monitor LLMs** — separate calls watch each session, decide merge/continue/kill
 5. **Multi-stage planning** — iterative refinement from strategy to execution
 
 Full architecture dive: [`architecture.md`](../specs/runtime/architecture.md).

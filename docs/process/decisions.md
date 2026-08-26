@@ -11,7 +11,7 @@ sidecars, no LangGraph, no hybrid runtime.
 - The LLM-as-state-transition model maps directly onto Rust's type
   system: `enum Action`, `struct Transition`, serde. The compiler
   enforces "deterministic where possible".
-- Parallel streams map onto tokio tasks + channels.
+- Parallel sessions map onto tokio tasks + channels.
 - A hybrid (Rust core + Python components over HTTP) loses the
   type-safety benefit at every boundary.
 
@@ -45,6 +45,6 @@ Full details: [`config-strategy.md`](../specs/runtime/config-strategy.md),
 directory layout: [`storage.md`](../specs/runtime/storage.md).
 
 **Rationale:**
-- Parallel streams need different LLM settings → DI.
+- Parallel sessions need different LLM settings → DI.
 - Paths are infrastructure → single JSON file in `bin/`.
 - Testing: `only_ram` flag for unit tests, `--config` override for integration.

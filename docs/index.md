@@ -6,8 +6,8 @@ Foundational ideas and models. Read these before specs.
 
 | File | What |
 |---|---|
-| [`stream-model.md`](concepts/stream-model.md) | Session types owned by stages, ENV model (planned), transcripts |
-| [`stream-lifecycle.md`](concepts/stream-lifecycle.md) | is_running, lifecycle, tool sets |
+| [`session-model.md`](concepts/session-model.md) | Session types owned by stages, ENV model (planned), transcripts |
+| [`session-lifecycle.md`](concepts/session-lifecycle.md) | Running/Idle, lifecycle, tool sets |
 | [`session-structure.md`](concepts/session-structure.md) | Session data model, transcript, compaction, registry |
 
 ## Specifications
@@ -38,7 +38,7 @@ WebSocket protocol, user interface.
 
 | File | What |
 |---|---|
-| [`api-contract.md`](specs/api/api-contract.md) | WebSocket API contract — endpoint, protocol, channels, test flow |
+| [`api-contract.md`](specs/api/api-contract.md) | WebSocket API contract — endpoint, protocol, message routing, test flow |
 | [`messages.md`](specs/api/messages.md) | Message catalog — every `{type}` sent between server and UI |
 | [`user-interface.md`](specs/api/user-interface.md) | Communication interface — M1 (file) and M2+ (WebSocket) |
 
@@ -57,7 +57,7 @@ Multi-stage planning pipeline.
 |---|---|
 | [`architecture.md`](specs/state/architecture.md) | Overview, pipeline, validation rules |
 | [`stage-0.md`](specs/state/stage-0.md) | Stage 0 — initial dialogue, free-form plan formation |
-| [`stage-1.md`](specs/state/stage-1.md) | Stage 1 — strategy generation (3 streams, review, ranking) |
+| [`stage-1.md`](specs/state/stage-1.md) | Stage 1 — strategy generation (3 sessions, review, ranking) |
 | [`stage-2.md`](specs/state/stage-2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
 | [`stage-3.md`](specs/state/stage-3.md) | Stage 3 — final verification against actual code |
 | [`stage-4.md`](specs/state/stage-4.md) | Stage 4 — plan execution (orchestrator + impl sessions per item) |
@@ -77,8 +77,5 @@ Roadmap, milestones, decisions, and engineering plans.
 |---|---|
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
 | [`decisions.md`](process/decisions.md) | Append-only decision log (D1, D2, D5) |
-| [`m1.md`](process/m1.md) | M1 — Proof of Concept (READONLY) |
-| [`m2.md`](process/m2.md) | M2 — Full Architecture (READONLY) |
-| [`m3.md`](process/m3.md) | M3 — Session Model (READONLY) |
 | [`m4.md`](process/m4.md) | M4 — State Architect Refactoring (IN PROGRESS: M4.1 ✅, M4.2 ✅, M4.3-4.7 📋) |
 | [`m5.md`](process/m5.md) | M5 — Web UI & Polish (PLANNED) |

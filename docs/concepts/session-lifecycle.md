@@ -1,115 +1,108 @@
-# Stream Lifecycle — What a Single Stream Is
+# Session Lifecycle — Running and Idle
 
-Status: ✅ SPECIFIED (2026-07-19). Types live in `iskin_types::stream`.
+Status: ✅ SPECIFIED (updated 2026-08-26 for the self-contained session model).
 
 ## Definition
 
-A **stream** is a reasoning loop inside a single IskIn process. It is
-not a separate agent, not a separate process. It is a **session** — data +
-`run_one_step()`. No persistent async task. No parked thread. Between steps,
-the stream is idle data in the registry (is_running = false).
+A **session** is a self-contained reasoning unit inside a single IskIn
+process: its own transcript, system prompt, tool set, and runtime
+dependencies (LLM caller + callbacks). It is **not** a separate process and
+**not** a long-lived task. A session is shared behind
+`Arc<RwLock<Session>>` in the registry; between steps it is idle data.
 
-Full session model: [`session-structure.md`](session-structure.md) §1.0.
+Full data model: [`session-structure.md`](session-structure.md).
 Which session types exist is defined by each **stage** (see
-[`stream-model.md`](stream-model.md)).
+[`session-model.md`](session-model.md)).
 
-## is_running
+## State — `SessionState { Running, Idle }`
 
-A session is either executing or idle:
+A session is in exactly one of two states:
 
-### Running (is_running = true)
+### Running
 
-The session has a worker spawned. It is:
+A **runner** is active. The session is:
 
-- Waiting for an LLM response (model is generating tokens)
-- Waiting for a tool result (tool call is executing)
+- Waiting for an LLM response, or
+- Executing a tool call.
 
-### Idle (is_running = false)
+### Idle
 
-The session is not executing. No worker is spawned. Its transcript is
-preserved on disk, but nothing runs.
+No runner is active. The transcript is on disk, but nothing runs.
 
-An idle session starts only when **another session sends it a message** —
-the sender sets `is_running = true` and spawns a worker (see
-[`session-structure.md` §1.0a](session-structure.md#10a-inbox--concurrency-control)).
+An idle session starts when a message is delivered via `send_message` —
+that atomically flips it to `Running` and spawns its one-shot runner.
+A session created `Running` (e.g. a generation session) starts immediately
+when inserted into the registry.
 
-## The Reasoning Loop
+## The Runner — one-shot, single exit point
 
-Every stream runs the same fundamental loop:
+Every session runs the same loop:
 
 ```
-while is_running:
-    model_output = llm.generate(transcript)
-    if model_output is a tool call:
-        flush transcript to disk immediately    ← NON-NEGOTIABLE
-        result = execute_tool(model_output)
-        append result to transcript
-        flush transcript to disk
-    else:
-        # model produced a final response — stream decides next state
-        if work is done:
-            send result message to target stream via tool
-            is_running = false
-        else:
-            # should not happen — model must always call a tool or finish
-            error
+async fn run_runner(arc) {
+    loop {
+        match run_one_step(&arc).await {
+            Continue => {}                       // non-terminal tool → feed back
+            Complete => {
+                if pending_messages.is_empty() {
+                    state = Idle; return;        // ← single exit point
+                }
+                // new messages arrived → loop again
+            }
+        }
+    }
+}
 ```
 
-There is no special sauce. All session kinds run this same loop.
-The differences are in **which tools are available** and **what constraints are enforced**.
+`run_one_step` performs one LLM call → tool execution → continuation
+decision. The runner terminates when the session goes idle; a new runner is
+spawned by the next `send_message`.
 
-### Communication Between Streams
+## Message Delivery — `send_message`
 
-Streams communicate by sending each other messages **through tools** — not through
-channel primitives. The transport mechanism (tokio channels, files, whatever)
-is an implementation detail hidden behind the tool interface.
+A session receives messages from the user (via the API) or from a stage.
+`send_message` queues the message and — under one lock — starts the runner
+if the session is idle. There is no mailbox actor and no channel: the
+`pending_messages` queue + `Running`/`Idle` state is all the concurrency
+the session needs.
 
-From a stream's perspective, "send a message to another session" is a tool call, same as
-"write a file" or "run a command." The stream doesn't know or care whether the
-message travels through an mpsc channel or a file on disk.
+The invariant:
 
-### Transcript — Memory First, Disk for Recovery
+> If `pending_messages` is non-empty, a runner is alive or is about to start.
 
-The session transcript is **always in memory** — it is the active working
-state of the session. On every message push, it is also flushed to disk
-for crash recovery and process restart.
+## Dialogue vs Internal — `SessionMode`
 
-For the full persistence model (flush policy, directory layout, compaction):
-see [`session-structure.md`](session-structure.md) §2.
+- `Dialogue` — talks to the user; a text-only reply is a valid "done,
+  waiting for the user" exit.
+- `Internal` — no user dialogue; completion is signalled only by a
+  terminal tool (`should_stop = true`). A text-only reply is an anomaly:
+  the session feeds back "remember your Goal, continue until completion"
+  and retries (capped).
 
-## Wake and Sleep
+## Transcript — Memory First, Disk for Recovery
 
-A stream does not decide to wake up on its own. It is always kicked by an
-external message from another stream or from the user.
+The transcript is always in memory (the active working state) and flushed
+to disk on every push. Full persistence model: see
+[`session-structure.md`](session-structure.md).
 
-A stream decides to sleep **on its own**, after finishing what it was asked
-to do — work complete, escalated waiting for input, or all children finished.
+## Tool Sets Per Session
 
-Specific wake/sleep triggers are defined by each session kind — see the
-creating stage's documentation for details.
-
-## Tool Sets Per Stream
-
-Each session type has a specific set of available tools — defined in
-[`tools.md`](../specs/tools/tools.md). Tool availability is set by the
-stage code at session creation time.
+Each session type has a specific set of available tools, set by the stage
+code at creation time. See [`tools.md`](../specs/tools/tools.md).
 
 ## Persistent Identity
 
-A stream is not ephemeral. Its session data is always in the registry or on
-disk. See [`session-structure.md` §4](session-structure.md#4-session-registry)
-for the full registry lifecycle (create, step, escalate, resume, complete).
+A session is not ephemeral. Its data is always in the registry or on disk.
+See [`session-structure.md`](session-structure.md) for the registry lifecycle.
 
-## Stream vs Async Task
+## Session vs Runner
 
-A stream is the **logical** construct — a role, a transcript, a set of tools.
-An async task is the **runtime** vehicle that runs one step.
-
-The session model: `Session` (data) + `run_one_step()` (step function).
-For the full session data model, transcript, registry, and compaction,
-see [`session-structure.md`](session-structure.md).
+A session is the **logical** construct — a role, a transcript, a set of
+tools, its runtime deps. The **runner** is the short-lived task that
+executes one or more steps and then exits. A session never owns a
+long-lived thread.
 
 ## See Also
 
-- [Stream Model](stream-model.md) — session types, transcripts
+- [Session Model](session-model.md) — session types, transcripts
 - [LLM & KV-cache](../specs/llm/llm-and-cache.md) — transcript compaction rules

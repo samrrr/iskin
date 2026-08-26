@@ -55,13 +55,13 @@ increasing detail. **The user always has the final say.**
 Stage 0: user-LLM dialogue → free-form plan.md
        │  (user says "Следующая стадия")
        ▼
-Stage 1: 3 streams → dedup → 3r review → rank → user-LLM dialogue finalizes
+Stage 1: 3 sessions → dedup → 3r review → rank → user-LLM dialogue finalizes
        │
        ▼
 Stage 2: expand → +test/review/fix → concretize → 5r review → user reviews
        │
        ▼
-Stage 3: N-stream code verify → user-LLM dialogue → final presentation
+Stage 3: N-session code verify → user-LLM dialogue → final presentation
        │
        ▼
 Stage 4: orchestrator session → impl sessions per item → modified plan + code changes
@@ -99,11 +99,11 @@ This applies to ALL stages — every LLM call that produces structured output.
 | Stage | Reviews | Rounds | Parallelism |
 |-------|---------|--------|-------------|
 | 0 | None | N/A | N/A (dialogue) |
-| 1 | N streams (per plan) | 3 | Parallel reviews |
-| 2 | 1 stream | 5 | Sequential fix |
-| 3 | N streams (per item) | User-guided | Parallel verification |
+| 1 | N sessions (per plan) | 3 | Parallel reviews |
+| 2 | 1 session | 5 | Sequential fix |
+| 3 | N sessions (per item) | User-guided | Parallel verification |
 | 4 | Manual (user) | As needed | Sequential (per item) |
-| 5 | 5-10 streams + merge | 1 pass | Parallel review, parallel fix |
+| 5 | 5-10 sessions + merge | 1 pass | Parallel review, parallel fix |
 
 ## Output Validation per Stage
 
@@ -135,26 +135,26 @@ or merged, 3-char codes are stable — no renumbering needed.
 
 ## Implementation Notes
 
-### Stream orchestration
+### Session orchestration
 
 ```
 Main
 ├── Stage 1
-│   ├── strategy_stream_minimal  ─┐
-│   ├── strategy_stream_balanced ─┤ parallel
-│   ├── strategy_stream_deep     ─┘
-│   ├── merge_stream             (dedup only, after all 3)
+│   ├── strategy_session_minimal  ─┐
+│   ├── strategy_session_balanced ─┤ parallel
+│   ├── strategy_session_deep     ─┘
+│   ├── merge_session             (dedup only, after all 3)
 │   ├── review_session_N          (N parallel)
 │   │   └── fix_rounds           (sequential per plan, max 3)
-│   ├── merge_ranking_stream     (rank survivors)
+│   ├── merge_ranking_session     (rank survivors)
 │   └── present to user → user decides
 ├── Stage 2 (after user accepts/modifies a plan)
-│   ├── expand_stream            (1 LLM → atomic items)
-│   ├── concretize_stream        (1 LLM → fill testing+review)
+│   ├── expand_session            (1 LLM → atomic items)
+│   ├── concretize_session        (1 LLM → fill testing+review)
 │   ├── review_loop              (5 rounds, sequential fix)
 │   └── user reviews → accept / revise / reject
 ├── Stage 3 (after Stage 2 completes)
-│   ├── verify_stream_N          (N parallel, one per item)
+│   ├── verify_session_N          (N parallel, one per item)
 │   ├── user_llm_dialogue        (fix / merge / split items)
 │   └── final presentation → user decides
 ├── Stage 4 (after user accepts)
@@ -163,7 +163,7 @@ Main
 │   └── user interaction via natural language
 └── Stage 5 (after execution completes)
     ├── review_session_N         (5-10 parallel, scan code)
-    ├── merge_stream             (dedup only)
+    ├── merge_session             (dedup only)
     └── fix_session_N            (M parallel, one per finding)
 ```
 
