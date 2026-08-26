@@ -136,8 +136,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join("typescript")
         .join("lib")
         .join("tsc.js");
+    let tsconfig = webui.join("tsconfig.json");
     let status = Command::new(&node_cmd)
         .arg(&tsc_js)
+        .arg("--project")
+        .arg(&tsconfig)
         .current_dir(&webui)
         .status()
         .map_err(|error| format!("webui: cannot run `{node_cmd} tsc.js`: {error}"))?;
