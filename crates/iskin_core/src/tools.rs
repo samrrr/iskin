@@ -169,6 +169,7 @@ pub fn stage4_orchestrator_toolset() -> ToolRegistry {
     reg.register(t::edit::definition());
     reg.register(t::delete::definition());
     reg.register(t::run_command::definition());
+    reg.register(t::provide_item_info::definition());
     reg.register(t::advance_from_4_to_next_stage::definition());
     reg
 }

@@ -15,6 +15,7 @@ pub mod delete;
 pub mod edit;
 pub mod implementation_complete;
 mod noop;
+pub mod provide_item_info;
 pub mod read;
 pub mod run_command;
 pub mod spawn_impl;

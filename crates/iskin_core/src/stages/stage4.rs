@@ -63,9 +63,14 @@ impl Stage4 {
         let item_file = execution::stage4_dir().join(format!("{item}.md"));
         let result_file = execution::result_path(item);
 
+        let answer_context = match execution::take_answer(item) {
+            Some(ans) => format!("The user provided this additional information:\n\n{ans}"),
+            None => "No additional user information was provided.".to_string(),
+        };
         let prompt = iskin_prompts::STAGE_4_IMPL
             .replace("{ITEM_FILE}", &item_file.display().to_string())
-            .replace("{RESULT_FILE}", &result_file.display().to_string());
+            .replace("{RESULT_FILE}", &result_file.display().to_string())
+            .replace("{ANSWER_CONTEXT}", &answer_context);
 
         let validate_path = result_file.clone();
         let validate = Box::new(move || execution::validate_result(&validate_path));
@@ -256,6 +261,19 @@ impl Stage for Stage4 {
                 self.finish_item(&item).await;
             }
             return StageResult::Running;
+        }
+
+        // Re-queue any need-info items whose answer arrived.
+        match execution::re_queue_answered(&execution::stage4_dir()) {
+            Ok(requeued) => {
+                for item in requeued {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Info,
+                        "[stage4] re-queued '{item}' (answer received)"
+                    );
+                }
+            }
+            Err(e) => iskin_logger::log!(iskin_logger::Level::Warning, "[stage4] {e}"),
         }
 
         // Pick the next queued item.

@@ -14,6 +14,10 @@ Read it first — it describes exactly what to change and the expected result.
 The code lives in `{workspace_dir}`. Use `read`, `edit`, `write`, and
 `run_command` to inspect and change it.
 
+## Additional information
+
+{ANSWER_CONTEXT}
+
 ## Rules
 
 1. Implement ONLY this item — nothing outside its scope.

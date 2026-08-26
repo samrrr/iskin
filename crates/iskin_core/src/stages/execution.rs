@@ -228,6 +228,53 @@ pub fn read_result(path: &Path) -> ItemResult {
     }
 }
 
+// ── Need-info answers ──────────────────────────────────────────────
+
+/// Per-item answer sidecars (the user's reply to a `need info` question).
+/// Path is shared with the `provide_item_info` tool handler in `iskin_tools`.
+pub fn answers_dir() -> PathBuf {
+    stage4_dir().join("answers")
+}
+
+pub fn answer_path(item_id: &str) -> PathBuf {
+    answers_dir().join(format!("{item_id}.json"))
+}
+
+/// Read the user's recorded answer for an item, if any.
+pub fn read_answer(item_id: &str) -> Option<String> {
+    let content = std::fs::read_to_string(answer_path(item_id)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&content).ok()?;
+    value
+        .get("answer")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// Read and consume (delete) the user's answer for an item, if any.
+pub fn take_answer(item_id: &str) -> Option<String> {
+    let path = answer_path(item_id);
+    let answer = read_answer(item_id);
+    let _ = std::fs::remove_file(&path);
+    answer
+}
+
+/// Re-queue any `ℹ️ need info` item whose answer sidecar has arrived.
+/// Returns the re-queued item IDs.
+pub fn re_queue_answered(dir: &Path) -> Result<Vec<String>, String> {
+    let Some(content) = read_plan(dir) else {
+        return Ok(Vec::new());
+    };
+    let answers = dir.join("answers");
+    let mut requeued = Vec::new();
+    for (id, status) in parse_status_table(&content) {
+        if status == STATUS_NEED_INFO && answers.join(format!("{id}.json")).exists() {
+            set_status(dir, &id, STATUS_QUEUED)?;
+            requeued.push(id);
+        }
+    }
+    Ok(requeued)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +415,35 @@ mod tests {
         assert!(rows.iter().all(|(_, s)| s == STATUS_QUEUED));
         assert!(dst.path().join("a3k.md").exists());
         assert!(dst.path().join("bf7.md").exists());
+    }
+
+    #[test]
+    fn re_queue_answered_requeues_need_info_items_with_answers() {
+        let dir = temp();
+        write_plan(
+            dir.path(),
+            &[
+                ("a3k", "x", "a3k.md", STATUS_DONE),
+                ("bf7", "y", "bf7.md", STATUS_NEED_INFO),
+                ("xq2", "z", "xq2.md", STATUS_NEED_INFO),
+            ],
+        );
+        let ans_dir = dir.path().join("answers");
+        fs::create_dir_all(&ans_dir).unwrap();
+        fs::write(
+            ans_dir.join("bf7.json"),
+            r#"{"item_id":"bf7","answer":"use PostgreSQL"}"#,
+        )
+        .unwrap();
+
+        let requeued = re_queue_answered(dir.path()).unwrap();
+        assert_eq!(requeued, vec!["bf7".to_string()]);
+
+        let content = fs::read_to_string(dir.path().join("plan.md")).unwrap();
+        let rows = parse_status_table(&content);
+        let bf7 = rows.iter().find(|(id, _)| id == "bf7").unwrap();
+        assert_eq!(bf7.1, STATUS_QUEUED);
+        let xq2 = rows.iter().find(|(id, _)| id == "xq2").unwrap();
+        assert_eq!(xq2.1, STATUS_NEED_INFO); // no answer → untouched
     }
 }
