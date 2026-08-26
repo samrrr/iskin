@@ -94,68 +94,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Detect npm -- try `npm`, then `npm.cmd` (Windows).
     let (npm_cmd, npm_check) = find_command("npm");
     if let Err(error) = npm_check {
-        println!("cargo:warning=webui: npm not found ({error}) -- Web UI won't be available");
-        return Ok(());
+        return Err(format!("webui: npm not found ({error}) -- the Web UI is required").into());
     }
 
     // Install dependencies if TypeScript is missing. No `--silent` so npm's
     // own error (network/proxy) stays visible instead of being swallowed.
     if !webui.join("node_modules").join("typescript").exists() {
-        let install = Command::new(&npm_cmd)
+        let status = Command::new(&npm_cmd)
             .args(["install", "--include=dev"])
             .current_dir(&webui)
-            .status();
-        match install {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                println!(
-                    "cargo:warning=webui: `{npm_cmd} install` failed (exit code {}) -- Web UI will not be available",
-                    s.code().unwrap_or(-1)
-                );
-                return Ok(());
-            }
-            Err(error) => {
-                println!(
-                    "cargo:warning=webui: cannot run `{npm_cmd} install`: {error} -- Web UI will not be available"
-                );
-                return Ok(());
-            }
+            .status()
+            .map_err(|error| format!("webui: cannot run `{npm_cmd} install`: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "webui: `{npm_cmd} install` failed (exit code {}) -- check network/proxy",
+                status.code().unwrap_or(-1)
+            )
+            .into());
         }
     }
 
     // Compile TypeScript via npm (cross-platform: npm resolves `tsc` on Unix,
-    // `tsc.cmd` on Windows). On failure we WARN and skip the Web UI instead
-    // of failing the whole build -- the core binary does not depend on it.
-    let build = Command::new(&npm_cmd)
+    // `tsc.cmd` on Windows).
+    let status = Command::new(&npm_cmd)
         .args(["run", "build"])
         .current_dir(&webui)
-        .status();
-    match build {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            println!(
-                "cargo:warning=webui: `{npm_cmd} run build` (tsc) failed (exit code {}) -- Web UI will not be available",
-                s.code().unwrap_or(-1)
-            );
-            return Ok(());
-        }
-        Err(error) => {
-            println!(
-                "cargo:warning=webui: cannot run `{npm_cmd} run build`: {error} -- Web UI will not be available"
-            );
-            return Ok(());
-        }
+        .status()
+        .map_err(|error| format!("webui: cannot run `{npm_cmd} run build`: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "webui: `{npm_cmd} run build` (tsc) failed (exit code {})",
+            status.code().unwrap_or(-1)
+        )
+        .into());
     }
 
-    // tsc must have emitted the bundle; if not, skip the Web UI rather than
-    // fail the whole build (seen on Windows where tsc exits 0 without output).
+    // tsc must have emitted the bundle; a silent exit-0 without dist/main.js
+    // means a broken typescript install.
     let main_js = webui.join("dist").join("main.js");
     if !main_js.exists() {
-        println!(
-            "cargo:warning=webui: tsc ran but did not emit {} -- Web UI will not be available",
+        return Err(format!(
+            "webui: tsc ran but did not emit {} -- run `npx tsc` in webui/ to see the real error (likely a broken node_modules)",
             main_js.display()
-        );
-        return Ok(());
+        )
+        .into());
     }
 
     // Content-hash main.js and style.css.
