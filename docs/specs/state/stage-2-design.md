@@ -13,12 +13,12 @@ Spec: [stage-2.md](stage-2.md).
 | Q4 | Content of `tst`/`rev`/`fix` before Concretize | **A title (heading) at minimum.** Concretize overwrites with the specifics. |
 | Q5 | Validate `fix_complete`? | **Yes.** Every plan-finalising terminal tool (`expand_complete`, `concretize_complete`, `fix_complete`) runs the same `validate_plan` DI callback — the plan from the LLM must always be structurally valid. |
 | Q6 | Review result shape | **A file on disk** (`plan.review.json`), not a tool argument. |
-| Q7 | "Write own plan" | **Out-of-band.** The user edits `plan/` files directly; Stage 2 validates the directory before Stage 3 and surfaces errors. |
 
 **Review-loop mechanics (the 10% risk):**
 - Up to 5 rounds. Each round = one review session (fresh `Internal` session).
 - `ok` → accept the plan (early exit).
-- `destroy` → reject + restart (early exit).
+- `destroy` → plan eliminated (surfaced to the user; the system-level stage
+  switch decides what happens next).
 - `fixable` → one fix session → next round.
 - After round 5: `ok` → accept; `fixable` → survive with errors attached; `destroy` → eliminate.
 
@@ -44,7 +44,8 @@ Five phases:
    (`fix_complete` terminal, also DI-validates the plan) then the next round.
 5. **User review** — `Dialogue` session (same pattern as Stage 0/1 dialogue),
    terminal `advance_from_2_to_next_stage` = accept → Stage 3; the user's
-   text drives revise / reject+restart / write-own.
+   text drives revise. Reject / restart / write-own are handled by the
+   system-level stage switch, not by Stage 2.
 
 **Why sessions, not `llm.call()`:** the review loop is multi-turn and
 read/write-heavy; sessions give compaction, persistence, and the terminal-tool
@@ -168,7 +169,7 @@ sequenceDiagram
         alt verdict == ok
             T->>T: → UserReview (accept path)
         else verdict == destroy
-            T->>T: → reject + restart
+            T->>T: → surface to user (system switch decides)
         else fixable
             T->>F: insert(Fix, Running)
             F->>F: fix plan + fix_complete

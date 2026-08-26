@@ -89,8 +89,6 @@ Selected plan (Stage 1)
   │  USER REVIEWS       │
   │  ✓ accept           │
   │  ✏ revise           │
-  │  ✗ reject+restart   │
-  │  ✎ write own        │
   └─────────────────────┘
 ```
 
@@ -165,8 +163,10 @@ and review instructions.
 |------------|-------------|
 | **Accept** | → Stage 3 |
 | **Revise** | User acts as reviewer — requests specific fixes. Unlimited rounds. |
-| **Reject & restart** | Discarded → back to Stage 0, reformulate intent |
-| **Write own plan** | User edits `plan/` files directly (out-of-band); system validates the directory → Stage 3 |
+
+Rejecting the plan, restarting, or supplying a plan of the user's own are
+**not** Stage 2 options — they are handled by the system-level stage switch
+(see [`architecture.md`](architecture.md)), which lives above the stages.
 
 **Key difference from Stage 1:** the user is a reviewer, not just a picker.
 They say "change item bf7 to also handle edge case X" and the system

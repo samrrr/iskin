@@ -72,7 +72,7 @@ Stage 0 plan (free form)
   │       Merge #2 (rank)
   │             │
   │       User-LLM dialogue
-  │       → select/modify/reject
+  │       → select/modify
   └─────────────────────┘
 ```
 
@@ -155,7 +155,6 @@ overall score, and the four axis scores with rationales.
 The user discusses the options with the LLM in free-form natural language:
 - "I like plan #2, but can we add error handling from plan #1?"
 - "Modify plan #3 to also cover the database migration."
-- "Reject all of these, let's start over."
 - "Plan #1 is perfect, proceed."
 
 The LLM asks clarifying questions, records modifications, and calls
@@ -166,5 +165,6 @@ The LLM asks clarifying questions, records modifications, and calls
 The dialogue session is **current** — the WebUI renders its transcript.
 
 **Zero plans survive review:** the dialogue session presents this to the
-user. The LLM and user can write a new plan from scratch in the dialogue,
-or abort back to Stage 0.
+user. The LLM and user can write a new plan from scratch in the dialogue.
+Rejecting everything and restarting from stage 0 is handled by the
+system-level stage switch, not by Stage 1.

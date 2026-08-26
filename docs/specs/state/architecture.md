@@ -18,11 +18,27 @@ The agent has a **state** — the current planning stage it occupies.
   │Stage 0│ → │Stage 1│ → │Stage 2│ → │Stage 3│ → │Stage 4│ → │Stage 5│
   └───────┘   └───────┘   └───────┘   └───────┘   └───────┘   └───────┘
        ↑                                                           │
-       └─────────────────── abort ─────────────────────────────────┘
+       └──────────────── stage switch (system-level) ──────────────┘
 ```
 
 Transitions (→) are fast data transformations — the output of one stage
-becomes the input of the next. Abort returns to stage 0 from any stage.
+becomes the input of the next. Jumping to another stage (including back to
+stage 0) is a **system-level switch**, not a stage concern — see below.
+
+### Stage Switch (system-level)
+
+The pipeline is **strictly linear**: every stage has exactly one forward
+transition (advance to the next stage). A stage never decides to go back,
+restart, reject the plan, or jump to another stage — those are **not** stage
+options.
+
+Stage selection is a **switch that lives above the stages**. It can set the
+current stage to any stage (0–5) at any time. This is how the user "rejects
+and restarts" or "writes their own plan": the switch simply moves the
+pipeline to the chosen stage, regardless of which stage produced the signal.
+
+**Not implemented yet.** The switch is a next-milestone item (see
+[`m4.md`](../../process/m4.md)). For now stages advance forward only.
 
 ### Current Session
 
@@ -152,7 +168,7 @@ Main
 │   ├── expand_session            (1 LLM → atomic items)
 │   ├── concretize_session        (1 LLM → fill testing+review)
 │   ├── review_loop              (5 rounds, sequential fix)
-│   └── user reviews → accept / revise / reject
+│   └── user reviews → accept / revise
 ├── Stage 3 (after Stage 2 completes)
 │   ├── verify_session_N          (N parallel, one per item)
 │   ├── user_llm_dialogue        (fix / merge / split items)

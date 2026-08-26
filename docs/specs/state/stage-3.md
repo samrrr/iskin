@@ -50,17 +50,12 @@ Plan directory (Stage 2)
   │  User-LLM Dialogue       │
   │  fix / merge / split     │
   │  reorder / add / remove  │
-  │                          │
-  │  abort word:             │
-  │  ai_zz_plan_             │
-  │  back_to_conversation    │
   └──────────┬───────────────┘
              │
              ▼
   ┌─────────────────────────┐
   │  Final Presentation     │
   │  ✓ accept  ✏ modify    │
-  │  ✗ full abort           │
   └─────────────────────────┘
 ```
 
@@ -106,22 +101,11 @@ full context: the plan, all items, and the verification results.
 
 3-char IDs are stable — inserting/removing items doesn't renumber anything.
 
-#### Special Abort Word
+#### Aborting the Plan
 
-The user can abort the entire plan at any point by sending a message
-consisting of **exactly and only** the special word:
-
-```
-ai_zz_plan_back_to_conversation
-```
-
-**Designed to never be typed accidentally:**
-- Long enough to be unambiguous
-- Contains underscores and uncommon letter combinations
-- Only recognized when it's the **entire message** (no other text)
-
-When received: plan is discarded, user returns to Stage 0 dialogue to
-reformulate their intent from scratch.
+Aborting the plan and returning to stage 0 is handled by the **system-level
+stage switch** (see [`architecture.md`](architecture.md)), not by Stage 3.
+Stage 3 itself has no abort/reject option.
 
 ### Step 3: Final Presentation
 
@@ -132,7 +116,9 @@ the final verified plan is presented to the user.
 |------------|-------------|
 | **Accept as-is** | → Execution (impl sessions begin) |
 | **Modify** | User edits the plan directly → re-verify → present again |
-| **Full abort** | Plan discarded → return to Stage 0 dialogue |
+
+Aborting and returning to an earlier stage is handled by the system-level
+stage switch, not by Stage 3.
 
 The user has now seen the plan at three levels (strategy → detail → code-verified)
 and makes the final call before implementation begins.
