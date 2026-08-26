@@ -122,27 +122,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Compile TypeScript via npm (cross-platform: npm resolves `tsc` on Unix,
-    // `tsc.cmd` on Windows).
-    let status = Command::new(&npm_cmd)
-        .args(["run", "build"])
+    // Detect node -- try `node`, then `node.cmd` (Windows).
+    let (node_cmd, node_check) = find_command("node");
+    if let Err(error) = node_check {
+        return Err(format!("webui: node not found ({error}) -- the Web UI is required").into());
+    }
+
+    // Run the TypeScript compiler directly via `node lib/tsc.js`, bypassing
+    // the npm/npx shim and PATH resolution (which can hit a Windows Store
+    // `tsc.exe` stub that exits 0 without compiling anything).
+    let tsc_js = webui
+        .join("node_modules")
+        .join("typescript")
+        .join("lib")
+        .join("tsc.js");
+    let status = Command::new(&node_cmd)
+        .arg(&tsc_js)
         .current_dir(&webui)
         .status()
-        .map_err(|error| format!("webui: cannot run `{npm_cmd} run build`: {error}"))?;
+        .map_err(|error| format!("webui: cannot run `{node_cmd} tsc.js`: {error}"))?;
     if !status.success() {
         return Err(format!(
-            "webui: `{npm_cmd} run build` (tsc) failed (exit code {})",
+            "webui: tsc failed (exit code {})",
             status.code().unwrap_or(-1)
         )
         .into());
     }
 
     // tsc must have emitted the bundle; a silent exit-0 without dist/main.js
-    // means a broken typescript install.
+    // means the compiler found no input files (tsconfig include/outDir).
     let main_js = webui.join("dist").join("main.js");
     if !main_js.exists() {
         return Err(format!(
-            "webui: tsc ran but did not emit {} -- run `npx tsc` in webui/ to see the real error (likely a broken node_modules)",
+            "webui: tsc did not emit {} -- check webui/tsconfig.json (include/outDir) and webui/src/",
             main_js.display()
         )
         .into());
