@@ -268,9 +268,12 @@ impl Stage for Stage4 {
                 iskin_logger::log!(iskin_logger::Level::Warning, "[stage4] {e}");
                 return StageResult::Running;
             }
-            self.spawn_impl(&item).await;
-            self.current_item = Some(item);
+            // Reset the completion flag BEFORE spawning: the runner may
+            // complete during `spawn_impl`'s awaits, and a later reset would
+            // clobber the `on_complete` signal.
+            self.current_item = Some(item.clone());
             self.current_done.store(false, Ordering::SeqCst);
+            self.spawn_impl(&item).await;
         }
 
         StageResult::Running
