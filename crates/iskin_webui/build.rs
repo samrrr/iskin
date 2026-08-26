@@ -97,17 +97,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("webui: npm not found ({error}) -- the Web UI is required").into());
     }
 
-    // Install dependencies if TypeScript is missing. No `--silent` so npm's
-    // own error (network/proxy) stays visible instead of being swallowed.
-    if !webui.join("node_modules").join("typescript").exists() {
+    // `npm ci` gives a clean, deterministic install from package-lock.json
+    // (removes a stale/broken node_modules first). Check for the actual
+    // compiler entry file, not just the directory, so a broken install is
+    // caught and reinstalled rather than silently skipped.
+    if !webui
+        .join("node_modules")
+        .join("typescript")
+        .join("lib")
+        .join("tsc.js")
+        .exists()
+    {
         let status = Command::new(&npm_cmd)
-            .args(["install", "--include=dev"])
+            .args(["ci"])
             .current_dir(&webui)
             .status()
-            .map_err(|error| format!("webui: cannot run `{npm_cmd} install`: {error}"))?;
+            .map_err(|error| format!("webui: cannot run `{npm_cmd} ci`: {error}"))?;
         if !status.success() {
             return Err(format!(
-                "webui: `{npm_cmd} install` failed (exit code {}) -- check network/proxy",
+                "webui: `{npm_cmd} ci` failed (exit code {}) -- check network/proxy",
                 status.code().unwrap_or(-1)
             )
             .into());
