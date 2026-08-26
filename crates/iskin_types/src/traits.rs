@@ -166,15 +166,24 @@ impl LlmRequest {
     /// don't need per-call parameter control.
     #[must_use]
     pub fn from_prompt(prompt: String) -> Self {
+        Self::from_messages(vec![LlmMessage {
+            role: LlmRole::User,
+            content: prompt,
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }])
+    }
+
+    /// Constructs a request from a structured message list. Model,
+    /// temperature, thinking and penalties are left unset so the transport
+    /// falls back to the injected [`LayerSettings`]; callers override the few
+    /// fields they need (model, temperature, max_tokens, thinking).
+    #[must_use]
+    pub fn from_messages(messages: Vec<LlmMessage>) -> Self {
         Self {
-            messages: vec![LlmMessage {
-                role: LlmRole::User,
-                content: prompt,
-                reasoning_content: None,
-                tool_calls: None,
-                tool_call_id: None,
-                name: None,
-            }],
+            messages,
             model: String::new(),
             temperature: None,
             max_tokens: 65536,

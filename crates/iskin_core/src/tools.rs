@@ -5,7 +5,7 @@
 //! `iskin_core` callers don't need to know about the `iskin_tools` crate
 //! layout (W4: all wiring happens in iskin_core).
 
-pub use iskin_tools::tools::{conversation_toolset, impl_toolset, main_toolset};
+pub use iskin_tools::tools::conversation_toolset;
 
 use iskin_tools::tools as t;
 use iskin_types::tool::ToolRegistry;

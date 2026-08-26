@@ -278,21 +278,13 @@ async fn dedup_via_llm(
 
     let prompt = iskin_prompts::STAGE_1_DEDUP.replace("{STRATEGIES}", &strategies_text);
 
-    let request = LlmRequest {
-        messages: vec![
-            LlmMessage::system(&prompt),
-            LlmMessage::user("Remove duplicates. Return only unique strategies."),
-        ],
-        model: model.to_string(),
-        temperature: Some(0.2),
-        max_tokens: 65536,
-        thinking: Some(ThinkingLevel::Off),
-        top_p: None,
-        frequency_penalty: None,
-        presence_penalty: None,
-        stop_tokens: vec![],
-        tools: None,
-    };
+    let mut request = LlmRequest::from_messages(vec![
+        LlmMessage::system(&prompt),
+        LlmMessage::user("Remove duplicates. Return only unique strategies."),
+    ]);
+    request.model = model.to_string();
+    request.temperature = Some(0.2);
+    request.thinking = Some(ThinkingLevel::Off);
 
     match llm.call(request).await {
         Ok(response) => {
@@ -508,21 +500,14 @@ async fn score_one(
     model: &str,
     prompt: &str,
 ) -> StrategyScore {
-    let request = LlmRequest {
-        messages: vec![
-            LlmMessage::system(prompt),
-            LlmMessage::user("Evaluate this plan by the rubric and return the JSON."),
-        ],
-        model: model.to_string(),
-        temperature: Some(0.2),
-        max_tokens: 4096,
-        thinking: Some(ThinkingLevel::Off),
-        top_p: None,
-        frequency_penalty: None,
-        presence_penalty: None,
-        stop_tokens: vec![],
-        tools: None,
-    };
+    let mut request = LlmRequest::from_messages(vec![
+        LlmMessage::system(prompt),
+        LlmMessage::user("Evaluate this plan by the rubric and return the JSON."),
+    ]);
+    request.model = model.to_string();
+    request.temperature = Some(0.2);
+    request.max_tokens = 4096;
+    request.thinking = Some(ThinkingLevel::Off);
     match llm.call(request).await {
         Ok(response) => {
             let json_str = extract_json(&response.text);
@@ -703,21 +688,13 @@ async fn review_and_fix_one(
 ) -> (Strategy, ReviewResult) {
     for round in 1..=3 {
         let review_system = review_prompt.replace("{STRATEGY}", &strategy.to_markdown());
-        let request = LlmRequest {
-            messages: vec![
-                LlmMessage::system(&review_system),
-                LlmMessage::user("Review this strategy."),
-            ],
-            model: model.to_string(),
-            temperature: Some(0.2),
-            max_tokens: 65536,
-            thinking: Some(ThinkingLevel::Off),
-            top_p: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            stop_tokens: vec![],
-            tools: None,
-        };
+        let mut request = LlmRequest::from_messages(vec![
+            LlmMessage::system(&review_system),
+            LlmMessage::user("Review this strategy."),
+        ]);
+        request.model = model.to_string();
+        request.temperature = Some(0.2);
+        request.thinking = Some(ThinkingLevel::Off);
         let review: ReviewResult = match llm.call(request).await {
             Ok(response) => {
                 let text = response.text.trim().to_string();
@@ -777,21 +754,13 @@ async fn review_and_fix_one(
                     iskin_logger::Level::Info,
                     "[stage1] fix #{plan_index} round {round}: applying"
                 );
-                let fix_request = LlmRequest {
-                    messages: vec![
-                        LlmMessage::system(&fix_system),
-                        LlmMessage::user("Fix the issues listed above."),
-                    ],
-                    model: model.to_string(),
-                    temperature: Some(0.3),
-                    max_tokens: 65536,
-                    thinking: Some(ThinkingLevel::Off),
-                    top_p: None,
-                    frequency_penalty: None,
-                    presence_penalty: None,
-                    stop_tokens: vec![],
-                    tools: None,
-                };
+                let mut fix_request = LlmRequest::from_messages(vec![
+                    LlmMessage::system(&fix_system),
+                    LlmMessage::user("Fix the issues listed above."),
+                ]);
+                fix_request.model = model.to_string();
+                fix_request.temperature = Some(0.3);
+                fix_request.thinking = Some(ThinkingLevel::Off);
                 match llm.call(fix_request).await {
                     Ok(fix_response) => match parse_strategy(&fix_response.text) {
                         Ok(fixed) => {
@@ -810,23 +779,15 @@ async fn review_and_fix_one(
                             let retry_system = format!(
                                 "{fix_system}\n\nYour previous response was rejected as an invalid strategy document:\n{parse_error}\n\nRewrite it with the correct structure."
                             );
-                            let retry_request = LlmRequest {
-                                messages: vec![
-                                    LlmMessage::system(&retry_system),
-                                    LlmMessage::user(
-                                        "Fix the issues and return a valid strategy document.",
-                                    ),
-                                ],
-                                model: model.to_string(),
-                                temperature: Some(0.3),
-                                max_tokens: 65536,
-                                thinking: Some(ThinkingLevel::Off),
-                                top_p: None,
-                                frequency_penalty: None,
-                                presence_penalty: None,
-                                stop_tokens: vec![],
-                                tools: None,
-                            };
+                            let mut retry_request = LlmRequest::from_messages(vec![
+                                LlmMessage::system(&retry_system),
+                                LlmMessage::user(
+                                    "Fix the issues and return a valid strategy document.",
+                                ),
+                            ]);
+                            retry_request.model = model.to_string();
+                            retry_request.temperature = Some(0.3);
+                            retry_request.thinking = Some(ThinkingLevel::Off);
                             match llm.call(retry_request).await {
                                 Ok(retry_response) => match parse_strategy(&retry_response.text) {
                                     Ok(fixed) => {
@@ -1045,26 +1006,6 @@ impl Stage1 {
         }
     }
 
-    /// Read generated strategies from disk for one stream.
-    fn load_stream_strategies(dir: &std::path::Path) -> Vec<Strategy> {
-        let mut strategies = Vec::new();
-        for i in 1..=3 {
-            let path = dir.join(format!("plan_{}.md", i));
-            if path.exists() {
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    match parse_strategy(&content) {
-                        Ok(s) => strategies.push(s),
-                        Err(error) => iskin_logger::log!(
-                            iskin_logger::Level::Warning,
-                            "[stage1] plan_{}.md is malformed: {error}",
-                            i
-                        ),
-                    }
-                }
-            }
-        }
-        strategies
-    }
     fn start_dedup(&self, strategies: Vec<Strategy>) {
         let llm = Arc::clone(&self.llm);
         let model = self.model.clone();
@@ -1413,7 +1354,7 @@ impl Stage for Stage1 {
                     // Read generated strategies from disk.
                     let mut strategies: Vec<Strategy> = Vec::new();
                     for dir in &self.stream_dirs {
-                        let loaded = Self::load_stream_strategies(dir);
+                        let loaded = read_strategies_from_dir(dir);
                         if loaded.is_empty() {
                             iskin_logger::log!(
                                 iskin_logger::Level::Warning,

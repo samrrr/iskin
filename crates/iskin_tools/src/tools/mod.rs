@@ -12,8 +12,6 @@ pub mod implementation_complete;
 mod noop;
 pub mod read;
 pub mod run_command;
-pub mod send_message;
-pub mod sleep;
 pub mod spawn_impl;
 pub mod strategy_generation_complete;
 pub mod write;
@@ -40,25 +38,6 @@ pub fn conversation_toolset() -> ToolRegistry {
     reg
 }
 
-/// Tools for the implementation session.
-#[must_use]
-pub fn impl_toolset() -> ToolRegistry {
-    let mut reg = base_toolset();
-    reg.register(implementation_complete::definition());
-    reg
-}
-
-/// Tools for the main orchestrator session.
-#[must_use]
-pub fn main_toolset() -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
-    reg.register(send_message::definition());
-    reg.register(create_plan::definition());
-    reg.register(spawn_impl::definition());
-    reg.register(sleep::definition());
-    reg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,30 +49,6 @@ mod tests {
         let names: Vec<&str> = reg.tool_names();
         assert_eq!(names.len(), 6);
         assert!(names.contains(&"advance_from_0_to_next_stage"));
-    }
-
-    #[test]
-    fn main_has_four_tools() {
-        let reg = main_toolset();
-        let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 4);
-        assert!(names.contains(&"send_message"));
-        assert!(names.contains(&"create_plan"));
-        assert!(names.contains(&"spawn_impl"));
-        assert!(names.contains(&"sleep"));
-    }
-
-    #[test]
-    fn impl_has_six_tools() {
-        let reg = impl_toolset();
-        let names: Vec<&str> = reg.tool_names();
-        assert_eq!(names.len(), 6);
-        assert!(names.contains(&"read"));
-        assert!(names.contains(&"write"));
-        assert!(names.contains(&"edit"));
-        assert!(names.contains(&"delete"));
-        assert!(names.contains(&"run_command"));
-        assert!(names.contains(&"implementation_complete"));
     }
 
     #[test]

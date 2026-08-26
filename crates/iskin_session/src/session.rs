@@ -1514,13 +1514,12 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
     let msg_count = messages.len();
     let tool_count = openai_tools.len();
     let request = LlmRequest {
-        messages,
         tools: if openai_tools.is_empty() {
             None
         } else {
             Some(openai_tools)
         },
-        ..LlmRequest::from_prompt(String::new())
+        ..LlmRequest::from_messages(messages)
     };
 
     // 4. Call LLM.
