@@ -5,6 +5,7 @@
 
 pub mod advance_from_0_to_next_stage;
 pub mod advance_from_1_to_next_stage;
+pub mod advance_from_3_to_next_stage;
 pub mod create_plan;
 pub mod delete;
 pub mod edit;
@@ -14,6 +15,7 @@ pub mod read;
 pub mod run_command;
 pub mod spawn_impl;
 pub mod strategy_generation_complete;
+pub mod verification_complete;
 pub mod write;
 
 use iskin_types::tool::ToolRegistry;

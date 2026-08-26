@@ -34,3 +34,26 @@ pub fn strategy_generation_toolset(
     reg.register(t::strategy_generation_complete::definition(validate));
     reg
 }
+
+/// Tools for a Stage 3 plan-verification session.
+#[must_use]
+pub fn verification_toolset(validate: t::verification_complete::ValidationFn) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::verification_complete::definition(validate));
+    reg
+}
+
+/// Tools for the Stage 3 verification-review dialogue session.
+#[must_use]
+pub fn stage3_dialogue_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::advance_from_3_to_next_stage::definition());
+    reg
+}

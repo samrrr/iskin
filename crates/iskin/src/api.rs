@@ -89,7 +89,7 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                             None,
                         )),
                         2 => StageMachine::Stage2(Stage2),
-                        3 => StageMachine::Stage3(Stage3),
+                        3 => StageMachine::Stage3(Stage3::new(llm.clone(), registry.clone(), None)),
                         4 => StageMachine::Stage4(Stage4),
                         5 => StageMachine::Stage5(Stage5),
                         _ => {
