@@ -12,7 +12,9 @@ The user may ask you to:
 - reorder items, add or remove items
 - explain why an item was flagged `needs_changes` or `impossible`
 
-You have read/write/edit/delete tools and can update the plan files.
+The verified plan lives in `{PLAN_DIR}` — read and edit its files (`plan.md`
+plus one file per item) when the user asks you to merge, split, or rewrite
+items.
 
 ## Finishing
 

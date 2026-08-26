@@ -231,7 +231,7 @@ impl Stage for Stage4 {
 
         // Init the plan dir (wait for Stage 2 output if not ready).
         if !self.initialized {
-            match execution::init_plan_dir(&plan::stage2_dir(), &execution::stage4_dir()) {
+            match execution::init_plan_dir(&plan::stage3_dir(), &execution::stage4_dir()) {
                 Ok(()) => self.initialized = true,
                 Err(e) => {
                     iskin_logger::log!(

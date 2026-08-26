@@ -60,6 +60,15 @@ pub fn stage2_dir() -> PathBuf {
         .join("stage_2")
 }
 
+/// The Stage 3 verified-plan directory (`plan.md` + item files) — the input
+/// Stage 4 consumes.
+pub fn stage3_dir() -> PathBuf {
+    iskin_config::storage_path()
+        .join("state")
+        .join("plan")
+        .join("stage_3")
+}
+
 /// The review sidecar path within the plan directory.
 pub fn review_path(dir: &Path) -> PathBuf {
     dir.join("plan.review.json")

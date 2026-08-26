@@ -1,7 +1,8 @@
 //! Stage 3 — Final Plan Verification.
 //!
-//! Verifies each item of the Stage 2 plan against the actual codebase:
-//!   N parallel verification sessions → user review dialogue → Stage 4.
+//! Copies the Stage 2 plan into `stage_3/` (the verified plan), verifies each
+//! item against the codebase, then opens a user-review dialogue. On acceptance
+//! it advances to Stage 4, which consumes the `stage_3/` plan.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,24 +16,34 @@ use iskin_session::{
 use iskin_types::stream::{SessionState, StreamEvent};
 use tokio::sync::broadcast;
 
+use super::plan;
 use crate::stage_machine::{Stage, StageResult};
 use iskin_types::traits::LlmCaller;
 
-/// Directory of per-item verification verdicts.
-fn verification_dir() -> std::path::PathBuf {
-    iskin_config::storage_path()
-        .join("state")
-        .join("plan")
-        .join("stage_3")
-        .join("verification")
+/// The verified plan directory (`plan.md` + item files) — Stage 4's input.
+fn verified_dir() -> std::path::PathBuf {
+    plan::stage3_dir()
 }
 
-/// The plan directory produced by Stage 2 (`plan.md` + one file per item).
-fn plan_dir() -> std::path::PathBuf {
-    iskin_config::storage_path()
-        .join("state")
-        .join("plan")
-        .join("stage_2")
+/// Directory of per-item verification verdicts.
+fn verification_dir() -> std::path::PathBuf {
+    verified_dir().join("verification")
+}
+
+/// Copy the Stage 2 plan into the verified-plan directory. Makes `stage_3/`
+/// a self-contained handoff for Stage 4.
+fn copy_verified_plan() -> Result<(), String> {
+    let src = plan::stage2_dir();
+    let dst = plan::stage3_dir();
+    let parsed = plan::parse_plan(&src)?;
+    std::fs::create_dir_all(&dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
+    std::fs::copy(src.join("plan.md"), dst.join("plan.md"))
+        .map_err(|e| format!("cannot copy plan.md: {e}"))?;
+    for item in &parsed.items {
+        std::fs::copy(src.join(&item.file), dst.join(&item.file))
+            .map_err(|e| format!("cannot copy {}: {e}", item.file))?;
+    }
+    Ok(())
 }
 
 /// List item IDs from the plan directory: every `*.md` except `plan.md`.
@@ -83,6 +94,8 @@ pub struct Stage3 {
     llm: Arc<dyn LlmCaller + Send + Sync>,
     registry: Arc<SessionRegistry>,
     event_tx: Option<broadcast::Sender<StreamEvent>>,
+    /// The verified plan has been copied from Stage 2.
+    plan_copied: bool,
     /// Verification sessions have been spawned.
     verify_spawned: bool,
     /// Dialogue session has been spawned.
@@ -103,6 +116,7 @@ impl Stage3 {
             llm,
             registry,
             event_tx,
+            plan_copied: false,
             verify_spawned: false,
             dialogue_spawned: false,
             verify_remaining: Arc::new(AtomicUsize::new(0)),
@@ -113,12 +127,12 @@ impl Stage3 {
     /// Spawn one verification session per plan item. Returns `false` (and does
     /// nothing) when the plan directory has no items yet — the caller retries.
     async fn spawn_verification(&mut self) -> bool {
-        let dir = plan_dir();
+        let dir = verified_dir();
         let items = list_items(&dir);
         if items.is_empty() {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
-                "[stage3] no plan items found in {} — waiting for Stage 2 output",
+                "[stage3] no plan items found in {} — waiting for verified plan",
                 dir.display()
             );
             return false;
@@ -220,7 +234,8 @@ impl Stage3 {
             SessionMode::Dialogue,
         )
         .with_runtime(llm, Arc::clone(&tools), on_complete, None);
-        session.system_prompt = iskin_prompts::STAGE_3_DIALOGUE.to_string();
+        session.system_prompt = iskin_prompts::STAGE_3_DIALOGUE
+            .replace("{PLAN_DIR}", &verified_dir().display().to_string());
         session.resolved_tools = tools.format_for_llm();
 
         let session_ptr = registry.insert(session);
@@ -262,6 +277,20 @@ impl Stage for Stage3 {
             .take()
         {
             return result;
+        }
+
+        // Copy the Stage 2 plan into the verified-plan dir once.
+        if !self.plan_copied {
+            match copy_verified_plan() {
+                Ok(()) => self.plan_copied = true,
+                Err(e) => {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[stage3] plan not ready: {e}"
+                    );
+                    return StageResult::Running;
+                }
+            }
         }
 
         // Phase 1: spawn the verification sessions (once the plan exists).
