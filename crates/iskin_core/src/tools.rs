@@ -145,6 +145,34 @@ pub fn stage3_dialogue_toolset() -> ToolRegistry {
     reg
 }
 
+// ── Stage 4 ─────────────────────────────────────────────────────────
+
+/// Tools for a Stage 4 impl session (implements one plan item).
+#[must_use]
+pub fn impl_toolset(validate: t::strategy_generation_complete::ValidationFn) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::implementation_complete::definition(validate));
+    reg
+}
+
+/// Tools for the Stage 4 execution-orchestrator dialogue session.
+#[must_use]
+pub fn stage4_orchestrator_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::advance_from_4_to_next_stage::definition());
+    reg
+}
+
 // ── Stage 5 ─────────────────────────────────────────────────────────
 
 /// Tools for a Stage 5 cleanliness-review session.

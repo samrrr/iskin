@@ -7,6 +7,7 @@ pub mod advance_from_0_to_next_stage;
 pub mod advance_from_1_to_next_stage;
 pub mod advance_from_2_to_next_stage;
 pub mod advance_from_3_to_next_stage;
+pub mod advance_from_4_to_next_stage;
 pub mod advance_from_5_to_next_stage;
 pub mod completion;
 pub mod create_plan;
@@ -75,7 +76,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
 
         let terminal = [
-            implementation_complete::definition(),
+            implementation_complete::definition(Box::new(|| Ok(()))),
             strategy_generation_complete::definition(Box::new(|| Ok(()))),
         ];
         for tool in terminal {
