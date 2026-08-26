@@ -5,7 +5,9 @@
 
 pub mod advance_from_0_to_next_stage;
 pub mod advance_from_1_to_next_stage;
+pub mod advance_from_2_to_next_stage;
 pub mod advance_from_3_to_next_stage;
+pub mod completion;
 pub mod create_plan;
 pub mod delete;
 pub mod edit;

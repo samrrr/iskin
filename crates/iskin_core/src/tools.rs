@@ -35,6 +35,93 @@ pub fn strategy_generation_toolset(
     reg
 }
 
+// ── Stage 2 ─────────────────────────────────────────────────────────
+
+/// Tools for a Stage 2 Expand (architect) session.
+#[must_use]
+pub fn stage2_expand_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::completion::definition(
+        "expand_complete",
+        "Call this when you have finished expanding the plan: plan.md (index table) \
+         and every item file are written to disk.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for a Stage 2 Concretize session.
+#[must_use]
+pub fn stage2_concretize_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::completion::definition(
+        "concretize_complete",
+        "Call this when you have filled the testing/review/fix steps with concrete specifics.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for a Stage 2 Review session (writes the review sidecar only).
+#[must_use]
+pub fn stage2_review_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::completion::definition(
+        "review_complete",
+        "Call this after you have written your verdict to plan.review.json. \
+         Do not modify any plan files — only the review sidecar.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for a Stage 2 Fix session.
+#[must_use]
+pub fn stage2_fix_toolset(validate: t::strategy_generation_complete::ValidationFn) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::completion::definition(
+        "fix_complete",
+        "Call this when you have fixed the plan to address every review issue.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for the Stage 2 user-review dialogue session.
+#[must_use]
+pub fn stage2_dialogue_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::advance_from_2_to_next_stage::definition());
+    reg
+}
+
+// ── Stage 3 ─────────────────────────────────────────────────────────
+
 /// Tools for a Stage 3 plan-verification session.
 #[must_use]
 pub fn verification_toolset(validate: t::verification_complete::ValidationFn) -> ToolRegistry {

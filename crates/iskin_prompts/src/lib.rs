@@ -32,6 +32,14 @@ pub static STAGE_1_RANK: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-rank.md")));
 pub static STAGE_1_DIALOGUE: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-1-dialogue.md")));
+pub static STAGE_2_ARCHITECT: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-2-architect.md")));
+pub static STAGE_2_CONCRETIZE: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-2-concretize.md")));
+pub static STAGE_2_REVIEW: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-2-review.md")));
+pub static STAGE_2_FIX: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-2-fix.md")));
 pub static STAGE_3_VERIFY: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-3-verify.md")));
 pub static STAGE_3_DIALOGUE: LazyLock<String> =

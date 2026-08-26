@@ -1,3 +1,4 @@
+mod plan;
 mod stage0;
 mod stage1;
 mod stage2;
