@@ -3,11 +3,8 @@
 //! All mocks are `Send` so the orchestrator can move them into its
 //! implementation worker thread.
 
-use std::sync::Arc;
-
-use iskin_types::config::Limits;
-use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse, ToolExecutor};
-use iskin_types::{Action, ActionResult, IskinError};
+use iskin_types::traits::{LlmCaller, LlmRequest, LlmResponse};
+use iskin_types::IskinError;
 
 /// LLM caller that returns a fixed text response.
 pub(crate) struct MockLlmCaller {
@@ -49,40 +46,4 @@ impl LlmCaller for MockLlmCaller {
             tool_calls: self.tool_calls.clone(),
         })
     }
-}
-
-/// LLM caller that always produces an error.
-#[allow(dead_code)]
-pub(crate) struct MockLlmCallerError;
-
-#[async_trait::async_trait]
-impl LlmCaller for MockLlmCallerError {
-    async fn call(&self, _request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        Err(IskinError::Llm("mock LLM failure".to_string()))
-    }
-}
-
-/// Tool executor that records every action and returns a fixed ok result.
-#[allow(dead_code)]
-pub(crate) struct MockToolExecutor {
-    calls: Vec<Action>,
-}
-
-#[allow(dead_code)]
-impl MockToolExecutor {
-    pub(crate) fn new() -> Self {
-        Self { calls: Vec::new() }
-    }
-}
-
-impl ToolExecutor for MockToolExecutor {
-    fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError> {
-        self.calls.push(action.clone());
-        Ok(ActionResult::Read(String::new()))
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn test_limits() -> Arc<Limits> {
-    Arc::new(Limits::test_default())
 }

@@ -64,14 +64,12 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
         let llm = components.llm_caller.clone();
         let model = components.model.clone();
         let inbound = Arc::new(TokioMutex::new(inbound_rx));
-        let outbound = tokio::sync::mpsc::channel::<iskin_types::OutboundAgentMessage>(1).0;
 
         let mut machine = StageMachine::Stage0(Stage0::new(
             iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
             iskin_session::SESSIONS.clone(),
             None,
             inbound.clone(),
-            outbound.clone(),
             llm.clone(),
         ));
 
@@ -99,7 +97,6 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                             iskin_session::SESSIONS.clone(),
                             None,
                             inbound.clone(),
-                            outbound.clone(),
                         )),
                         2 => StageMachine::Stage2(Stage2),
                         3 => StageMachine::Stage3(Stage3),

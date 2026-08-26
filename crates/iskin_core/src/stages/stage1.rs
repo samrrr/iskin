@@ -21,7 +21,7 @@ use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
 use iskin_types::config::ThinkingLevel;
-use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
+use iskin_types::stream::{InboundUserMessage, SessionState, StreamEvent};
 use iskin_types::traits::{LlmCaller, LlmMessage, LlmRequest};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
@@ -891,9 +891,6 @@ pub struct Stage1 {
     event_tx: Option<broadcast::Sender<StreamEvent>>,
     /// Inbound channel for dialogue phase.
     inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
-    /// Outbound channel.
-    #[allow(dead_code)]
-    outbound: mpsc::Sender<OutboundAgentMessage>,
     /// Advance signal from dialogue worker.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
     /// Whether generation has been launched (prevent double-spawn).
@@ -916,7 +913,6 @@ impl Stage1 {
         registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
-        #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
     ) -> Self {
         Self {
             phase: Stage1Phase::Generating,
@@ -925,7 +921,6 @@ impl Stage1 {
             registry,
             event_tx,
             inbound,
-            outbound,
             advance_signal: Arc::new(Mutex::new(None)),
             generation_started: false,
             generation_progress_logged: [false, false, false],
@@ -941,31 +936,6 @@ impl Stage1 {
             ],
             dialogue_session_id: None,
         }
-    }
-
-    // ── LLM helpers ────────────────────────────────────────────────────
-
-    /// Call LLM with a single user message (no tools).
-    #[allow(dead_code)]
-    async fn llm_call(&self, system: &str, user: &str) -> Result<String, String> {
-        let request = LlmRequest {
-            messages: vec![LlmMessage::system(system), LlmMessage::user(user)],
-            model: self.model.clone(),
-            temperature: Some(0.3),
-            max_tokens: 65536,
-            thinking: Some(ThinkingLevel::High),
-            top_p: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            stop_tokens: vec![],
-            tools: None,
-        };
-        let response = self
-            .llm
-            .call(request)
-            .await
-            .map_err(|e| format!("LLM error: {e}"))?;
-        Ok(response.text)
     }
 
     // ── Phase 1: Strategy generation ───────────────────────────────────

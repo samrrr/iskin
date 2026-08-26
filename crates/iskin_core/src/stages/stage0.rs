@@ -15,7 +15,7 @@ use iskin_logger::ExpectLog;
 use iskin_session::{
     persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
 };
-use iskin_types::stream::{InboundUserMessage, OutboundAgentMessage, SessionState, StreamEvent};
+use iskin_types::stream::{InboundUserMessage, SessionState, StreamEvent};
 use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
 
 use crate::stage_machine::{Stage, StageResult};
@@ -35,9 +35,6 @@ pub struct Stage0 {
     spawned: bool,
     /// Inbound channel -- user messages arrive here (shared for stage transitions).
     inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
-    /// Outbound channel -- agent responses leave here.
-    #[allow(dead_code)]
-    outbound: mpsc::Sender<OutboundAgentMessage>,
     /// LLM caller -- the dialogue LLM backend.
     llm: Arc<dyn LlmCaller + Send + Sync>,
     /// Shared result slot -- the worker writes `Advance(1)` here when the
@@ -51,7 +48,6 @@ impl Stage0 {
         registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
         inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
-        #[allow(dead_code)] outbound: mpsc::Sender<OutboundAgentMessage>,
         llm: Arc<dyn LlmCaller + Send + Sync>,
     ) -> Self {
         Self {
@@ -61,7 +57,6 @@ impl Stage0 {
             session_id: None,
             spawned: false,
             inbound,
-            outbound,
             llm,
             advance_signal: Arc::new(Mutex::new(None)),
         }
@@ -260,13 +255,11 @@ mod tests {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             Arc::new(TokioMutex::new(inbound_rx)),
-            outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
 
@@ -289,13 +282,11 @@ mod tests {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             Arc::new(TokioMutex::new(inbound_rx)),
-            outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
 
@@ -336,13 +327,11 @@ mod tests {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
         let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             Arc::new(TokioMutex::new(inbound_rx)),
-            outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
 
@@ -389,7 +378,6 @@ mod tests {
             registry.clone(),
             Some(event_tx),
             Arc::new(TokioMutex::new(inbound_rx)),
-            tokio::sync::mpsc::channel::<OutboundAgentMessage>(1).0,
             llm,
         );
         // Inject advance signal for verification.
@@ -416,13 +404,11 @@ mod tests {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
         let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let (outbound_tx, _outbound_rx) = mpsc::channel::<OutboundAgentMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
             Arc::new(TokioMutex::new(inbound_rx)),
-            outbound_tx,
             Arc::new(MockLlmCaller::new("stub")),
         );
 

@@ -428,11 +428,6 @@ mod tests {
             self.files.insert(path.to_string(), content.to_string());
             self
         }
-        #[allow(dead_code)]
-        fn with_directory(mut self, path: &str, entries: Vec<FileEntry>) -> Self {
-            self.directories.insert(path.to_string(), entries);
-            self
-        }
     }
 
     impl Environment for MockEnvironment {
