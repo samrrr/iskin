@@ -1473,7 +1473,12 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
         let mut session = session_ptr.write().await;
         let pending = session.drain_pending();
         for variant in pending {
-            let _ = session.push_and_persist(variant);
+            if let Err(persist_err) = session.push_and_persist(variant) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
         }
     }
 
@@ -1537,8 +1542,19 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
             {
                 let mut s = session_ptr.write().await;
                 let msg = format!("LLM error: {e}");
-                let _ = s.push_and_persist(MessageVariant::model_message(msg));
-                let _ = persist_session_to_disk(&s, iskin_config::storage_path());
+                if let Err(persist_err) = s.push_and_persist(MessageVariant::model_message(msg)) {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
+                if let Err(persist_err) = persist_session_to_disk(&s, iskin_config::storage_path())
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
             }
             return StepOutcome::Complete;
         }
@@ -1560,15 +1576,26 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
 
             // Push thinking as a separate block (before model response).
             if let Some(ref thinking_text) = response.thinking {
-                let _ =
-                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+                if let Err(persist_err) =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()))
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
             }
 
             // Model response with tool calls -- no reasoning_content (already in ModelThinking).
-            let _ = session.push_and_persist(MessageVariant::model_tool_calls(
+            if let Err(persist_err) = session.push_and_persist(MessageVariant::model_tool_calls(
                 response.text.clone(),
                 response.tool_calls.clone(),
-            ));
+            )) {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
 
             response.tool_calls.clone()
         };
@@ -1646,13 +1673,20 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
         {
             let mut session = session_ptr.write().await;
             for (name, ok, output, call_id) in results {
-                let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
-                    &name,
-                    ok,
-                    &output,
-                    false, // should_stop only from last tool
-                    Some(call_id),
-                ));
+                if let Err(persist_err) =
+                    session.push_and_persist(MessageVariant::tool_result_with_id(
+                        &name,
+                        ok,
+                        &output,
+                        false, // should_stop only from last tool
+                        Some(call_id),
+                    ))
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
             }
         }
 
@@ -1685,15 +1719,35 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
             let mut session = session_ptr.write().await;
 
             if let Some(ref thinking_text) = response.thinking {
-                let _ =
-                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+                if let Err(persist_err) =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()))
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
             }
 
-            let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
+            if let Err(persist_err) =
+                session.push_and_persist(MessageVariant::model_message(response.text.clone()))
+            {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
 
             let new_pending = session.has_pending();
 
-            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+            if let Err(persist_err) =
+                persist_session_to_disk(&session, iskin_config::storage_path())
+            {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
             if new_pending {
                 StepOutcome::Continue
             } else {
@@ -1710,14 +1764,34 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
             let mut session = session_ptr.write().await;
 
             if let Some(ref thinking_text) = response.thinking {
-                let _ =
-                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+                if let Err(persist_err) =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()))
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
             }
 
-            let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
+            if let Err(persist_err) =
+                session.push_and_persist(MessageVariant::model_message(response.text.clone()))
+            {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
 
             let violations = session.bump_text_only_violations();
-            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+            if let Err(persist_err) =
+                persist_session_to_disk(&session, iskin_config::storage_path())
+            {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[session {sid}] failed to persist transcript: {persist_err}"
+                );
+            }
 
             if violations > MAX_TEXT_ONLY_RETRIES {
                 iskin_logger::log!(
@@ -1731,7 +1805,14 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
                                 dialogue. Remember your Goal and continue working until completion. \
                                 Call your completion tool to finish."
                     .to_string();
-                let _ = session.push_and_persist(MessageVariant::System { text: feedback });
+                if let Err(persist_err) =
+                    session.push_and_persist(MessageVariant::System { text: feedback })
+                {
+                    iskin_logger::log!(
+                        iskin_logger::Level::Warning,
+                        "[session {sid}] failed to persist transcript: {persist_err}"
+                    );
+                }
                 StepOutcome::Continue
             }
         }
