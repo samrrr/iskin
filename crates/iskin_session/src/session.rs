@@ -1547,13 +1547,6 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
                         "[session {sid}] failed to persist transcript: {persist_err}"
                     );
                 }
-                if let Err(persist_err) = persist_session_to_disk(&s, iskin_config::storage_path())
-                {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Warning,
-                        "[session {sid}] failed to persist transcript: {persist_err}"
-                    );
-                }
             }
             return StepOutcome::Complete;
         }
@@ -1739,14 +1732,6 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
 
             let new_pending = session.has_pending();
 
-            if let Err(persist_err) =
-                persist_session_to_disk(&session, iskin_config::storage_path())
-            {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[session {sid}] failed to persist transcript: {persist_err}"
-                );
-            }
             if new_pending {
                 StepOutcome::Continue
             } else {
@@ -1783,14 +1768,6 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
             }
 
             let violations = session.bump_text_only_violations();
-            if let Err(persist_err) =
-                persist_session_to_disk(&session, iskin_config::storage_path())
-            {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[session {sid}] failed to persist transcript: {persist_err}"
-                );
-            }
 
             if violations > MAX_TEXT_ONLY_RETRIES {
                 iskin_logger::log!(
