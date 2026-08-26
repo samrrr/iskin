@@ -98,47 +98,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let tsc_js = webui
-        .join("node_modules")
-        .join("typescript")
-        .join("bin")
-        .join("tsc");
-
-    if !tsc_js.exists() {
+    // Install dependencies if TypeScript is missing. No `--silent` so npm's
+    // own error (network/proxy) stays visible instead of being swallowed.
+    if !webui.join("node_modules").join("typescript").exists() {
         let status = Command::new(&npm_cmd)
-            .args(["install", "--include=dev", "--silent"])
+            .args(["install", "--include=dev"])
             .current_dir(&webui)
-            .status()?;
+            .status()
+            .map_err(|error| format!("webui: cannot run `{npm_cmd} install`: {error}"))?;
         if !status.success() {
             return Err(format!(
-                "webui: npm install failed (exit code {})",
+                "webui: `{npm_cmd} install` failed (exit code {}) -- check network/proxy",
                 status.code().unwrap_or(-1)
             )
             .into());
         }
     }
 
-    if !tsc_js.exists() {
-        return Err(format!(
-            "webui: typescript is not installed ({} missing); run `npm install --include=dev` in webui/",
-            tsc_js.display()
-        )
-        .into());
-    }
-
-    let (node_cmd, node_check) = find_command("node");
-    if let Err(error) = node_check {
-        return Err(format!("webui: node not found ({error})").into());
-    }
-
-    let tsc_status = Command::new(&node_cmd)
-        .arg(&tsc_js)
+    // Compile TypeScript via npm (cross-platform: npm resolves `tsc` on Unix,
+    // `tsc.cmd` on Windows). Avoids the fragile manual
+    // `node node_modules/typescript/bin/tsc` path resolution.
+    let status = Command::new(&npm_cmd)
+        .args(["run", "build"])
         .current_dir(&webui)
-        .status()?;
-    if !tsc_status.success() {
+        .status()
+        .map_err(|error| format!("webui: cannot run `{npm_cmd} run build`: {error}"))?;
+    if !status.success() {
         return Err(format!(
-            "webui: tsc failed (exit code {})",
-            tsc_status.code().unwrap_or(-1)
+            "webui: `{npm_cmd} run build` (tsc) failed (exit code {})",
+            status.code().unwrap_or(-1)
         )
         .into());
     }
