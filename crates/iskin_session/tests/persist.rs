@@ -6,7 +6,9 @@
 //! Verifies that push_and_persist writes to messages immediately
 //! and the session survives a reload from disk.
 
-use iskin_session::{MessageVariant, Session, SessionId, SessionKind, SessionRegistry};
+use iskin_session::{
+    MessageVariant, Session, SessionId, SessionKind, SessionMode, SessionRegistry,
+};
 use iskin_types::SessionState;
 
 #[test]
@@ -17,7 +19,8 @@ fn push_and_persist_writes_message_immediately() {
     let mut session = Session::new(
         SessionId("immediate-test".into()),
         SessionKind::new(SessionKind::CONVERSATION),
-        SessionState::Active,
+        SessionState::Running,
+        SessionMode::Dialogue,
     );
     session.system_prompt = "You are an AI.".to_string();
 

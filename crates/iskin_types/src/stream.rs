@@ -20,20 +20,21 @@ pub enum StreamKind {
     Implementation,
 }
 
-/// Whether a stream is currently working or idle (stream-lifecycle.md).
+/// Whether a session is currently working or idle.
 ///
-/// Every stream is in exactly one of these two states at any given time.
+/// Every session is in exactly one of these two states at any given time.
 /// Transitions are driven by external events (wake on message) or by the
-/// stream itself (sleep when work is done).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// session itself (sleep when work is done).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionState {
-    /// The stream is currently working -- waiting for an LLM response or a
+    /// The session is actively working -- processing an LLM response or a
     /// tool result. It holds an LLM slot and is pushing work forward.
-    Active,
-    /// The stream is idle. Nothing is running. Its transcript is persisted
-    /// on disk. It wakes up only when another stream sends it a message.
-    Passive,
+    Running,
+    /// The session is idle. Nothing is running. Its transcript is persisted
+    /// on disk. It wakes up only when a message is sent to it.
+    #[default]
+    Idle,
 }
 
 /// A message flowing into or out of a stream.
@@ -393,14 +394,14 @@ mod tests {
             stream_id: "impl_s1".to_string(),
             label: "Write main.rs".to_string(),
             stream_type: "implementation".to_string(),
-            state: SessionState::Passive,
+            state: SessionState::Idle,
         };
         let json: serde_json::Value = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "stream_created");
         assert_eq!(json["stream_id"], "impl_s1");
         assert_eq!(json["label"], "Write main.rs");
         assert_eq!(json["stream_type"], "implementation");
-        assert_eq!(json["state"], "passive");
+        assert_eq!(json["state"], "idle");
     }
 
     #[test]
@@ -410,23 +411,23 @@ mod tests {
             status: StreamEventStatus::Completed {
                 summary: "3 tests pass".to_string(),
             },
-            state: SessionState::Passive,
+            state: SessionState::Idle,
         };
         let json: serde_json::Value = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "stream_status");
         assert_eq!(json["stream_id"], "impl_s1");
         assert_eq!(json["status"], "completed");
         assert_eq!(json["summary"], "3 tests pass");
-        assert_eq!(json["state"], "passive");
+        assert_eq!(json["state"], "idle");
 
         let running = StreamEvent::StreamStatus {
             stream_id: "main".to_string(),
             status: StreamEventStatus::Running,
-            state: SessionState::Active,
+            state: SessionState::Running,
         };
         let json_running: serde_json::Value = serde_json::to_value(&running).unwrap();
         assert_eq!(json_running["status"], "running");
-        assert_eq!(json_running["state"], "active");
+        assert_eq!(json_running["state"], "running");
     }
 
     #[test]
@@ -435,22 +436,22 @@ mod tests {
             stream_id: "main".to_string(),
             content: "planning...".to_string(),
             step: None,
-            state: SessionState::Active,
+            state: SessionState::Running,
         };
         let json: serde_json::Value = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "thinking");
         assert!(json.get("step").is_none());
-        assert_eq!(json["state"], "active");
+        assert_eq!(json["state"], "running");
 
         let with_step = StreamEvent::Thinking {
             stream_id: "impl_s1".to_string(),
             content: "I should create a test".to_string(),
             step: Some(2),
-            state: SessionState::Active,
+            state: SessionState::Running,
         };
         let json_with_step: serde_json::Value = serde_json::to_value(&with_step).unwrap();
         assert_eq!(json_with_step["step"], 2);
-        assert_eq!(json_with_step["state"], "active");
+        assert_eq!(json_with_step["state"], "running");
     }
 
     #[test]
@@ -460,7 +461,7 @@ mod tests {
             step: 1,
             action_type: "Write".to_string(),
             detail: "src/test.rs".to_string(),
-            state: SessionState::Active,
+            state: SessionState::Running,
         };
         let json = serde_json::to_string(&event).unwrap();
         let back: StreamEvent = serde_json::from_str(&json).unwrap();
@@ -469,18 +470,18 @@ mod tests {
 
     #[test]
     fn session_state_serde() {
-        for state in [SessionState::Active, SessionState::Passive] {
+        for state in [SessionState::Running, SessionState::Idle] {
             let serialized = serde_json::to_string(&state).unwrap();
             let back: SessionState = serde_json::from_str(&serialized).unwrap();
             assert_eq!(state, back);
         }
         assert_eq!(
-            serde_json::to_string(&SessionState::Active).unwrap(),
-            "\"active\""
+            serde_json::to_string(&SessionState::Running).unwrap(),
+            "\"running\""
         );
         assert_eq!(
-            serde_json::to_string(&SessionState::Passive).unwrap(),
-            "\"passive\""
+            serde_json::to_string(&SessionState::Idle).unwrap(),
+            "\"idle\""
         );
     }
 

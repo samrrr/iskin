@@ -5,7 +5,7 @@
 //! `advance_from_0_to_next_stage` when the user is satisfied.
 //!
 //! Flow:
-//!   user message → enqueue → spawn worker → LLM call → response → user
+//!   user message → `session.send_message` → worker wakes → LLM call → response
 //!   repeat until `advance_from_0_to_next_stage` → Stage 1
 
 use std::sync::{Arc, Mutex};
@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use iskin_config;
 use iskin_logger::ExpectLog;
 use iskin_session::{
-    persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
+    persist_session_to_disk, Session, SessionId, SessionKind, SessionMode, SessionRegistry,
 };
-use iskin_types::stream::{InboundUserMessage, SessionState, StreamEvent};
-use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
+use iskin_types::stream::{SessionState, StreamEvent};
+use tokio::sync::broadcast;
 
 use crate::stage_machine::{Stage, StageResult};
 use iskin_types::traits::LlmCaller;
@@ -33,12 +33,10 @@ pub struct Stage0 {
     session_id: Option<SessionId>,
     /// Whether the session has been created.
     spawned: bool,
-    /// Inbound channel -- user messages arrive here (shared for stage transitions).
-    inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
     /// LLM caller -- the dialogue LLM backend.
     llm: Arc<dyn LlmCaller + Send + Sync>,
-    /// Shared result slot -- the worker writes `Advance(1)` here when the
-    /// `advance_from_0_to_next_stage` tool is called. `tick()` reads it.
+    /// Shared result slot -- the session's `on_complete` callback writes
+    /// `Advance(1)` here when `advance_from_0_to_next_stage` fires. `tick()` reads it.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
 }
 
@@ -47,7 +45,6 @@ impl Stage0 {
         prompt: String,
         registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
-        inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
         llm: Arc<dyn LlmCaller + Send + Sync>,
     ) -> Self {
         Self {
@@ -56,51 +53,9 @@ impl Stage0 {
             event_tx,
             session_id: None,
             spawned: false,
-            inbound,
             llm,
             advance_signal: Arc::new(Mutex::new(None)),
         }
-    }
-
-    /// Helper: spawn the session worker loop.
-    fn spawn_worker(
-        &self,
-        session_ptr: Arc<RwLock<Session>>,
-        advance_signal: Arc<Mutex<Option<StageResult>>>,
-    ) {
-        let prompt = self.prompt.clone();
-        let llm = Arc::clone(&self.llm);
-        let tools = Arc::new(crate::tools::conversation_toolset());
-
-        if tokio::runtime::Handle::try_current().is_err() {
-            if let Ok(session) = session_ptr.try_read() {
-                session.set_running(false);
-            }
-            return;
-        }
-
-        // on_tool callback: when advance_from_0_to_next_stage executes,
-        // set the advance signal to transition to Stage 1.
-        // plan.md is NOT written by the stage -- it is the implementer's
-        // responsibility in Stage 4 to persist the final plan if needed.
-        let advance = advance_signal;
-        let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
-            if name == "advance_from_0_to_next_stage" {
-                *advance.lock().expect_log("advance_signal poisoned") =
-                    Some(StageResult::Advance(1));
-            }
-        });
-
-        tokio::spawn(async move {
-            iskin_session::session::spawn_session_worker(
-                session_ptr,
-                prompt,
-                llm,
-                tools,
-                Some(on_tool),
-            )
-            .await;
-        });
     }
 }
 
@@ -116,14 +71,25 @@ impl Stage for Stage0 {
             return result;
         }
 
-        // First tick: create the dialogue session.
+        // First tick: create + start the self-contained dialogue session.
         if !self.spawned {
             let id = SessionId("stage0_dialogue".to_string());
+
+            let llm = Arc::clone(&self.llm);
+            let tools = Arc::new(crate::tools::conversation_toolset());
+            let advance = Arc::clone(&self.advance_signal);
+            let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                *advance.lock().expect_log("advance_signal poisoned") =
+                    Some(StageResult::Advance(1));
+            });
+
             let mut session = Session::new(
                 id.clone(),
                 SessionKind::new(SessionKind::CONVERSATION),
-                SessionState::Passive,
-            );
+                SessionState::Idle,
+                SessionMode::Dialogue,
+            )
+            .with_runtime(llm, tools, on_complete, None);
             session.system_prompt = self.prompt.clone();
             // Store the tool list on the session so WebUI and LLM see the same definitions.
             session.resolved_tools = crate::tools::conversation_toolset().format_for_llm();
@@ -136,7 +102,7 @@ impl Stage for Stage0 {
                     stream_id: id.0.clone(),
                     label: "Dialogue".to_string(),
                     stream_type: "dialogue".to_string(),
-                    state: SessionState::Passive,
+                    state: SessionState::Idle,
                 });
             }
 
@@ -162,60 +128,6 @@ impl Stage for Stage0 {
             return StageResult::Running;
         }
 
-        // Get session pointer (non-blocking).
-        let sid = self
-            .session_id
-            .as_ref()
-            .expect_log("session_id should be set after spawn");
-        let session_ptr_opt = self.registry.get(sid);
-
-        let Some(session_ptr) = session_ptr_opt else {
-            return StageResult::Running;
-        };
-
-        // Try to receive a message without blocking.
-        match self.inbound.lock().await.try_recv() {
-            Ok(msg) => {
-                // Push to transcript + disk immediately.
-                {
-                    let mut session = session_ptr.write().await;
-                    let _ = session.push_and_persist(MessageVariant::User {
-                        text: msg.text.clone(),
-                    });
-                }
-                // Signal worker via pending_messages queue.
-                {
-                    let session = session_ptr.read().await;
-                    session.enqueue_message(MessageVariant::User {
-                        text: msg.text.clone(),
-                    });
-                }
-
-                // If worker is idle, spawn it.
-                let should_spawn = {
-                    let session = session_ptr.read().await;
-                    !session.is_running()
-                };
-
-                if should_spawn {
-                    self.spawn_worker(session_ptr, Arc::clone(&self.advance_signal));
-                }
-            }
-            Err(mpsc::error::TryRecvError::Empty) => {
-                // No message -- check if we should spawn worker for queued messages.
-                let should_spawn = {
-                    let session = session_ptr.read().await;
-                    !session.is_running() && session.has_pending()
-                };
-                if should_spawn {
-                    self.spawn_worker(session_ptr, Arc::clone(&self.advance_signal));
-                }
-            }
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                // Channel closed -- nothing to do.
-            }
-        }
-
         StageResult::Running
     }
 }
@@ -227,8 +139,6 @@ mod tests {
     use super::*;
     use crate::test_support::MockLlmCaller;
     use std::sync::OnceLock;
-
-    use tokio::sync::mpsc;
 
     /// Sets the storage path once across all tests in this module.
     static STORAGE_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
@@ -254,12 +164,10 @@ mod tests {
     async fn stage0_creates_one_dialogue_session() {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
-        let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
-            Arc::new(TokioMutex::new(inbound_rx)),
             Arc::new(MockLlmCaller::new("stub")),
         );
 
@@ -278,113 +186,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stage0_accepts_user_message() {
-        ensure_storage_path();
-        let registry = Arc::new(SessionRegistry::new());
-        let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let mut stage = Stage0::new(
-            "test prompt".into(),
-            registry.clone(),
-            None,
-            Arc::new(TokioMutex::new(inbound_rx)),
-            Arc::new(MockLlmCaller::new("stub")),
-        );
-
-        // First tick creates the session.
-        stage.tick().await;
-
-        // Send a user message.
-        let msg = InboundUserMessage {
-            id: "msg_1".to_string(),
-            session_id: "stage0_dialogue".to_string(),
-            text: "Hello, I want to fix a build error".to_string(),
-            timestamp: chrono::Utc::now(),
-        };
-        inbound_tx.send(msg).await.unwrap();
-
-        // Next tick should pick up the message and enqueue it.
-        stage.tick().await;
-
-        // Verify the message was enqueued.
-        let session_ptr = registry
-            .get(&SessionId("stage0_dialogue".to_string()))
-            .unwrap();
-        let session = session_ptr.read().await;
-        let pending = session.pending_messages();
-        assert!(!pending.is_empty());
-        let has_user_msg = pending.iter().any(|v| match v {
-            MessageVariant::User { text } => text.contains("build error"),
-            _ => false,
-        });
-        assert!(
-            has_user_msg,
-            "expected User message about build error in pending queue"
-        );
-    }
-
-    #[tokio::test]
-    async fn stage0_spawns_worker_on_message() {
-        ensure_storage_path();
-        let registry = Arc::new(SessionRegistry::new());
-        let (inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
-        let mut stage = Stage0::new(
-            "test prompt".into(),
-            registry.clone(),
-            None,
-            Arc::new(TokioMutex::new(inbound_rx)),
-            Arc::new(MockLlmCaller::new("stub")),
-        );
-
-        // First tick creates the session.
-        stage.tick().await;
-
-        // Send a user message.
-        let msg = InboundUserMessage {
-            id: "msg_2".to_string(),
-            session_id: "stage0_dialogue".to_string(),
-            text: "Please add more constraints".to_string(),
-            timestamp: chrono::Utc::now(),
-        };
-        inbound_tx.send(msg).await.unwrap();
-
-        // Tick to pick up the message.
-        stage.tick().await;
-
-        // The message should be enqueued.
-        let session_ptr = registry
-            .get(&SessionId("stage0_dialogue".to_string()))
-            .unwrap();
-        let session = session_ptr.read().await;
-        assert!(
-            session.has_pending() || session.is_running(),
-            "either pending or running after user message"
-        );
-    }
-
-    #[tokio::test]
     async fn stage0_advance_from_0_to_next_stage_sets_signal_without_plan_md() {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
-        let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let llm = Arc::new(crate::test_support::MockLlmCaller::with_tool_call(
             "advance_from_0_to_next_stage",
         ));
 
-        let advance_signal = Arc::new(Mutex::new(None));
         let (event_tx, _event_rx) = broadcast::channel(16);
 
         let mut stage0 = Stage0::new(
             "System prompt {TOOLS}".to_string(),
             registry.clone(),
             Some(event_tx),
-            Arc::new(TokioMutex::new(inbound_rx)),
             llm,
         );
-        // Inject advance signal for verification.
-        let adv = advance_signal.clone();
-        stage0.advance_signal = adv;
 
-        // First tick -- spawn session.
+        // First tick -- create the dialogue session.
         assert!(matches!(stage0.tick().await, StageResult::Running));
 
         // plan.md must NOT exist (advance_from_0_to_next_stage does NOT write it).
@@ -403,12 +221,10 @@ mod tests {
     async fn stage0_advance_signal_transitions_to_stage1() {
         ensure_storage_path();
         let registry = Arc::new(SessionRegistry::new());
-        let (_inbound_tx, inbound_rx) = mpsc::channel::<InboundUserMessage>(16);
         let mut stage = Stage0::new(
             "test prompt".into(),
             registry.clone(),
             None,
-            Arc::new(TokioMutex::new(inbound_rx)),
             Arc::new(MockLlmCaller::new("stub")),
         );
 

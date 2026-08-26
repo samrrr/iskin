@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use iskin_session::{run_one_step, MessageVariant, Session, SessionId, SessionKind};
+use iskin_session::{
+    run_one_step, MessageVariant, Session, SessionId, SessionKind, SessionMode, StepOutcome,
+};
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use iskin_types::{SessionState, ToolRegistry};
 use tokio::sync::RwLock;
@@ -37,11 +39,21 @@ async fn thinking_blocks_appear_in_transcript() {
     iskin_config::try_set_storage_path(temp_dir.path().to_path_buf());
     iskin_config::set_workspace_path(temp_dir.path().to_path_buf());
 
+    let mock_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(ThinkingMock {
+        text: "Hello, human!".to_string(),
+        thinking: Some("Let me think about how to respond to 'hello'...".to_string()),
+        tool_calls: vec![],
+    });
+    let tools = Arc::new(ToolRegistry::new());
+    let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
     let mut session = Session::new(
         SessionId("thinking-test".into()),
         SessionKind::new(SessionKind::CONVERSATION),
-        SessionState::Active,
-    );
+        SessionState::Running,
+        SessionMode::Dialogue,
+    )
+    .with_runtime(mock_llm, tools, on_complete, None);
     session.system_prompt = "You are an AI.".to_string();
 
     session
@@ -51,15 +63,13 @@ async fn thinking_blocks_appear_in_transcript() {
         .expect("push_and_persist");
 
     let session_ptr = Arc::new(RwLock::new(session));
-    let mock_llm: Arc<dyn LlmCaller + Send + Sync> = Arc::new(ThinkingMock {
-        text: "Hello, human!".to_string(),
-        thinking: Some("Let me think about how to respond to 'hello'...".to_string()),
-        tool_calls: vec![],
-    });
-    let tools = ToolRegistry::new();
 
-    let continued = run_one_step(&session_ptr, "You are an AI.", &mock_llm, &tools, None).await;
-    assert!(!continued, "session should stop after text-only response");
+    let outcome = run_one_step(&session_ptr).await;
+    assert_eq!(
+        outcome,
+        StepOutcome::Complete,
+        "session should stop after text-only response"
+    );
 
     let session_guard = session_ptr.read().await;
     let messages = &session_guard.messages;

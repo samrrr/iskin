@@ -12,16 +12,13 @@ use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use iskin_core::orchestrator::OrchestratorComponents;
 use iskin_logger::ExpectLog;
-use iskin_types::InboundUserMessage;
-
-const CHANNEL_BUFFER: usize = 256;
+use iskin_session::{MessageVariant, SessionId, SessionRegistry};
 
 // ── Protocol types ──────────────────────────────────────────────────────────
 
@@ -42,31 +39,28 @@ pub enum ClientEnvelope {
 
 // ── AppState ────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
-    inbound: mpsc::Sender<InboundUserMessage>,
+    registry: Arc<SessionRegistry>,
 }
 
 // ── Spawn ───────────────────────────────────────────────────────────────────
 
 #[must_use]
 pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState {
-    let (inbound_tx, inbound_rx) = mpsc::channel(CHANNEL_BUFFER);
+    let registry = iskin_session::SESSIONS.clone();
+    let app_registry = registry.clone();
 
     tokio::spawn(async move {
         use iskin_core::stage_machine::{Stage, StageMachine, StageResult};
         use iskin_core::stages::{Stage0, Stage1, Stage2, Stage3, Stage4, Stage5};
-        use tokio::sync::Mutex as TokioMutex;
 
         let llm = components.llm_caller.clone();
         let model = components.model.clone();
-        let inbound = Arc::new(TokioMutex::new(inbound_rx));
-
         let mut machine = StageMachine::Stage0(Stage0::new(
             iskin_prompts::STAGE_0_DIALOGUE_PROMPT.to_string(),
-            iskin_session::SESSIONS.clone(),
+            registry.clone(),
             None,
-            inbound.clone(),
             llm.clone(),
         ));
 
@@ -91,9 +85,8 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                         1 => StageMachine::Stage1(Stage1::new(
                             llm.clone(),
                             model.clone(),
-                            iskin_session::SESSIONS.clone(),
+                            registry.clone(),
                             None,
-                            inbound.clone(),
                         )),
                         2 => StageMachine::Stage2(Stage2),
                         3 => StageMachine::Stage3(Stage3),
@@ -115,7 +108,7 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
     });
 
     AppState {
-        inbound: inbound_tx,
+        registry: app_registry,
     }
 }
 
@@ -222,15 +215,17 @@ async fn handle_client_frame(
                 session_id,
                 trimmed.len()
             );
-            let inbound = InboundUserMessage {
-                id: format!("msg_{}", uuid::Uuid::new_v4()),
-                session_id,
-                text: trimmed.to_string(),
-                timestamp: chrono::Utc::now(),
-            };
-            if state.inbound.send(inbound).await.is_err() {
-                let err = serde_json::json!({"type":"error","text":"orchestrator offline"});
-                return send_json(socket, &err).await;
+            // Deliver directly to the session's inbox (self-contained session).
+            match state.registry.get(&SessionId(session_id.clone())) {
+                Some(ptr) => {
+                    ptr.read().await.send_message(MessageVariant::User {
+                        text: trimmed.to_string(),
+                    });
+                }
+                None => {
+                    let err = serde_json::json!({"type":"error","text":"no such session"});
+                    return send_json(socket, &err).await;
+                }
             }
             // No response sent -- transcript is on disk.
             // WebUI will poll transcript to see the response.
@@ -339,9 +334,8 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     fn test_state() -> AppState {
-        let (inbound_tx, _) = mpsc::channel(1);
         AppState {
-            inbound: inbound_tx,
+            registry: iskin_session::SESSIONS.clone(),
         }
     }
 

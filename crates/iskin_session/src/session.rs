@@ -6,10 +6,11 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
 use tokio::sync::RwLock;
 
 use iskin_logger::ExpectLog;
@@ -22,6 +23,17 @@ use crate::transcript::Transcript;
 /// Crude token estimator: bytes ÷ 4 ≈ tokens.
 /// Used for compaction decisions -- exact token count is not required.
 const BYTES_PER_TOKEN_ESTIMATE: usize = 4;
+
+/// Max consecutive text-only replies tolerated in an Internal session
+/// before the runner gives up (prevents an infinite retry loop).
+const MAX_TEXT_ONLY_RETRIES: u32 = 100;
+
+// ── Self-contained runtime callback types ─────────────────────────────
+
+/// Completion callback -- fires when the session's terminal tool runs.
+pub type OnComplete = Arc<dyn Fn() + Send + Sync>;
+/// Per-tool callback -- fires for every executed tool.
+pub type OnTool = Arc<dyn Fn(&str) + Send + Sync>;
 
 // ── ID ──────────────────────────────────────────────────────────────
 
@@ -61,6 +73,24 @@ impl From<&str> for SessionKind {
     }
 }
 
+// ── SessionMode ────────────────────────────────────────────────────
+
+/// Whether a session dialogues with the user or does internal work.
+///
+/// Determines whether a text-only LLM reply is a valid exit:
+/// - `Dialogue`: text-only = "done, waiting for the user".
+/// - `Internal`: text-only = anomaly (the LLM forgot its terminal tool);
+///   completion is signalled ONLY by a terminal tool (`should_stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// Dialogues with the user.
+    Dialogue,
+    /// Internal work -- no user dialogue.
+    #[default]
+    Internal,
+}
+
 // ── SessionConfig ───────────────────────────────────────────────────
 
 /// Configuration for a session.
@@ -73,13 +103,18 @@ pub struct SessionConfig {
 
 // ── Session ─────────────────────────────────────────────────────────
 
-/// Runtime state for a session -- pending messages and worker flag.
+/// Runtime state for a session -- pending messages and running flag.
 ///
-/// Kept under a single `Mutex<RunState>` per session.
+/// Kept under a single `Mutex<RunState>` per session. Both the pending inbox
+/// and the Running/Idle flag live here so they can be read/written from any
+/// thread synchronously (no async `tokio::RwLock` required).
 #[derive(Debug, Default)]
 pub struct RunState {
     pub pending_messages: Vec<MessageVariant>,
-    pub is_running: bool,
+    pub state: SessionState,
+    /// Consecutive text-only replies in an Internal session (anomaly).
+    /// Reset on every tool call; capped at [`MAX_TEXT_ONLY_RETRIES`].
+    pub text_only_violations: u32,
 }
 
 /// A session is the data you send to the LLM, plus its on-disk transcript.
@@ -101,7 +136,8 @@ pub struct RunState {
 pub struct Session {
     pub id: SessionId,
     pub kind: SessionKind,
-    pub state: SessionState,
+    /// Dialogue vs internal work. Determines text-only reply handling.
+    pub mode: SessionMode,
 
     // ── LLM payload ──
     pub system_prompt: String,
@@ -113,15 +149,31 @@ pub struct Session {
     pub transcript_file_index: u64,
     pub compaction_count: u64,
 
-    // ── Runtime state ──
-    // Private: access only through the helper methods below
-    // (is_running, has_pending, drain_pending, enqueue_message, set_running,
-    // pending_messages).
+    // ── Runtime state (synchronous, any thread) ──
+    // Private: access only through helper methods (state, is_running,
+    // set_state, send_message, has_pending, drain_pending, pending_messages).
     //
-    // Held for microseconds only (push/pop a Vec, flip a bool) -- never across
-    // an await point and never during disk persist (that's the Session RwLock,
-    // not this mutex).
+    // Held for microseconds only (push/pop a Vec, flip the state flag) --
+    // never across an await point and never during disk persist (that's the
+    // Session RwLock, not this mutex).
     run_state: std::sync::Mutex<RunState>,
+
+    /// Self-reference (set by `SessionRegistry::insert`) so `send_message`
+    /// can upgrade to the owning `Arc` and spawn the one-shot runner.
+    self_weak: Option<Weak<RwLock<Session>>>,
+    /// Tokio runtime handle (captured in `with_runtime`) used to spawn the
+    /// runner from the synchronous `send_message`.
+    handle: Option<Handle>,
+
+    // ── Self-contained runtime dependencies ──
+    // Set at construction via `with_runtime`. `None` for data-only sessions
+    // (loaded from disk or built in tests).
+    llm: Option<Arc<dyn LlmCaller + Send + Sync>>,
+    tools: Option<Arc<ToolRegistry>>,
+    /// Fires once when the session's terminal tool executes (`should_stop`).
+    on_complete: Option<OnComplete>,
+    /// Fires for every executed tool (per-tool side effects).
+    on_tool: Option<OnTool>,
 
     /// Resolved tool list string -- set after the first LLM call so
     /// `resolved_system_prompt()` can show the actual tools the LLM sees.
@@ -135,7 +187,7 @@ impl Clone for Session {
         Self {
             id: self.id.clone(),
             kind: self.kind.clone(),
-            state: self.state,
+            mode: self.mode,
             system_prompt: self.system_prompt.clone(),
             pinned_data: self.pinned_data.clone(),
             messages: self.messages.clone(),
@@ -144,6 +196,12 @@ impl Clone for Session {
             compaction_count: self.compaction_count,
             resolved_tools: self.resolved_tools.clone(),
             run_state: std::sync::Mutex::new(RunState::default()),
+            self_weak: None,
+            handle: None,
+            llm: None,
+            tools: None,
+            on_complete: None,
+            on_tool: None,
         }
     }
 }
@@ -372,16 +430,16 @@ pub enum PinnedDataKind {
 // ── Session methods ────────────────────────────────────────────────
 
 impl Session {
-    /// Create a new session with the given id, kind, and state.
+    /// Create a new session with the given id, kind, state, and mode.
     ///
     /// The system prompt is empty and must be set separately.
     /// `next_message_index` starts at 0; `transcript_file_index` starts at 0.
     #[must_use]
-    pub fn new(id: SessionId, kind: SessionKind, state: SessionState) -> Self {
+    pub fn new(id: SessionId, kind: SessionKind, state: SessionState, mode: SessionMode) -> Self {
         Self {
             id,
             kind,
-            state,
+            mode,
             system_prompt: String::new(),
             pinned_data: Vec::new(),
             messages: Vec::new(),
@@ -391,9 +449,34 @@ impl Session {
             resolved_tools: String::new(),
             run_state: std::sync::Mutex::new(RunState {
                 pending_messages: Vec::new(),
-                is_running: false,
+                state,
+                text_only_violations: 0,
             }),
+            self_weak: None,
+            handle: None,
+            llm: None,
+            tools: None,
+            on_complete: None,
+            on_tool: None,
         }
+    }
+
+    /// Attach the self-contained runtime dependencies (LLM caller, tools,
+    /// completion and per-tool callbacks). Returns `self` for chaining.
+    #[must_use]
+    pub fn with_runtime(
+        mut self,
+        llm: Arc<dyn LlmCaller + Send + Sync>,
+        tools: Arc<ToolRegistry>,
+        on_complete: OnComplete,
+        on_tool: Option<OnTool>,
+    ) -> Self {
+        self.llm = Some(llm);
+        self.tools = Some(tools);
+        self.on_complete = Some(on_complete);
+        self.on_tool = on_tool;
+        self.handle = tokio::runtime::Handle::try_current().ok();
+        self
     }
 
     /// Build a [`Session`] from a [`Transcript`], inferring the session kind
@@ -411,7 +494,8 @@ impl Session {
         let mut session = Self::new(
             SessionId(stream_id.to_string()),
             kind,
-            SessionState::Passive,
+            SessionState::Idle,
+            SessionMode::default(),
         );
 
         for msg in &transcript.pinned {
@@ -446,14 +530,42 @@ impl Session {
         Ok(index)
     }
 
-    /// Enqueue a message variant into the pending messages queue.
-    /// Used to deliver inbound user messages to the session's inbox.
-    pub fn enqueue_message(&self, variant: MessageVariant) {
-        self.run_state
-            .lock()
-            .expect_log("run_state mutex poisoned")
-            .pending_messages
-            .push(variant);
+    /// Deliver a message to the session's inbox and, if the session is idle,
+    /// atomically transition it to Running and spawn the one-shot runner.
+    ///
+    /// The push + state check + spawn all happen under the same `run_state`
+    /// lock, so concurrent senders can never spawn two runners. If a runner
+    /// is already active (Running), it will see the new message.
+    ///
+    /// Synchronous -- safe to call from any thread.
+    pub fn send_message(&self, variant: MessageVariant) {
+        // Snapshot self-spawn plumbing before locking run_state.
+        let weak_arc = self.self_weak.as_ref().and_then(Weak::upgrade);
+        let runtime_handle = self.handle.clone();
+
+        let mut g = self.run_state.lock().expect_log("run_state mutex poisoned");
+        g.pending_messages.push(variant);
+
+        if g.state == SessionState::Running {
+            // Runner alive -- it will see the message.
+            return;
+        }
+
+        g.state = SessionState::Running;
+
+        match (weak_arc, runtime_handle) {
+            (Some(arc), Some(handle)) => {
+                drop(g);
+                handle.spawn(async move {
+                    run_runner(arc).await;
+                });
+            }
+            _ => {
+                // No self-ref or no runtime handle (data-only session) --
+                // roll back to Idle; the message stays pending.
+                g.state = SessionState::Idle;
+            }
+        }
     }
 
     /// Check if the pending-messages queue is non-empty.
@@ -466,29 +578,48 @@ impl Session {
             .is_empty()
     }
 
-    /// Drain the pending-messages queue (clear it).
-    pub fn drain_pending(&self) {
+    /// Drain the pending-messages queue, returning the drained messages.
+    pub fn drain_pending(&self) -> Vec<MessageVariant> {
+        let mut guard = self.run_state.lock().expect_log("run_state mutex poisoned");
+        std::mem::take(&mut guard.pending_messages)
+    }
+
+    /// Current Running/Idle state (synchronous, any thread).
+    pub fn state(&self) -> SessionState {
         self.run_state
             .lock()
             .expect_log("run_state mutex poisoned")
-            .pending_messages
-            .clear();
+            .state
     }
 
-    /// Check whether the session worker loop is currently running.
+    /// Whether the worker loop is currently processing (Running).
     pub fn is_running(&self) -> bool {
-        self.run_state
-            .lock()
-            .expect_log("run_state mutex poisoned")
-            .is_running
+        self.state() == SessionState::Running
     }
 
-    /// Set the worker-running flag.
-    pub fn set_running(&self, running: bool) {
+    /// Set the Running/Idle state (synchronous, any thread).
+    pub fn set_state(&self, state: SessionState) {
         self.run_state
             .lock()
             .expect_log("run_state mutex poisoned")
-            .is_running = running;
+            .state = state;
+    }
+
+    /// Reset the text-only-violation counter (called when the LLM makes a
+    /// tool call, breaking a streak of text-only anomalies).
+    fn reset_text_only_violations(&self) {
+        self.run_state
+            .lock()
+            .expect_log("run_state mutex poisoned")
+            .text_only_violations = 0;
+    }
+
+    /// Increment and return the text-only-violation counter (Internal-only
+    /// anomaly tracking).
+    fn bump_text_only_violations(&self) -> u32 {
+        let mut guard = self.run_state.lock().expect_log("run_state mutex poisoned");
+        guard.text_only_violations += 1;
+        guard.text_only_violations
     }
 
     /// Snapshot of the pending-messages queue (for tests and diagnostics).
@@ -802,7 +933,7 @@ fn build_compacted_session(
     Session {
         id: session.id.clone(),
         kind: session.kind.clone(),
-        state: session.state,
+        mode: session.mode,
         system_prompt: session.system_prompt.clone(),
         pinned_data: session.pinned_data.clone(),
         messages: new_messages,
@@ -811,6 +942,12 @@ fn build_compacted_session(
         compaction_count: session.compaction_count + 1,
         resolved_tools: session.resolved_tools.clone(),
         run_state: std::sync::Mutex::new(RunState::default()),
+        self_weak: None,
+        handle: None,
+        llm: None,
+        tools: None,
+        on_complete: None,
+        on_tool: None,
     }
 }
 
@@ -869,6 +1006,8 @@ pub fn session_needs_compaction(session: &Session, max_context_tokens: usize) ->
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionIndex {
     kind: SessionKind,
+    #[serde(default)]
+    mode: SessionMode,
     state: SessionState,
     system_prompt: String,
     latest: String,
@@ -967,7 +1106,7 @@ impl SessionRegistry {
             let session = Session {
                 id: session_id,
                 kind: index.kind,
-                state: index.state,
+                mode: index.mode,
                 system_prompt: index.system_prompt,
                 pinned_data: index.pinned_data,
                 messages,
@@ -975,7 +1114,17 @@ impl SessionRegistry {
                 transcript_file_index,
                 compaction_count: index.compaction_count,
                 resolved_tools: String::new(),
-                run_state: std::sync::Mutex::new(RunState::default()),
+                run_state: std::sync::Mutex::new(RunState {
+                    pending_messages: Vec::new(),
+                    state: index.state,
+                    text_only_violations: 0,
+                }),
+                self_weak: None,
+                handle: None,
+                llm: None,
+                tools: None,
+                on_complete: None,
+                on_tool: None,
             };
 
             registry.insert(session);
@@ -1015,10 +1164,21 @@ impl SessionRegistry {
     pub fn insert(&self, session: Session) -> Arc<RwLock<Session>> {
         let id = session.id.clone();
         let ptr = Arc::new(RwLock::new(session));
+
+        // Wire the self-reference so `send_message` can upgrade to the
+        // owning Arc and spawn the one-shot runner.
+        if let Ok(mut guard) = ptr.try_write() {
+            guard.self_weak = Some(Arc::downgrade(&ptr));
+        }
+
         self.sessions
             .lock()
             .expect_log("session registry mutex poisoned")
             .insert(id, Arc::clone(&ptr));
+
+        // A session created Running (generation) starts immediately.
+        maybe_start_runner(&ptr);
+
         ptr
     }
 
@@ -1234,7 +1394,8 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
     // Write index.json.
     let index = SessionIndex {
         kind: session.kind.clone(),
-        state: session.state,
+        mode: session.mode,
+        state: session.state(),
         system_prompt: session.system_prompt.clone(),
         latest: format!("transcript-{:03}.json", session.transcript_file_index),
         pinned_data: session.pinned_data.clone(),
@@ -1262,25 +1423,43 @@ pub fn expand_tools(template: &str) -> String {
     template.replace("{TOOLS}", "")
 }
 
-/// Run one reasoning step: LLM call with function calling → tool execution → continuation decision.
-///
-/// Returns `true` if the session should continue, `false` if it should stop.
+/// Outcome of one `run_one_step` round: whether the runner should continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// More work: a non-terminal tool result must be fed back, or new
+    /// pending messages arrived.
+    Continue,
+    /// The session's work is done for now: a terminal tool fired, or a
+    /// (dialogue) text-only reply.
+    Complete,
+}
+
+/// Run one reasoning step: LLM call with function calling → tool execution →
+/// continuation decision.
 ///
 /// Rules:
-/// - LLM response with tool_calls → execute each tool.
-/// - Only the LAST tool decides stop/continue (via should_stop).
-/// - LLM response with no tool_calls → treat as implicit message_to_user, stop.
-/// - `on_tool` callback fires for each executed tool (for side effects like advance signals).
-pub async fn run_one_step(
-    session_ptr: &Arc<RwLock<Session>>,
-    _system_prompt_template: &str,
-    llm: &Arc<dyn LlmCaller + Send + Sync>,
-    tools: &ToolRegistry,
-    on_tool: Option<&(dyn Fn(&str) + Send + Sync)>,
-) -> bool {
-    let sid = {
+/// - LLM response with tool_calls → execute each tool (sequentially, outside
+///   the session lock).
+/// - Only the LAST tool decides stop/continue (via `should_stop`).
+/// - LLM response with no tool_calls → `Dialogue`: `Complete`; `Internal`:
+///   anomaly feedback + `Continue` (capped).
+/// - `on_tool` fires for each executed tool; `on_complete` fires once when the
+///   terminal tool (`should_stop`) executes.
+pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
+    // Self-contained runtime dependencies live on the session.
+    let (llm, tools, on_complete, on_tool, sid) = {
         let s = session_ptr.read().await;
-        s.id.0.clone()
+        (
+            s.llm
+                .clone()
+                .expect_log("session has no LLM caller (with_runtime not called)"),
+            s.tools
+                .clone()
+                .expect_log("session has no tool registry (with_runtime not called)"),
+            s.on_complete.clone(),
+            s.on_tool.clone(),
+            s.id.0.clone(),
+        )
     };
     iskin_logger::log!(
         iskin_logger::Level::Debug,
@@ -1288,11 +1467,14 @@ pub async fn run_one_step(
         sid
     );
 
-    // 0. Consume pending_messages as signal -- messages already in
-    //    transcript via push_and_persist in Stage0::tick().
+    // 0. Commit pending messages into the transcript (the inbox is the
+    //    signal; the worker moves it into the durable transcript).
     {
-        let session = session_ptr.read().await;
-        session.drain_pending();
+        let mut session = session_ptr.write().await;
+        let pending = session.drain_pending();
+        for variant in pending {
+            let _ = session.push_and_persist(variant);
+        }
     }
 
     // 1. Build tool list from session (set at session creation time).
@@ -1358,7 +1540,7 @@ pub async fn run_one_step(
                 let _ = s.push_and_persist(MessageVariant::model_message(msg));
                 let _ = persist_session_to_disk(&s, iskin_config::storage_path());
             }
-            return false;
+            return StepOutcome::Complete;
         }
     };
 
@@ -1372,10 +1554,8 @@ pub async fn run_one_step(
 
     // 5. Process tool_calls or implicit message_to_user.
     if !response.tool_calls.is_empty() {
-        // LLM called tools -- execute each one.
-        let mut last_should_stop = false;
-
-        {
+        // Snapshot tool calls + push the model response under a short lock.
+        let tool_calls = {
             let mut session = session_ptr.write().await;
 
             // Push thinking as a separate block (before model response).
@@ -1390,189 +1570,249 @@ pub async fn run_one_step(
                 response.tool_calls.clone(),
             ));
 
-            for tc in &response.tool_calls {
-                let tool_name = &tc.function.name;
-                iskin_logger::log!(
-                    iskin_logger::Level::Debug,
-                    "[session {}] tool: {}",
-                    sid,
-                    tool_name
-                );
+            response.tool_calls.clone()
+        };
 
-                // Parse arguments as JSON.
-                let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
-                            tool_name,
-                            false,
-                            &format!("Failed to parse arguments: {e}"),
-                            false,
-                            Some(tc.id.clone()),
-                        ));
-                        continue;
-                    }
-                };
+        // Execute tools OUTSIDE the session write-lock: the lock is never held
+        // across the `.await` on tool execution (so `send_message`/`is_running`
+        // from other threads are not blocked while a tool runs). Tools still run
+        // sequentially -- no parallel tool execution.
+        let mut last_should_stop = false;
+        let mut results: Vec<(String, bool, String, String)> = Vec::with_capacity(tool_calls.len());
 
-                // Validate the tool call.
-                let validation = tools.validate(tool_name, &args);
-                let (ok, output) = match validation {
-                    Ok(()) => {
-                        // Execute the real tool handler.
-                        let tool = tools
-                            .get(tool_name)
-                            .expect_log("tool must exist after validation");
-                        let exec_result = tool.handler.execute(args.clone()).await;
-                        match exec_result {
-                            Ok(out) => {
-                                // Terminal status comes from the tool's own
-                                // output flag — no hardcoded tool-name list.
-                                // Only the last tool decides stop/continue.
-                                last_should_stop = out.should_stop;
+        for tc in &tool_calls {
+            let tool_name = tc.function.name.clone();
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[session {}] tool: {}",
+                sid,
+                tool_name
+            );
 
-                                // Notify the callback AFTER successful validation.
-                                if let Some(cb) = on_tool {
-                                    cb(tool_name);
-                                }
+            // Parse arguments as JSON.
+            let args: serde_json::Value = match serde_json::from_str(&tc.function.arguments) {
+                Ok(v) => v,
+                Err(e) => {
+                    results.push((
+                        tool_name.clone(),
+                        false,
+                        format!("Failed to parse arguments: {e}"),
+                        tc.id.clone(),
+                    ));
+                    continue;
+                }
+            };
 
-                                (true, out.message)
+            // Validate the tool call.
+            let validation = tools.validate(&tool_name, &args);
+            let (ok, output) = match validation {
+                Ok(()) => {
+                    // Execute the real tool handler.
+                    let tool = tools
+                        .get(&tool_name)
+                        .expect_log("tool must exist after validation");
+                    let exec_result = tool.handler.execute(args.clone()).await;
+                    match exec_result {
+                        Ok(out) => {
+                            // Terminal status comes from the tool's own
+                            // output flag — no hardcoded tool-name list.
+                            // Only the last tool decides stop/continue.
+                            last_should_stop = out.should_stop;
+
+                            // Per-tool side-effect callback.
+                            if let Some(cb) = &on_tool {
+                                cb(&tool_name);
                             }
-                            Err(e) => (false, e),
-                        }
-                    }
-                    Err(e) => (false, e.to_string()),
-                };
+                            // Completion fires exactly when the terminal
+                            // tool runs.
+                            if out.should_stop {
+                                if let Some(cb) = &on_complete {
+                                    cb();
+                                }
+                            }
 
+                            (true, out.message)
+                        }
+                        Err(e) => (false, e),
+                    }
+                }
+                Err(e) => (false, e.to_string()),
+            };
+
+            results.push((tool_name, ok, output, tc.id.clone()));
+        }
+
+        // Push tool results under a short lock.
+        {
+            let mut session = session_ptr.write().await;
+            for (name, ok, output, call_id) in results {
                 let _ = session.push_and_persist(MessageVariant::tool_result_with_id(
-                    tool_name,
+                    &name,
                     ok,
                     &output,
                     false, // should_stop only from last tool
-                    Some(tc.id.clone()),
+                    Some(call_id),
                 ));
             }
         }
 
-        // 6. Persist session to disk.
-        {
-            let session = session_ptr.read().await;
-            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        }
-
-        // 6. Decide continuation.
+        // Decide continuation.
         // new_pending: messages that arrived during this LLM call.
         // last_should_stop: set by the last tool's `should_stop` flag
         //   (terminal tools signal it; everything else continues).
-        //
-        // should_stop is rare: fires only when there are no new pending
-        // messages AND the last tool explicitly signals "stop here".
-        let should_continue = {
+        {
             let session = session_ptr.read().await;
+            // A tool call breaks any streak of text-only anomalies.
+            session.reset_text_only_violations();
             let new_pending = session.has_pending();
-            session.drain_pending();
-            drop(session);
-
-            let cont = new_pending || !last_should_stop;
-            if !cont {
-                let session_guard = session_ptr.read().await;
-                session_guard.set_running(false);
+            if new_pending || !last_should_stop {
+                StepOutcome::Continue
+            } else {
+                StepOutcome::Complete
             }
-            cont
-        };
-
-        should_continue
+        }
     } else {
         // No explicit tool calls -- LLM responded with text only.
-        iskin_logger::log!(
-            iskin_logger::Level::Debug,
-            "[session {}] text response (no tool_calls), stopping",
-            sid
-        );
-        // Push the response and stop -- no ToolResult marker needed
-        // (ToolResult was a text-detection hack; function calling obsoletes it).
-        let mut session = session_ptr.write().await;
+        let mode = session_ptr.read().await.mode;
 
-        // Push thinking as a separate block (before model response).
-        if let Some(ref thinking_text) = response.thinking {
-            let _ = session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
-        }
+        if mode == SessionMode::Dialogue {
+            // Dialogue: text-only is a valid "done, waiting for the user".
+            iskin_logger::log!(
+                iskin_logger::Level::Debug,
+                "[session {}] text response (no tool_calls), stopping",
+                sid
+            );
+            let mut session = session_ptr.write().await;
 
-        // Model text response -- no reasoning_content (already in ModelThinking).
-        let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
-
-        let new_pending = {
-            let had = session.has_pending();
-            session.drain_pending();
-            if !had {
-                session.set_running(false);
+            if let Some(ref thinking_text) = response.thinking {
+                let _ =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
             }
-            had
-        };
 
-        let _ = persist_session_to_disk(&session, iskin_config::storage_path());
-        new_pending
+            let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
+
+            let new_pending = session.has_pending();
+
+            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+            if new_pending {
+                StepOutcome::Continue
+            } else {
+                StepOutcome::Complete
+            }
+        } else {
+            // Internal session: text-only is an anomaly -- the LLM forgot
+            // its terminal tool. Record the reply, then remind it to finish.
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[session {}] text response in internal session (anomaly)",
+                sid
+            );
+            let mut session = session_ptr.write().await;
+
+            if let Some(ref thinking_text) = response.thinking {
+                let _ =
+                    session.push_and_persist(MessageVariant::model_thinking(thinking_text.clone()));
+            }
+
+            let _ = session.push_and_persist(MessageVariant::model_message(response.text.clone()));
+
+            let violations = session.bump_text_only_violations();
+            let _ = persist_session_to_disk(&session, iskin_config::storage_path());
+
+            if violations > MAX_TEXT_ONLY_RETRIES {
+                iskin_logger::log!(
+                    iskin_logger::Level::Error,
+                    "[session {}] gave up after {violations} text-only replies",
+                    sid
+                );
+                StepOutcome::Complete
+            } else {
+                let feedback = "You responded with a plain message, but this session has no user \
+                                dialogue. Remember your Goal and continue working until completion. \
+                                Call your completion tool to finish."
+                    .to_string();
+                let _ = session.push_and_persist(MessageVariant::System { text: feedback });
+                StepOutcome::Continue
+            }
+        }
     }
 }
 
-/// Run the session in a loop until it stops.
+/// Spawn the one-shot runner for a session that should be working now
+/// (Running state with runtime deps present). No-op otherwise.
 ///
-/// Calls `run_one_step` repeatedly. After each stop, checks for
-/// newly arrived messages -- continues if found.
-#[allow(clippy::type_complexity)]
-pub async fn spawn_session_worker(
-    session_ptr: Arc<RwLock<Session>>,
-    system_prompt: String,
-    llm: Arc<dyn LlmCaller + Send + Sync>,
-    tools: Arc<ToolRegistry>,
-    on_tool: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-) {
-    let sid = session_ptr.read().await.id.0.clone();
+/// Called by `SessionRegistry::insert` so a generation session (created
+/// `Running`) starts immediately; a dialogue session (created `Idle`) starts
+/// on its first `send_message`.
+fn maybe_start_runner(ptr: &Arc<RwLock<Session>>) {
+    let (running, handle) = match ptr.try_read() {
+        Ok(guard) => (guard.state() == SessionState::Running, guard.handle.clone()),
+        Err(_) => return,
+    };
+    if running {
+        if let Some(h) = handle {
+            let session_ptr = Arc::clone(ptr);
+            h.spawn(async move {
+                run_runner(session_ptr).await;
+            });
+        }
+    }
+}
+
+/// The one-shot execution loop for a session.
+///
+/// Runs `run_one_step` until the session completes its work, then atomically
+/// transitions to Idle (re-checking for new pending messages under the same
+/// lock) and exits. There is exactly one exit point: the `return` after the
+/// Idle transition. A new runner is spawned by the next `send_message` or by
+/// `insert` for a `Running` session.
+async fn run_runner(session_ptr: Arc<RwLock<Session>>) {
+    let sid = {
+        let s = session_ptr.read().await;
+        s.id.0.clone()
+    };
     iskin_logger::log!(
         iskin_logger::Level::Debug,
-        "[session {}] worker started",
+        "[session {}] runner started",
         sid
     );
 
-    // Runtime guard: verify the system prompt contains {TOOLS} before the loop.
+    // Runtime guard: verify the system prompt contains {TOOLS} before running.
     // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
-    if !system_prompt.contains("{TOOLS}") {
-        iskin_logger::log!(
-            iskin_logger::Level::Error,
-            "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
-            sid
-        );
-        return;
+    {
+        let s = session_ptr.read().await;
+        if !s.system_prompt.contains("{TOOLS}") {
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
+                sid
+            );
+            s.set_state(SessionState::Idle);
+            return;
+        }
     }
 
     loop {
-        let loop_sid = session_ptr.read().await.id.0.clone();
-        iskin_logger::log!(
-            iskin_logger::Level::Debug,
-            "[session {}] worker loop: tick",
-            loop_sid
-        );
-        drop(loop_sid);
-
-        let on_tool_ref: Option<&(dyn Fn(&str) + Send + Sync)> = on_tool.as_deref();
-
-        let cont = run_one_step(&session_ptr, &system_prompt, &llm, &tools, on_tool_ref).await;
-
-        if !cont {
-            let session = session_ptr.read().await;
-            if !session.has_pending() {
-                session.set_running(false);
-                iskin_logger::log!(
-                    iskin_logger::Level::Debug,
-                    "[session {}] worker end: stopped (no pending messages)",
-                    session.id.0
-                );
-                break;
+        match run_one_step(&session_ptr).await {
+            StepOutcome::Continue => {}
+            StepOutcome::Complete => {
+                // Single exit point: go idle if nothing new arrived;
+                // otherwise loop again to drain the new messages.
+                let session = session_ptr.read().await;
+                let mut g = session
+                    .run_state
+                    .lock()
+                    .expect_log("run_state mutex poisoned");
+                if g.pending_messages.is_empty() {
+                    g.state = SessionState::Idle;
+                    iskin_logger::log!(
+                        iskin_logger::Level::Debug,
+                        "[session {}] runner: idle (waiting for next message)",
+                        sid
+                    );
+                    return;
+                }
             }
-            iskin_logger::log!(
-                iskin_logger::Level::Debug,
-                "[session {}] worker: new messages arrived, resuming",
-                session.id.0
-            );
         }
     }
 }
@@ -1637,11 +1877,12 @@ mod tests {
         let session = Session::new(
             SessionId("s1".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         );
         assert_eq!(session.id, SessionId("s1".into()));
         assert_eq!(session.kind, SessionKind::new(SessionKind::CONVERSATION));
-        assert_eq!(session.state, SessionState::Active);
+        assert_eq!(session.state(), SessionState::Running);
         assert!(session.system_prompt.is_empty());
         assert!(session.pinned_data.is_empty());
         assert!(session.messages.is_empty());
@@ -1654,7 +1895,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("test".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
 
         assert_eq!(
@@ -1675,7 +1917,8 @@ mod tests {
         let session = Session::new(
             SessionId("s1".into()),
             SessionKind::new(SessionKind::MAIN),
-            SessionState::Passive,
+            SessionState::Idle,
+            SessionMode::Internal,
         );
         let ptr = reg.insert(session);
         assert!(reg.get(&SessionId("s1".into())).is_some());
@@ -1698,7 +1941,8 @@ mod tests {
         reg.insert(Session::new(
             SessionId("a".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         ));
         assert!(!reg.is_empty());
         assert_eq!(reg.len(), 1);
@@ -1706,7 +1950,8 @@ mod tests {
         reg.insert(Session::new(
             SessionId("b".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Passive,
+            SessionState::Idle,
+            SessionMode::Internal,
         ));
         assert_eq!(reg.len(), 2);
 
@@ -1724,7 +1969,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("test-session".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         );
         session.system_prompt = "You are helpful.".to_string();
         session.push(MessageVariant::System {
@@ -1747,7 +1993,7 @@ mod tests {
         let loaded = loaded_arc.blocking_read();
         assert_eq!(loaded.id, SessionId("test-session".into()));
         assert_eq!(loaded.kind, SessionKind::new(SessionKind::CONVERSATION));
-        assert_eq!(loaded.state, SessionState::Active);
+        assert_eq!(loaded.state(), SessionState::Running);
         assert_eq!(loaded.system_prompt, "You are helpful.");
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.next_message_index, 3);
@@ -1777,7 +2023,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("good".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         );
         session.push(MessageVariant::System {
             text: "start".into(),
@@ -1809,7 +2056,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("to-archive".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Passive,
+            SessionState::Idle,
+            SessionMode::Internal,
         );
         session.push(MessageVariant::System {
             text: "done".into(),
@@ -1859,7 +2107,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("test".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         // Add many messages to exceed any reasonable token budget.
         for i in 0..100 {
@@ -1901,7 +2150,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("keep-me".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Passive,
+            SessionState::Idle,
+            SessionMode::Dialogue,
         );
         session.system_prompt = "You are a helpful assistant.".to_string();
         session.pinned_data.push(PinnedData {
@@ -1917,7 +2167,7 @@ mod tests {
         // Identity fields preserved.
         assert_eq!(compacted.id, SessionId("keep-me".into()));
         assert_eq!(compacted.kind, SessionKind::new(SessionKind::CONVERSATION));
-        assert_eq!(compacted.state, SessionState::Passive);
+        assert_eq!(compacted.state(), SessionState::Idle);
         assert_eq!(compacted.system_prompt, "You are a helpful assistant.");
         assert_eq!(compacted.pinned_data.len(), 1);
         assert_eq!(compacted.pinned_data[0].kind, PinnedDataKind::Instruction);
@@ -1929,7 +2179,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("idx-test".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         for i in 0..10 {
             session.push(MessageVariant::model_message(format!("msg {i} with padding to make it longer than one or two chars so the budget triggers compaction")));
@@ -1955,7 +2206,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("big".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         // Add many verbose messages.
         for i in 0..200 {
@@ -1975,7 +2227,8 @@ mod tests {
         let session = Session::new(
             SessionId("empty".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         );
         assert!(!session_needs_compaction(&session, 1));
     }
@@ -1985,7 +2238,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("single".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         session.push(MessageVariant::Compaction {
             text: "session start".into(),
@@ -2016,7 +2270,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("roundtrip".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         session.push(MessageVariant::Compaction {
             text: "session start".into(),
@@ -2068,7 +2323,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("count".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         for _ in 0..10 {
             session.push(MessageVariant::model_message("some text"));
@@ -2081,7 +2337,8 @@ mod tests {
         let session = Session::new(
             SessionId("empty".into()),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Dialogue,
         );
         assert_eq!(session.messages_token_estimate(), 0);
     }
@@ -2094,7 +2351,8 @@ mod tests {
         let mut session = Session::new(
             SessionId("big".into()),
             SessionKind::new(SessionKind::IMPLEMENTATION),
-            SessionState::Active,
+            SessionState::Running,
+            SessionMode::Internal,
         );
         // Fill with many messages to ensure it exceeds any token budget.
         for i in 0..200 {

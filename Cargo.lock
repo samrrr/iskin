@@ -754,19 +754,16 @@ name = "iskin"
 version = "0.1.0"
 dependencies = [
  "axum",
- "chrono",
  "futures-util",
  "iskin_core",
  "iskin_logger",
  "iskin_prompts",
  "iskin_session",
- "iskin_types",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tower-http",
- "uuid",
 ]
 
 [[package]]
@@ -781,7 +778,6 @@ name = "iskin_core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "iskin_config",
  "iskin_logger",
  "iskin_prompts",

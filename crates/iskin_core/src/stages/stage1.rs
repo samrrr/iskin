@@ -18,13 +18,13 @@ use std::sync::{Arc, Mutex};
 use iskin_config;
 use iskin_logger::ExpectLog;
 use iskin_session::{
-    persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionRegistry,
+    persist_session_to_disk, Session, SessionId, SessionKind, SessionMode, SessionRegistry,
 };
 use iskin_types::config::ThinkingLevel;
-use iskin_types::stream::{InboundUserMessage, SessionState, StreamEvent};
+use iskin_types::stream::{SessionState, StreamEvent};
 use iskin_types::traits::{LlmCaller, LlmMessage, LlmRequest};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex, RwLock};
+use tokio::sync::broadcast;
 
 use crate::stage_machine::{Stage, StageResult};
 
@@ -889,9 +889,7 @@ pub struct Stage1 {
     registry: Arc<SessionRegistry>,
     /// Web UI event fan-out.
     event_tx: Option<broadcast::Sender<StreamEvent>>,
-    /// Inbound channel for dialogue phase.
-    inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
-    /// Advance signal from dialogue worker.
+    /// Advance signal from the dialogue session's `on_complete` callback.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
     /// Whether generation has been launched (prevent double-spawn).
     generation_started: bool,
@@ -912,7 +910,6 @@ impl Stage1 {
         model: String,
         registry: Arc<SessionRegistry>,
         event_tx: Option<broadcast::Sender<StreamEvent>>,
-        inbound: Arc<TokioMutex<mpsc::Receiver<InboundUserMessage>>>,
     ) -> Self {
         Self {
             phase: Stage1Phase::Generating,
@@ -920,7 +917,6 @@ impl Stage1 {
             model,
             registry,
             event_tx,
-            inbound,
             advance_signal: Arc::new(Mutex::new(None)),
             generation_started: false,
             generation_progress_logged: [false, false, false],
@@ -988,17 +984,32 @@ impl Stage1 {
                 .replace("{GOAL_DIRECTIVE}", directive)
                 .replace("{OUTPUT_DIR}", &output_dir.to_string_lossy());
 
+            // Build runtime deps + completion callback.
+            let llm = Arc::clone(&self.llm);
+            let tools = {
+                let validate_dir = output_dir.clone();
+                let validate = Box::new(move || validate_generated_strategies(&validate_dir));
+                Arc::new(crate::tools::strategy_generation_toolset(validate))
+            };
+            let done_flag = Arc::clone(&self.stream_done[i]);
+            let stream_label = session_name.to_string();
+            let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                done_flag.store(true, Ordering::SeqCst);
+                iskin_logger::log!(
+                    iskin_logger::Level::Info,
+                    "[stage1] '{stream_label}': complete"
+                );
+            });
+
             let mut session = Session::new(
                 sid.clone(),
                 SessionKind::new(SessionKind::IMPLEMENTATION),
-                SessionState::Passive,
-            );
+                SessionState::Running,
+                SessionMode::Internal,
+            )
+            .with_runtime(llm, Arc::clone(&tools), on_complete, None);
             session.system_prompt = system_prompt;
-            session.resolved_tools = {
-                let validate_dir = output_dir.clone();
-                let validate = Box::new(move || validate_generated_strategies(&validate_dir));
-                crate::tools::strategy_generation_toolset(validate).format_for_llm()
-            };
+            session.resolved_tools = tools.format_for_llm();
 
             let session_ptr = self.registry.insert(session);
 
@@ -1021,65 +1032,11 @@ impl Stage1 {
                     stream_id: sid.0.clone(),
                     label: format!("Strategy: {}", dir_name),
                     stream_type: "strategy".to_string(),
-                    state: SessionState::Passive,
+                    state: SessionState::Running,
                 });
             }
 
             self.stream_dirs[i] = output_dir;
-
-            // Spawn worker with completion callback.
-            let llm = Arc::clone(&self.llm);
-            let tools = {
-                let validate_dir = self.stream_dirs[i].clone();
-                let validate = Box::new(move || validate_generated_strategies(&validate_dir));
-                Arc::new(crate::tools::strategy_generation_toolset(validate))
-            };
-            // Pass the RAW system prompt (with {TOOLS} intact) — the worker
-            // guard requires {TOOLS} and run_one_step substitutes it.
-            let prompt = session_ptr.read().await.system_prompt.clone();
-            let done_flag = Arc::clone(&self.stream_done[i]);
-            let stream_label = session_name.to_string();
-            // Handles for the post-worker exit check below (the closure
-            // moves `done_flag`/`stream_label` into `on_tool`).
-            let worker_done_flag = Arc::clone(&done_flag);
-            let worker_label = stream_label.clone();
-
-            let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name| {
-                if name == "strategy_generation_complete" {
-                    done_flag.store(true, Ordering::SeqCst);
-                    iskin_logger::log!(
-                        iskin_logger::Level::Info,
-                        "[stage1] '{stream_label}': complete"
-                    );
-                }
-            });
-
-            tokio::spawn(async move {
-                iskin_session::session::spawn_session_worker(
-                    session_ptr,
-                    prompt,
-                    llm,
-                    tools,
-                    Some(on_tool),
-                )
-                .await;
-
-                // The worker loop has exited. If it never signalled
-                // completion, this stream will never be counted as done and
-                // the stage will stall in the Generating phase -- surface
-                // that outcome loudly instead of hanging silently.
-                if worker_done_flag.load(Ordering::SeqCst) {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Info,
-                        "[stage1] '{worker_label}': worker exited (complete)"
-                    );
-                } else {
-                    iskin_logger::log!(
-                        iskin_logger::Level::Warning,
-                        "[stage1] '{worker_label}': worker exited WITHOUT calling strategy_generation_complete"
-                    );
-                }
-            });
 
             iskin_logger::log!(
                 iskin_logger::Level::Info,
@@ -1309,13 +1266,22 @@ impl Stage1 {
         let system_prompt =
             iskin_prompts::STAGE_1_DIALOGUE.replace("{STRATEGIES_RANKED}", &strategies_display);
 
+        let llm = Arc::clone(&self.llm);
+        let tools = Arc::new(crate::tools::stage1_dialogue_toolset());
+        let advance = Arc::clone(&self.advance_signal);
+        let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            *advance.lock().expect_log("advance_signal poisoned") = Some(StageResult::Advance(2));
+        });
+
         let mut session = Session::new(
             id.clone(),
             SessionKind::new(SessionKind::CONVERSATION),
-            SessionState::Passive,
-        );
+            SessionState::Idle,
+            SessionMode::Dialogue,
+        )
+        .with_runtime(llm, Arc::clone(&tools), on_complete, None);
         session.system_prompt = system_prompt;
-        session.resolved_tools = crate::tools::stage1_dialogue_toolset().format_for_llm();
+        session.resolved_tools = tools.format_for_llm();
 
         let session_ptr = self.registry.insert(session);
 
@@ -1325,7 +1291,7 @@ impl Stage1 {
                 stream_id: id.0.clone(),
                 label: "Strategy Selection".to_string(),
                 stream_type: "dialogue".to_string(),
-                state: SessionState::Passive,
+                state: SessionState::Idle,
             });
         }
 
@@ -1347,43 +1313,6 @@ impl Stage1 {
             iskin_logger::Level::Info,
             "[stage1] dialogue session created: stage1_dialogue"
         );
-    }
-
-    async fn spawn_dialogue_worker(
-        &self,
-        session_ptr: Arc<RwLock<Session>>,
-        advance_signal: Arc<Mutex<Option<StageResult>>>,
-    ) {
-        // We need a fresh LlmCaller for the worker.
-        // Since Arc<dyn LlmCaller> is Clone, we can clone it.
-        let llm = Arc::clone(&self.llm);
-        let tools = Arc::new(crate::tools::stage1_dialogue_toolset());
-
-        let prompt = {
-            let session = session_ptr.read().await;
-            session.system_prompt.clone()
-        };
-
-        let on_tool: Arc<dyn Fn(&str) + Send + Sync> = Arc::new({
-            let advance = advance_signal;
-            move |name| {
-                if name == "advance_from_1_to_next_stage" {
-                    *advance.lock().expect_log("advance_signal poisoned") =
-                        Some(StageResult::Advance(2));
-                }
-            }
-        });
-
-        tokio::spawn(async move {
-            iskin_session::session::spawn_session_worker(
-                session_ptr,
-                prompt,
-                llm,
-                tools,
-                Some(on_tool),
-            )
-            .await;
-        });
     }
 }
 
@@ -1579,58 +1508,9 @@ impl Stage for Stage1 {
             }
 
             Stage1Phase::Dialoguing => {
-                // Same pattern as Stage 0 dialogue.
-                let sid = self
-                    .dialogue_session_id
-                    .as_ref()
-                    .expect_log("dialogue_session_id set");
-                let session_ptr_opt = self.registry.get(sid);
-
-                let Some(session_ptr) = session_ptr_opt else {
-                    return StageResult::Running;
-                };
-
-                match self.inbound.lock().await.try_recv() {
-                    Ok(msg) => {
-                        {
-                            let mut session = session_ptr.write().await;
-                            let _ = session.push_and_persist(MessageVariant::User {
-                                text: msg.text.clone(),
-                            });
-                        }
-                        {
-                            let session = session_ptr.read().await;
-                            session.enqueue_message(MessageVariant::User {
-                                text: msg.text.clone(),
-                            });
-                        }
-                        let should_spawn = {
-                            let session = session_ptr.read().await;
-                            !session.is_running()
-                        };
-                        if should_spawn {
-                            self.spawn_dialogue_worker(
-                                session_ptr,
-                                Arc::clone(&self.advance_signal),
-                            )
-                            .await;
-                        }
-                    }
-                    Err(mpsc::error::TryRecvError::Empty) => {
-                        let should_spawn = {
-                            let session = session_ptr.read().await;
-                            !session.is_running() && session.has_pending()
-                        };
-                        if should_spawn {
-                            self.spawn_dialogue_worker(
-                                session_ptr,
-                                Arc::clone(&self.advance_signal),
-                            )
-                            .await;
-                        }
-                    }
-                    Err(mpsc::error::TryRecvError::Disconnected) => {}
-                }
+                // Dialogue session is self-contained: it self-runs and its
+                // `on_complete` callback sets `advance_signal`, read by the
+                // next tick. Nothing to do here.
             }
         }
 

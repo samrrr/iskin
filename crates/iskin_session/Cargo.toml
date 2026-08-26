@@ -16,7 +16,7 @@ tokio = { workspace = true, features = ["sync"] }
 [dev-dependencies]
 async-trait = "0.1"
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

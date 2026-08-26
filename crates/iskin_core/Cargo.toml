@@ -17,7 +17,6 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "fs", "process"] }
 
 [dev-dependencies]
 async-trait = "0.1"
-chrono.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
