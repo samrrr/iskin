@@ -33,7 +33,6 @@ fn plan_dir() -> std::path::PathBuf {
         .join("state")
         .join("plan")
         .join("stage_2")
-        .join("plan")
 }
 
 /// List item IDs from the plan directory: every `*.md` except `plan.md`.

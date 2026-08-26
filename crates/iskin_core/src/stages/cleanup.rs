@@ -39,7 +39,10 @@ pub const REVIEWER_COUNT: usize = 5;
 
 /// The Stage 5 output directory (`reports/` + `master_report.json`).
 pub fn stage5_dir() -> PathBuf {
-    iskin_config::storage_path().join("state").join("cleanup")
+    iskin_config::storage_path()
+        .join("state")
+        .join("plan")
+        .join("stage_5")
 }
 
 /// Directory holding the individual reviewer reports.
