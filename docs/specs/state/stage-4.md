@@ -1,15 +1,14 @@
 # Stage 4 — Plan Execution
 
-Status: 📋 DESIGN (2026-07-21).
+Status: 📋 DESIGN (2026-07-21, updated 2026-08-26 for the self-contained session model).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage4-flow.html](stage4-flow.html).
-
-Prompts: [`prompts/stage-4-orchestrator.md`](../../../crates/iskin_prompts/src/prompts/stage-4-orchestrator.md), [`prompts/stage-4-impl.md`](../../../crates/iskin_prompts/src/prompts/stage-4-impl.md).
 
 ## Purpose
 
 Execute the verified plan item by item. The orchestrator session and each
-impl session are both **sessions** (see [session-structure.md](../../concepts/session-structure.md#10-session--data--step-function)).
+impl session are both **self-contained sessions** (see
+[session-structure.md](../../concepts/session-structure.md)).
 
 ## Input
 
@@ -27,13 +26,12 @@ Verified plan (Stage 3)
        │
        ▼
   ┌──────────────────────────┐
-  │  Orchestrator Session    │
-  │                          │
+  │  Stage 4 (code)          │
   │  ┌────────────────────┐  │
-  │  │  Main loop:        │  │
+  │  │  tick loop:        │  │
   │  │  pick next item    │  │
   │  │  spawn impl session│  │
-  │  │  wait for result   │  │
+  │  │  wait (on_complete)│  │
   │  │  mark item done    │  │
   │  │  check user inbox  │  │
   │  │  respond to user   │  │
@@ -44,17 +42,11 @@ Verified plan (Stage 3)
   │  │  Impl session      │──┤ spawned per item
   │  │  (item a3k)        │  │
   │  └────────┬───────────┘  │
-  │           │              │
   │  ┌────────┴───────────┐  │
   │  │  Impl session      │──┤ spawned next
   │  │  (item bf7)        │  │
   │  └────────┬───────────┘  │
   │           │              │
-  │  ┌────────┴───────────┐  │
-  │  │  Impl session      │──┤ ...
-  │  │  (item xq2)        │  │
-  │  └────────────────────┘  │
-  │                          │
   │  User messages ──────────┤ can interrupt,
   │  Orchestrator responds ───┤ then resumes
   └──────────────────────────┘
@@ -73,8 +65,9 @@ may depend on item a3k being done.
 
 ### Impl Sessions
 
-Each item spawns an **implementation session** — same mechanism as all other
-sessions (see [session-structure.md](../../concepts/session-structure.md)).
+Each item runs in an **implementation session** — a self-contained
+`Internal` session (no user dialogue). Its terminal tool is
+`implementation_complete` (fires `on_complete` when done).
 
 The impl session receives:
 - The item file (e.g., `a3k.md`) — what to change, where, expected result
@@ -82,31 +75,31 @@ The impl session receives:
 - A directive: "implement ONLY this item, nothing else"
 
 The impl session works autonomously: reads code, makes changes, runs tests,
-iterates. When done, returns success or failure.
+iterates. When done, it calls `implementation_complete` with success or
+failure.
 
 ### Orchestrator Session
 
-The orchestrator session is itself a **session** — data in the registry
-(see [session-structure.md](../../concepts/session-structure.md)). Its tools:
-`spawn_impl`, `send_message`, `sleep`. Each step it:
-- Picks the next incomplete item from the plan index
-- Spawns an impl session for it (tool call)
-- Waits for the session to complete (sleeps — `run_one_step()` returns)
-- Marks the item as done in `plan.md` (updates the index table)
-- Checks for user messages before spawning the next item
+The orchestrator is a self-contained `Dialogue` session (it talks to the
+user). Orchestration is driven by the **Stage 4 code** — the same
+stage-code + `on_complete` pattern as Stage 0/1 — not by LLM tool calls:
 
-Between steps, the orchestrator session is idle — just data (is_running = false). It wakes
-when an impl session completes (message from impl → orchestrator) or when
-the user sends a message.
+1. The stage spawns an impl session for the next queued item.
+2. The impl session's `on_complete` delivers a result message to the
+   orchestrator via `send_message`.
+3. The orchestrator session is `Idle` between items; it wakes on a
+   `send_message` from an impl session or from the user.
+4. The orchestrator updates `plan.md` (marks the item done) and the stage
+   advances to the next item.
 
 **Crucially:** if the user sends a message while an item is running, the
-orchestrator responds AFTER the current item's session completes. The orchestrator
-does not interrupt running impl sessions — it waits, responds to the user,
-then continues to the next item.
+orchestrator responds AFTER the current item's session completes. It does
+not interrupt running impl sessions — it waits, responds to the user, then
+continues to the next item.
 
 ### User Interaction
 
-While the orchestrator session is running:
+While Stage 4 is running:
 - User can send messages at any time — **natural language**, not commands
 - Orchestrator checks for messages between items (not during — impl sessions run to completion)
 - Orchestrator responds to user first, then resumes management
@@ -122,7 +115,7 @@ Examples of what the user might say (not a fixed command set — the orchestrato
 - User sends a question about the plan → orchestrator answers, continues
 
 After responding, the orchestrator continues normally. The user communicates
-with the orchestrator agent, not with a command parser.
+with the orchestrator session, not with a command parser.
 
 ### Plan State
 
@@ -162,7 +155,7 @@ When an impl session sets status to `need info`, the orchestrator:
 The plan is complete when:
 - All items are `✅ done`
 - The testing, review, and fix steps are also done
-- The orchestrator calls `advance_from_0_to_next_stage` → Transition to Stage 5
+- The orchestrator calls its terminal tool → transition to Stage 5
 
 ### Error Handling
 
@@ -174,15 +167,15 @@ If an impl session fails:
 
 ### Pausing / Resuming
 
-Since the orchestrator is a session (data + `run_one_step()`), pausing is trivial:
-- The orchestrator session is saved to disk (already persisted after every step)
+Since the orchestrator is a self-contained session, pausing is trivial:
+- The session is persisted to disk after every step
 - If the gateway restarts, the session is loaded from disk
-- `run_one_step()` is called — same function, same data, next step
+- A `send_message` spawns the runner; the runner continues from where it
+  left off — same data, next step
 - Items marked `✅ done` are not re-executed
 - Items the user deleted are simply not in the plan anymore
 - The `🔄 in progress` item is resumed — the impl session is loaded from
-  disk and `run_one_step()` continues from where it left off. Crash recovery
-  is free for all session types.
+  disk and its runner continues. Crash recovery is free for all session types.
 - Items with `ℹ️ need info` keep their question — the orchestrator re-presents them to the user
 
 ## Comparison with Current Orchestrator
@@ -190,7 +183,7 @@ Since the orchestrator is a session (data + `run_one_step()`), pausing is trivia
 | Aspect | Current (single session) | Stage 4 |
 |--------|-------------------------|---------|
 | Sessions | 1 impl session | N impl sessions (one per item) |
-| Orchestration | Orchestrator::run_main_session | Orchestrator session + impl sessions (all `run_one_step()`) |
+| Orchestration | Single session, single LLM call | Stage code + orchestrator session + impl sessions |
 | Plan tracking | None | plan.md index with status column |
 | User during execution | No interaction | Full interaction between items |
 | Retry | Manual | Natural-language user interaction |
