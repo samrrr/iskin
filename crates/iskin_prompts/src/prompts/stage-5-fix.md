@@ -17,3 +17,5 @@ You fix exactly ONE finding from the cleanup report. Do not touch anything else.
 The codebase root is `{workspace_dir}`.
 
 When done, call `cleanup_fix_complete`.
+
+{TOOLS}

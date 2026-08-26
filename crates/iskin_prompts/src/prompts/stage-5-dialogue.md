@@ -15,3 +15,5 @@ Discuss the cleanup results with the user. They may ask you to:
 
 When the user is satisfied, call `advance_from_5_to_next_stage` to finish the
 pipeline.
+
+{TOOLS}

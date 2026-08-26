@@ -44,3 +44,5 @@ Same shape as the input reports:
 `findings` may be an empty array if there was nothing to merge.
 
 When done, call `cleanup_merge_complete`.
+
+{TOOLS}

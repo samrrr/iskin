@@ -18,3 +18,5 @@ You have read/write/edit/delete tools and can update the plan files.
 
 When the user is satisfied with the verified plan, call the
 `advance_from_3_to_next_stage` tool to proceed to execution.
+
+{TOOLS}
