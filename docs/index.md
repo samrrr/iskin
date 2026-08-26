@@ -59,6 +59,7 @@ Multi-stage planning pipeline.
 | [`stage-0.md`](specs/state/stage-0.md) | Stage 0 — initial dialogue, free-form plan formation |
 | [`stage-1.md`](specs/state/stage-1.md) | Stage 1 — strategy generation (3 sessions, review, ranking) |
 | [`stage-2.md`](specs/state/stage-2.md) | Stage 2 — code-level refinement (atomic items, per-item files) |
+| [`stage-2-design.md`](specs/state/stage-2-design.md) | Stage 2 — implementation design (resolved decisions, data structures, call flow) |
 | [`stage-3.md`](specs/state/stage-3.md) | Stage 3 — final verification against actual code |
 | [`stage-4.md`](specs/state/stage-4.md) | Stage 4 — plan execution (orchestrator + impl sessions per item) |
 | [`stage-5.md`](specs/state/stage-5.md) | Stage 5 — cleanup (review code for LLM artifacts, fix) |

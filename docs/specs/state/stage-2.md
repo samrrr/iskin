@@ -3,6 +3,7 @@
 Status: 📋 DESIGN (2026-07-20).
 Part of: [Planning Architecture](architecture.md).
 Diagram: [stage2-flow.html](stage2-flow.html).
+Design: [`stage-2-design.md`](stage-2-design.md) — resolved decisions + implementation design.
 
 Prompts: [`prompts/stage-2-architect.md`](../../../crates/iskin_prompts/src/prompts/stage-2-architect.md), [`prompts/stage-2-concretize.md`](../../../crates/iskin_prompts/src/prompts/stage-2-concretize.md), [`prompts/stage-2-review.md`](../../../crates/iskin_prompts/src/prompts/stage-2-review.md), [`prompts/stage-2-fix.md`](../../../crates/iskin_prompts/src/prompts/stage-2-fix.md).
 
@@ -50,6 +51,7 @@ which files, expected result. Words only, no code blocks.
 - Every row in the table must have a corresponding `.md` file
 - Every item file must appear as a row in the table
 - All IDs must be exactly 3 characters
+- IDs are **LLM-generated** and **system-validated**; `tst`/`rev`/`fix` are reserved
 - Malformed → error with a specific message naming the problem → fix and retry
 
 ## Flow
@@ -144,7 +146,9 @@ Plan → Review #1 → fix → Review #2 → fix → … → Review #5
 ```
 
 Each round = fresh LLM session. Fixer sees plan + issues.
-Reviewer sees current plan only.
+Reviewer sees current plan only. The reviewer writes the verdict +
+issues to `plan.review.json` and calls `review_complete` (terminal);
+the system reads the file and drives the loop.
 
 | Round 5 verdict | Result |
 |-----------------|--------|
@@ -162,7 +166,7 @@ and review instructions.
 | **Accept** | → Stage 3 |
 | **Revise** | User acts as reviewer — requests specific fixes. Unlimited rounds. |
 | **Reject & restart** | Discarded → back to Stage 0, reformulate intent |
-| **Write own plan** | User provides plan/ directory → Stage 3 |
+| **Write own plan** | User edits `plan/` files directly (out-of-band); system validates the directory → Stage 3 |
 
 **Key difference from Stage 1:** the user is a reviewer, not just a picker.
 They say "change item bf7 to also handle edge case X" and the system
