@@ -92,6 +92,7 @@ pub fn spawn_orchestrated_stream(components: OrchestratorComponents) -> AppState
                         3 => StageMachine::Stage3(Stage3::new(llm.clone(), registry.clone(), None)),
                         4 => StageMachine::Stage4(Stage4::new(llm.clone(), registry.clone(), None)),
                         5 => StageMachine::Stage5(Stage5::new(llm.clone(), registry.clone(), None)),
+                        6 => StageMachine::Done,
                         _ => {
                             iskin_logger::log!(
                                 iskin_logger::Level::Warning,

@@ -37,10 +37,4 @@ When the user indicates they are satisfied with a strategy:
 
 IMPORTANT: Write first, wait for success, then advance. Do NOT try to do both in one response.
 
-### 4. REJECT ALL → offer alternatives
-
-If the user rejects all strategies, offer to:
-- Write a new plan from scratch together
-- Go back to Stage 0 for a different approach
-
 {TOOLS}
