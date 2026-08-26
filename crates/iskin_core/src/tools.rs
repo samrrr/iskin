@@ -144,3 +144,67 @@ pub fn stage3_dialogue_toolset() -> ToolRegistry {
     reg.register(t::advance_from_3_to_next_stage::definition());
     reg
 }
+
+// ── Stage 5 ─────────────────────────────────────────────────────────
+
+/// Tools for a Stage 5 cleanliness-review session.
+#[must_use]
+pub fn cleanup_review_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::write::definition());
+    reg.register(t::completion::definition(
+        "cleanup_review_complete",
+        "Call this when you have finished scanning and written your findings \
+         report to disk.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for the Stage 5 merge session.
+#[must_use]
+pub fn cleanup_merge_toolset(
+    validate: t::strategy_generation_complete::ValidationFn,
+) -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::completion::definition(
+        "cleanup_merge_complete",
+        "Call this when you have written the merged master report to disk.",
+        validate,
+    ));
+    reg
+}
+
+/// Tools for a Stage 5 fix session.
+#[must_use]
+pub fn cleanup_fix_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::write::definition());
+    reg.register(t::completion::definition(
+        "cleanup_fix_complete",
+        "Call this when you have applied the fix for your assigned finding.",
+        Box::new(|| Ok(())),
+    ));
+    reg
+}
+
+/// Tools for the Stage 5 cleanup-review dialogue session.
+#[must_use]
+pub fn stage5_dialogue_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::write::definition());
+    reg.register(t::edit::definition());
+    reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
+    reg.register(t::advance_from_5_to_next_stage::definition());
+    reg
+}

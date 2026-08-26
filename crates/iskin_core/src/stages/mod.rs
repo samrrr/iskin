@@ -1,3 +1,4 @@
+mod cleanup;
 mod plan;
 mod stage0;
 mod stage1;
