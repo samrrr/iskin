@@ -155,7 +155,7 @@ When an impl session sets status to `need info`, the orchestrator:
 The plan is complete when:
 - All items are `✅ done`
 - The testing, review, and fix steps are also done
-- The orchestrator calls its terminal tool → transition to Stage 5
+- The orchestrator calls `advance_from_4_to_next_stage` → transition to Stage 5
 
 ### Error Handling
 
@@ -163,7 +163,12 @@ If an impl session fails:
 - The item is marked as `❌ failed` in the index
 - The orchestrator asks the user what to do — but does NOT stop
 - The orchestrator continues managing: user can respond when ready
-- The conversation continues naturally — user decides (retry, delete, abort) in their own time
+- The conversation continues naturally — the user can retry, delete, or
+  otherwise rearrange the remaining items as they wish, in their own time
+
+Aborting the **entire** plan (returning to an earlier stage) is not a Stage 4
+action — it is handled by the system-level stage switch (see
+[architecture.md](architecture.md)).
 
 ### Pausing / Resuming
 
