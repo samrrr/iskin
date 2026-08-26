@@ -76,9 +76,6 @@ struct RequestChatMessage {
 /// One message in the chat-completions response format (deserialized from API).
 #[derive(Debug, Deserialize)]
 struct ResponseChatMessage {
-    /// Role is present in API responses but we only need content + reasoning.
-    #[allow(dead_code)]
-    role: String,
     #[serde(default)]
     content: String,
     /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only.

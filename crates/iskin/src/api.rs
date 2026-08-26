@@ -35,9 +35,6 @@ pub enum ClientEnvelope {
     #[serde(rename = "transcript")]
     Transcript {
         session_id: String,
-        #[serde(default)]
-        #[allow(dead_code)]
-        limit: Option<usize>,
     },
     #[serde(rename = "sessions")]
     Sessions,
@@ -239,10 +236,7 @@ async fn handle_client_frame(
             // WebUI will poll transcript to see the response.
             ControlFlow::Continue(())
         }
-        ClientEnvelope::Transcript {
-            session_id,
-            limit: _,
-        } => {
+        ClientEnvelope::Transcript { session_id } => {
             // Read transcript from disk.
             match load_transcript(&session_id).await {
                 Ok(entries) => {
@@ -440,12 +434,11 @@ mod tests {
     #[test]
     fn client_envelope_parses_transcript() {
         let e: ClientEnvelope =
-            serde_json::from_str(r#"{"type":"transcript","session_id":"abc","limit":50}"#).unwrap();
-        let ClientEnvelope::Transcript { session_id, limit } = e else {
+            serde_json::from_str(r#"{"type":"transcript","session_id":"abc"}"#).unwrap();
+        let ClientEnvelope::Transcript { session_id } = e else {
             panic!()
         };
         assert_eq!(session_id, "abc");
-        assert_eq!(limit, Some(50));
     }
 
     #[test]
