@@ -31,6 +31,7 @@ pub fn strategy_generation_toolset(
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::write::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::strategy_generation_complete::definition(validate));
     reg
 }
@@ -47,6 +48,7 @@ pub fn stage2_expand_toolset(
     reg.register(t::write::definition());
     reg.register(t::edit::definition());
     reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::completion::definition(
         "expand_complete",
         "Call this when you have finished expanding the plan: plan.md (index table) \
@@ -66,6 +68,7 @@ pub fn stage2_concretize_toolset(
     reg.register(t::write::definition());
     reg.register(t::edit::definition());
     reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::completion::definition(
         "concretize_complete",
         "Call this when you have filled the testing/review/fix steps with concrete specifics.",
@@ -82,6 +85,7 @@ pub fn stage2_review_toolset(
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::write::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::completion::definition(
         "review_complete",
         "Call this after you have written your verdict to plan.review.json. \
@@ -99,6 +103,7 @@ pub fn stage2_fix_toolset(validate: t::strategy_generation_complete::ValidationF
     reg.register(t::write::definition());
     reg.register(t::edit::definition());
     reg.register(t::delete::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::completion::definition(
         "fix_complete",
         "Call this when you have fixed the plan to address every review issue.",
@@ -128,6 +133,7 @@ pub fn verification_toolset(validate: t::verification_complete::ValidationFn) ->
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::write::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::verification_complete::definition(validate));
     reg
 }
@@ -202,6 +208,7 @@ pub fn cleanup_merge_toolset(
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::write::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::completion::definition(
         "cleanup_merge_complete",
         "Call this when you have written the merged master report to disk.",
@@ -220,6 +227,7 @@ pub fn cleanup_fix_toolset() -> ToolRegistry {
     reg.register(t::read::definition());
     reg.register(t::edit::definition());
     reg.register(t::write::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::need_info::definition());
     reg.register(t::completion::definition(
         "cleanup_fix_complete",
@@ -268,6 +276,50 @@ pub fn stage5_dialogue_toolset() -> ToolRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every session needs a shell: `run_command` is the only way to discover
+    /// the filesystem (there is no list/glob/grep tool), so a session without
+    /// it can only read paths it already knows and has to guess the rest.
+    ///
+    /// The two Stage 5 sets that deliberately withhold it are excluded and
+    /// pinned by their own tests below.
+    #[test]
+    fn every_working_toolset_has_a_shell() {
+        let ok = |_: ()| Ok(());
+        let sets: Vec<(&str, ToolRegistry)> = vec![
+            ("conversation", conversation_toolset()),
+            ("stage1_dialogue", stage1_dialogue_toolset()),
+            (
+                "strategy_generation",
+                strategy_generation_toolset(Box::new(move || ok(()))),
+            ),
+            ("stage2_expand", stage2_expand_toolset(Box::new(|| Ok(())))),
+            (
+                "stage2_concretize",
+                stage2_concretize_toolset(Box::new(|| Ok(()))),
+            ),
+            ("stage2_review", stage2_review_toolset(Box::new(|| Ok(())))),
+            ("stage2_fix", stage2_fix_toolset(Box::new(|| Ok(())))),
+            ("stage2_dialogue", stage2_dialogue_toolset()),
+            ("verification", verification_toolset(Box::new(|| Ok(())))),
+            ("stage3_dialogue", stage3_dialogue_toolset()),
+            ("impl", impl_toolset(Box::new(|| Ok(())))),
+            ("stage4_orchestrator", stage4_orchestrator_toolset()),
+            (
+                "cleanup_review",
+                cleanup_review_toolset(Box::new(|| Ok(()))),
+            ),
+            ("cleanup_merge", cleanup_merge_toolset(Box::new(|| Ok(())))),
+            ("cleanup_fix", cleanup_fix_toolset()),
+        ];
+        for (name, reg) in sets {
+            let names = reg.tool_names();
+            assert!(
+                names.contains(&"run_command"),
+                "{name} must have run_command: {names:?}"
+            );
+        }
+    }
 
     /// The dialogue session must not be able to change code at all — the
     /// invariant is structural, not a promise in the prompt.
