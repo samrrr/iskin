@@ -83,7 +83,7 @@ Stage 3: N-session code verify → user-LLM dialogue → final presentation
 Stage 4: orchestrator session → impl sessions per item → modified plan + code changes
        │
        ▼
-Stage 5: cleanup → N review sessions → merge → per-finding fix → clean repo
+Stage 5: cleanup → N review sessions → merge → per-finding fix (+ dialogue session for user Q&A) → clean repo
 ```
 
 ## Per-Stage Documents

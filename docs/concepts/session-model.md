@@ -46,7 +46,7 @@ Examples (not an exhaustive list):
 | Stage 1 | PlanningStrategy, PlanningReview, PlanningMerge, PlanningFix |
 | Stage 3 | Verification |
 | Stage 4 | Orchestrator, Implementation |
-| Stage 5 | CleanupReview, Fix |
+| Stage 5 | CleanupReview, CleanupDialogue, Fix |
 
 These are defined in each stage's code, not in a global registry of types.
 

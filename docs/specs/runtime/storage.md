@@ -95,7 +95,9 @@ plan/
 ├── stage_4/
 │   └── plan.md               ← index with execution status column added
 └── stage_5/
-    └── reports/              ← cleanup review reports (JSON), no plan files
+    ├── reports/              ← cleanup review reports (JSON), no plan files
+    ├── requests/             ← user-requested fixes: {request_id}.json
+    └── questions/            ← escalated fix questions: {finding_id}.json
 ```
 
 - **stage_0** — Free-form dialogue. One `plan.md`, no structure requirements.
@@ -117,7 +119,9 @@ no intermediate representation. The files ARE the data model.
 - **stage_4** — Execution. `plan.md` gains a `Status` column
   (`⏳ queued`, `🔄 in progress`, `✅ done`, `❌ failed`, `ℹ️ need info`).
 - **stage_5** — Cleanup. Review reports in `reports/` subdirectory.
-  Fixes are applied directly to the codebase.
+  Fixes are applied directly to the codebase. `questions/` holds fix-session
+  questions escalated to the user (a file with no `answer` field is still
+  pending); `requests/` records fixes the user asked for during the dialogue.
 
 ### `storage/state/history/` — Archived Sessions & Plans
 
