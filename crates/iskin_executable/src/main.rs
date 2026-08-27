@@ -64,9 +64,11 @@ struct UserConfig {
     /// LLM model name. Default: "deepseek-v4-flash".
     #[serde(default = "default_model")]
     model: String,
-    /// Whether RunCommand (shell) actions are allowed. Defaults to
-    /// `false` when the field is missing.
-    #[serde(default)]
+    /// Whether `run_command` (shell) is allowed. Defaults to `true` when the
+    /// field is missing: reading code in this project means writing and running
+    /// scripts, so sessions without a shell cannot do their job. Set it to
+    /// `false` to turn the tool off entirely.
+    #[serde(default = "default_allow_shell_commands")]
     allow_shell_commands: bool,
 }
 
@@ -76,6 +78,10 @@ fn default_provider() -> String {
 
 fn default_model() -> String {
     "deepseek-v4-flash".to_string()
+}
+
+fn default_allow_shell_commands() -> bool {
+    true
 }
 
 /// Resolve storage and workspace paths from config file or defaults.
@@ -183,6 +189,10 @@ async fn main() {
         }
     };
 
+    // Publish the shell policy before any session can be created: the
+    // run_command tool reads it on every call.
+    iskin_config::set_shell_allowed(user_config.allow_shell_commands);
+
     // Logger init -- each run writes its own timestamped log file under storage/logs/.
     let logs_dir = storage_path.join(LOGS_DIR_NAME);
     let log_path = iskin_logger::init(&logs_dir);
@@ -212,6 +222,15 @@ async fn main() {
         "storage={} workspace={}",
         storage_path.display(),
         workspace_path.display(),
+    );
+    iskin_logger::log!(
+        iskin_logger::Level::Info,
+        "shell (run_command) {}",
+        if user_config.allow_shell_commands {
+            "enabled"
+        } else {
+            "DISABLED -- sessions cannot explore the codebase"
+        }
     );
     println!("iskin log: {}", log_path.display());
 
@@ -433,11 +452,20 @@ mod tests {
     }
 
     #[test]
-    fn user_config_defaults_shell_to_false() {
+    fn user_config_defaults_shell_to_true() {
+        // Sessions explore the codebase by running scripts; a missing flag must
+        // not silently blind them.
         let json = r#"{"api_key": "test"}"#;
         let config: UserConfig = serde_json::from_str(json).unwrap();
-        assert!(!config.allow_shell_commands);
+        assert!(config.allow_shell_commands);
         assert_eq!(config.provider, "deepseek");
+    }
+
+    #[test]
+    fn user_config_honours_explicit_shell_false() {
+        let json = r#"{"api_key": "test", "allow_shell_commands": false}"#;
+        let config: UserConfig = serde_json::from_str(json).unwrap();
+        assert!(!config.allow_shell_commands);
     }
 
     #[test]
@@ -454,7 +482,7 @@ mod tests {
         let config = load_user_config(tmp.path()).expect("load user config");
         assert_eq!(config.api_key, "sk-test-1234");
         assert_eq!(config.provider, "deepseek");
-        assert!(!config.allow_shell_commands);
+        assert!(config.allow_shell_commands, "shell defaults to on");
     }
 
     #[test]

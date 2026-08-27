@@ -15,7 +15,7 @@ locks, without `Arc`, without `LazyLock`.
 | File | Contents | Mutable? |
 |---|---|---|
 | `bin/folders-config.json` | `storage_path`, `workspace_path` | No (shipped with app) |
-| `storage/config/api.json` | `provider`, `api_key` | No (shipped with app) |
+| `storage/config/api.json` | `provider`, `api_key`, `model`, `allow_shell_commands` | No (shipped with app) |
 | `storage/config/config.json.user` | Optional user override for `api_key` | User-editable |
 
 ## Loading Sequence
@@ -28,12 +28,27 @@ main()
   │
   ├─ 2. Read storage/config/api.json
   │     → merge storage/config/config.json.user on top (if exists)
-  │     → extract api_key, provider
+  │     → extract api_key, provider, model, allow_shell_commands
   │
   ├─ 3. Store all values in static constants
   │
   └─ 4. Launch orchestrator — no config passing needed
 ```
+
+## Shell policy
+
+`allow_shell_commands` in `api.json` decides whether the `run_command` tool may
+execute. `main()` publishes it via `iskin_config::set_shell_allowed` before any
+session exists, and the tool checks it on every call.
+
+**It defaults to `true`.** Reading code in this project means writing and
+running scripts, and `run_command` is the only way to explore the filesystem
+(there is no list/glob/grep tool) — a session without it can only read paths it
+already knows. Set the flag to `false` to switch the tool off entirely; the
+startup log line says which mode is active.
+
+The flag is a coarse off-switch, **not** a sandbox: when enabled,
+`run_command` runs `sh -c` unconfined.
 
 ## Thread Safety
 

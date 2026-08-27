@@ -122,7 +122,7 @@ The model sees this in its next `messages` and self-corrects.
 | `write` | `path: String (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write content to a file. Creates parent directories. Fails if file exists and overwrite is false. |
 | `edit` | `path: String (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements. Each `old_text` must be unique. Fails if not found or ambiguous. |
 | `delete` | `path: String (required)` | Delete a file. Fails if file doesn't exist. |
-| `run_command` | `command: String (required)` | Execute a shell command. Use `cd /path && command` to change directory. Returns at most 5000 chars of stdout. |
+| `run_command` | `command: String (required)` | Execute a shell command. Use `cd /path && command` to change directory. Returns at most 5000 chars of stdout. Refuses when `allow_shell_commands` is `false` in `api.json` (default `true`). |
 
 **Conversation session tools** (Stage 0 dialogue):
 
