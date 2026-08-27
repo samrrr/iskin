@@ -40,6 +40,13 @@ pub enum ClientEnvelope {
     },
     #[serde(rename = "sessions")]
     Sessions,
+    /// Full detail for one session: prompt, tools, counters. Answered on
+    /// demand rather than folded into `sessions`, whose payload is polled
+    /// every couple of seconds and must stay small.
+    #[serde(rename = "session_info")]
+    SessionInfo {
+        session_id: String,
+    },
     #[serde(rename = "stage")]
     Stage,
     #[serde(rename = "set_stage")]
@@ -369,6 +376,21 @@ async fn handle_client_frame(
             let payload = serde_json::json!({ "type": "sessions", "sessions": sessions });
             send_json(socket, &payload).await
         }
+        ClientEnvelope::SessionInfo { session_id } => {
+            let payload = match session_info(&session_id).await {
+                Some(info) => serde_json::json!({
+                    "type": "session_info",
+                    "session_id": session_id,
+                    "info": info,
+                }),
+                None => serde_json::json!({
+                    "type": "session_info",
+                    "session_id": session_id,
+                    "info": JsonValue::Null,
+                }),
+            };
+            send_json(socket, &payload).await
+        }
         ClientEnvelope::Stage => {
             let payload =
                 serde_json::json!({ "type": "stage", "stage": state.stage_switch.current() });
@@ -424,6 +446,38 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
     }
 
     Ok(entries)
+}
+
+/// Everything the operator needs about one session, for the Info tab.
+///
+/// The system prompt is the *resolved* one -- placeholders substituted -- so
+/// what the tab shows is what the model was actually given. Uses a blocking
+/// read: unlike the polled session list, this answers a deliberate click, and
+/// silently reporting nothing because a worker held the lock would be worse
+/// than waiting a moment.
+async fn session_info(session_id: &str) -> Option<JsonValue> {
+    let registry = &*iskin_session::SESSIONS;
+    let ptr = registry.get(&SessionId(session_id.to_string()))?;
+    let session = ptr.read().await;
+    Some(serde_json::json!({
+        "id": session.id.0,
+        "kind": session.kind.as_str(),
+        "mode": match session.mode {
+            iskin_session::SessionMode::Dialogue => "dialogue",
+            iskin_session::SessionMode::Internal => "internal",
+        },
+        "state": match session.state() {
+            iskin_types::SessionState::Running => "running",
+            iskin_types::SessionState::Idle => "idle",
+        },
+        "tools": session.tool_names(),
+        "system_prompt": session.resolved_system_prompt(),
+        "message_count": session.len(),
+        "token_estimate": session.messages_token_estimate(),
+        "compaction_count": session.compaction_count,
+        "transcript_file_index": session.transcript_file_index,
+        "pinned_data_count": session.pinned_data.len(),
+    }))
 }
 
 async fn list_sessions() -> Vec<JsonValue> {
@@ -527,6 +581,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_info_reports_prompt_and_tools() {
+        let registry = iskin_session::SESSIONS.clone();
+        let mut session = iskin_session::Session::new(
+            iskin_session::SessionId("info-probe".into()),
+            iskin_session::SessionKind::new(iskin_session::SessionKind::CONVERSATION),
+            iskin_types::SessionState::Idle,
+            iskin_session::SessionMode::Dialogue,
+        );
+        session.system_prompt = "probe prompt".to_string();
+        registry.insert(session);
+
+        let url = start_server(test_state()).await;
+        let mut client = connect(&url).await;
+
+        send_text(
+            &mut client,
+            r#"{"type":"session_info","session_id":"info-probe"}"#,
+        )
+        .await;
+        let frame = recv_json(&mut client).await;
+
+        assert_eq!(frame["type"], "session_info");
+        assert_eq!(frame["session_id"], "info-probe");
+        let info = &frame["info"];
+        assert_eq!(info["id"], "info-probe");
+        assert_eq!(info["mode"], "dialogue");
+        assert_eq!(info["state"], "idle");
+        assert_eq!(info["system_prompt"], "probe prompt");
+        // A data-only session has no tool registry -- the field must still be
+        // an empty array, not absent, or the UI has to special-case it.
+        assert!(info["tools"].is_array(), "tools: {}", info["tools"]);
+        assert!(info["message_count"].is_u64());
+        assert!(info["token_estimate"].is_u64());
+
+        registry.remove(&iskin_session::SessionId("info-probe".into()));
+    }
+
+    #[tokio::test]
+    async fn session_info_for_unknown_session_is_null() {
+        let url = start_server(test_state()).await;
+        let mut client = connect(&url).await;
+
+        send_text(
+            &mut client,
+            r#"{"type":"session_info","session_id":"nope"}"#,
+        )
+        .await;
+        let frame = recv_json(&mut client).await;
+
+        assert_eq!(frame["type"], "session_info");
+        assert!(
+            frame["info"].is_null(),
+            "a missing session must answer with null, not an empty object: {}",
+            frame["info"]
+        );
+    }
+
+    #[tokio::test]
     async fn send_empty_text_returns_error() {
         let url = start_server(test_state()).await;
         let mut client = connect(&url).await;
@@ -586,5 +698,15 @@ mod tests {
     fn client_envelope_parses_sessions() {
         let e: ClientEnvelope = serde_json::from_str(r#"{"type":"sessions"}"#).unwrap();
         assert!(matches!(e, ClientEnvelope::Sessions));
+    }
+
+    #[test]
+    fn client_envelope_parses_session_info() {
+        let e: ClientEnvelope =
+            serde_json::from_str(r#"{"type":"session_info","session_id":"abc"}"#).unwrap();
+        let ClientEnvelope::SessionInfo { session_id } = e else {
+            panic!("expected SessionInfo")
+        };
+        assert_eq!(session_id, "abc");
     }
 }

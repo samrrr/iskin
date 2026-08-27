@@ -96,6 +96,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("id=\"stream-list\"", "stream list -- session navigation"),
             ("id=\"tab-live\"", "Live tab"),
             ("id=\"tab-transcript\"", "Transcript tab"),
+            (
+                "id=\"tab-info\"",
+                "Info tab -- session tools and system prompt",
+            ),
             ("id=\"status-line\"", "status line -- errors shown here"),
         ];
 

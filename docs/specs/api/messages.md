@@ -37,6 +37,15 @@ Request transcript history.
 
 Request the registry listing.
 
+### `session_info`
+
+```
+{ "type": "session_info", "session_id": "stage0_dialogue" }
+```
+
+Request one session's detail: tools, resolved system prompt, counters. Not part
+of the polled listing -- fetched when the operator opens the Info tab.
+
 ### `stage`
 
 ```
@@ -79,6 +88,32 @@ Every session in the registry, sorted by `id`, with its opaque `kind` tag,
 sorted `tools` list. `mode` and `state` are `null` when the session was
 locked at read time. `tools` is operator-facing only — the LLM receives tool
 definitions in the API `tools` array.
+
+### `session_info`
+
+```
+{
+  "type": "session_info",
+  "session_id": "stage0_dialogue",
+  "info": {
+    "id": "stage0_dialogue",
+    "kind": "conversation",
+    "mode": "dialogue",
+    "state": "idle",
+    "tools": ["read", "write"],
+    "system_prompt": "# Stage 0 — …",
+    "message_count": 2,
+    "token_estimate": 26,
+    "compaction_count": 0,
+    "transcript_file_index": 0,
+    "pinned_data_count": 0
+  }
+}
+```
+
+Detail for one session. `info` is `null` when the session is not in the
+registry. `system_prompt` is resolved (placeholders substituted), so it is what
+the model was actually given.
 
 ### `transcript`
 

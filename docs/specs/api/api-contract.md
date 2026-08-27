@@ -53,6 +53,17 @@ the client fetches separately.
 Request transcript history for a session. Server responds with a
 `transcript` frame; an unknown session yields an empty `entries` array.
 
+### `session_info`
+
+```
+{ "type": "session_info", "session_id": "stage0_dialogue" }
+```
+
+Request the operator-facing detail for one session: tools, system prompt,
+counters. Answered on demand rather than folded into `sessions`, which the UI
+polls every two seconds and which must stay small -- a system prompt is
+kilobytes and does not change while a session runs.
+
 ### `stage`
 
 ```
@@ -105,6 +116,39 @@ opaque type tag (`conversation`, `implementation`, …). `mode` is `"dialogue"`
 locked at read time. `tools` lists the session's callable tools, sorted —
 **operator-facing only**: the LLM learns about tools from the API `tools`
 array, never from this frame.
+
+### `session_info`
+
+```
+{
+  "type": "session_info",
+  "session_id": "stage0_dialogue",
+  "info": {
+    "id": "stage0_dialogue",
+    "kind": "conversation",
+    "mode": "dialogue",
+    "state": "idle",
+    "tools": ["advance_from_0_to_next_stage", "delete", "edit", "read", "run_command", "write"],
+    "system_prompt": "# Stage 0 — Requirements Gathering\n\n…",
+    "message_count": 2,
+    "token_estimate": 26,
+    "compaction_count": 0,
+    "transcript_file_index": 0,
+    "pinned_data_count": 0
+  }
+}
+```
+
+Detail for the session named in the request. `info` is `null` when the session
+is not in the registry (it may have finished) -- the UI says so rather than
+rendering an empty shell.
+
+`system_prompt` is the **resolved** prompt: `{storage_dir}` and
+`{workspace_dir}` already substituted, so what the Info tab shows is what the
+model was actually given. `tools` is sorted, and empty for a session with no
+runtime attached (one loaded from disk). Unlike `sessions`, this handler takes a
+blocking read: it answers a deliberate click, and reporting nothing because a
+worker held the lock would be worse than waiting a moment.
 
 ### `transcript`
 

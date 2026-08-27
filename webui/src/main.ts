@@ -10,12 +10,28 @@ interface SessionView {
   entries: TranscriptEntry[];
   container: HTMLDivElement;
   transcriptContainer: HTMLDivElement;
+  infoContainer: HTMLDivElement;
   row: HTMLDivElement;
   badge: HTMLSpanElement;
   labelEl: HTMLSpanElement;
   tools: string[];
   state: string;
   mode: string;
+}
+
+/** Answer to `{type:"session_info"}` — operator-facing detail for one session. */
+interface SessionInfo {
+  id: string;
+  kind: string;
+  mode: string;
+  state: string;
+  tools: string[];
+  system_prompt: string;
+  message_count: number;
+  token_estimate: number;
+  compaction_count: number;
+  transcript_file_index: number;
+  pinned_data_count: number;
 }
 
 interface TranscriptEntry {
@@ -31,6 +47,7 @@ type ServerFrame = {
   sessions?: Array<{ id: string; kind: string; label?: string; tools?: string[]; state?: string | null; mode?: string | null }>;
   stage?: number;
   text?: string;
+  info?: SessionInfo | null;
 };
 
 const LOG = (...args: unknown[]) => console.log("[iskin]", ...args);
@@ -43,7 +60,7 @@ let currentSessionId = "";
 let followedDialogueId = "";
 let currentStage = 0;
 let activeTab: "stage" | "sessions" = "sessions";
-let activeSubTab: "live" | "transcript" = "live";
+let activeSubTab: "live" | "transcript" | "info" = "live";
 let ws: WebSocket | null = null;
 let pollTimer: number | undefined;
 let reconnectDelay = 1000;
@@ -56,6 +73,7 @@ const tabStage = q<HTMLButtonElement>("tab-stage");
 const tabSessions = q<HTMLButtonElement>("tab-sessions");
 const tabLive = q<HTMLButtonElement>("tab-live");
 const tabTranscript = q<HTMLButtonElement>("tab-transcript");
+const tabInfo = q<HTMLButtonElement>("tab-info");
 const stageInfo = q<HTMLElement>("stage-info");
 const stageSwitch = q<HTMLElement>("stage-switch");
 const stageSessions = q<HTMLElement>("stage-sessions");
@@ -96,6 +114,8 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   container.className = "stream-content";
   const transcriptContainer = document.createElement("div");
   transcriptContainer.className = "stream-transcript";
+  const infoContainer = document.createElement("div");
+  infoContainer.className = "stream-info";
 
   row.addEventListener("click", () => selectSession(id));
   row.title = label || id;
@@ -105,6 +125,7 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
     entries: [],
     container,
     transcriptContainer,
+    infoContainer,
     row,
     badge,
     labelEl,
@@ -116,6 +137,7 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   sessionList.appendChild(row);
   contentArea.appendChild(container);
   contentArea.appendChild(transcriptContainer);
+  contentArea.appendChild(infoContainer);
   LOG("total tracked sessions:", sessions.size);
   return view;
 }
@@ -146,8 +168,10 @@ function selectSession(id: string): void {
       "selected",
       sel && activeSubTab === "transcript",
     );
+    view.infoContainer.classList.toggle("selected", sel && activeSubTab === "info");
   }
   requestTranscript(id);
+  if (activeSubTab === "info") requestSessionInfo(id);
 }
 
 // ── Render ───────────────────────────────────────────────────────────────────
@@ -328,6 +352,81 @@ function updateStagePanel(): void {
   }
 }
 
+/** Render the Info tab for one session: identity, counters, tools, prompt. */
+function renderSessionInfo(view: SessionView, info: SessionInfo | null): void {
+  view.infoContainer.innerHTML = "";
+
+  if (!info) {
+    const gone = document.createElement("div");
+    gone.className = "info-empty";
+    gone.textContent = `Session ${view.id} is not in the registry (it may have finished).`;
+    view.infoContainer.appendChild(gone);
+    return;
+  }
+
+  const facts: Array<[string, string]> = [
+    ["id", info.id],
+    ["kind", info.kind],
+    ["mode", info.mode === "dialogue" ? "dialogue (you can talk here)" : info.mode],
+    ["state", info.state],
+    ["messages", String(info.message_count)],
+    ["tokens (est.)", String(info.token_estimate)],
+    ["compactions", String(info.compaction_count)],
+    ["transcript file", String(info.transcript_file_index)],
+    ["pinned data", String(info.pinned_data_count)],
+  ];
+
+  const table = document.createElement("div");
+  table.className = "info-facts";
+  for (const [key, value] of facts) {
+    const k = document.createElement("div");
+    k.className = "info-key";
+    k.textContent = key;
+    const v = document.createElement("div");
+    v.className = "info-value";
+    v.textContent = value;
+    table.appendChild(k);
+    table.appendChild(v);
+  }
+  view.infoContainer.appendChild(table);
+
+  view.infoContainer.appendChild(
+    sectionTitle(`Tools (${info.tools.length})`),
+  );
+  if (info.tools.length) {
+    const list = document.createElement("div");
+    list.className = "info-tools";
+    for (const name of info.tools) {
+      const chip = document.createElement("span");
+      chip.className = "info-tool";
+      chip.textContent = name;
+      list.appendChild(chip);
+    }
+    view.infoContainer.appendChild(list);
+  } else {
+    const none = document.createElement("div");
+    none.className = "info-empty";
+    // A session loaded from disk has no runtime, so no registry either.
+    none.textContent = "No tools — this session has no runtime attached.";
+    view.infoContainer.appendChild(none);
+  }
+
+  view.infoContainer.appendChild(sectionTitle("System prompt"));
+  const prompt = document.createElement("pre");
+  prompt.className = "info-prompt";
+  // The resolved prompt: placeholders already substituted, i.e. what the model
+  // was actually given.
+  prompt.textContent = info.system_prompt || "(empty)";
+  view.infoContainer.appendChild(prompt);
+}
+
+function sectionTitle(text: string): HTMLDivElement {
+  const title = document.createElement("div");
+  title.className = "info-section";
+  title.textContent = text;
+  return title;
+}
+
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
 function setTab(tab: "stage" | "sessions"): void {
@@ -340,21 +439,21 @@ function setTab(tab: "stage" | "sessions"): void {
   if (tab === "stage") updateStagePanel();
 }
 
-function setSubTab(sub: "live" | "transcript"): void {
+function setSubTab(sub: "live" | "transcript" | "info"): void {
   LOG("set subtab:", sub);
   activeSubTab = sub;
   tabLive.classList.toggle("active", sub === "live");
   tabTranscript.classList.toggle("active", sub === "transcript");
+  tabInfo.classList.toggle("active", sub === "info");
   for (const [id, view] of sessions) {
-    view.container.classList.toggle(
-      "selected",
-      id === currentSessionId && sub === "live",
-    );
-    view.transcriptContainer.classList.toggle(
-      "selected",
-      id === currentSessionId && sub === "transcript",
-    );
+    const sel = id === currentSessionId;
+    view.container.classList.toggle("selected", sel && sub === "live");
+    view.transcriptContainer.classList.toggle("selected", sel && sub === "transcript");
+    view.infoContainer.classList.toggle("selected", sel && sub === "info");
   }
+  // Fetched on entry, not polled: the system prompt is kilobytes and does not
+  // change while a session runs.
+  if (sub === "info" && currentSessionId) requestSessionInfo(currentSessionId);
 }
 
 // ── Network ──────────────────────────────────────────────────────────────────
@@ -467,6 +566,11 @@ function requestTranscript(id: string): void {
   send({ type: "transcript", session_id: id, limit: 200 });
 }
 
+function requestSessionInfo(id: string): void {
+  LOG("request session info:", id);
+  send({ type: "session_info", session_id: id });
+}
+
 function startPolling(): void {
   stopPolling();
   LOG("start polling every", POLL_MS, "ms, current:", currentSessionId || "(none)");
@@ -541,6 +645,13 @@ function handleFrame(frame: ServerFrame): void {
       }
       break;
 
+    case "session_info":
+      if (frame.session_id) {
+        const view = ensureSession(frame.session_id);
+        renderSessionInfo(view, frame.info ?? null);
+      }
+      break;
+
     case "transcript":
       if (frame.session_id && frame.entries) {
         LOG("got transcript:", frame.session_id, frame.entries.length, "entries");
@@ -591,6 +702,7 @@ tabStage.addEventListener("click", () => setTab("stage"));
 tabSessions.addEventListener("click", () => setTab("sessions"));
 tabLive.addEventListener("click", () => setSubTab("live"));
 tabTranscript.addEventListener("click", () => setSubTab("transcript"));
+tabInfo.addEventListener("click", () => setSubTab("info"));
 statusDismiss.addEventListener("click", () => statusLine.classList.remove("visible"));
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
