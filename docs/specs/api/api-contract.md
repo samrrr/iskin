@@ -90,17 +90,21 @@ requested stage.
       "kind": "conversation",
       "label": "stage0_dialogue",
       "state": "idle",
+      "mode": "dialogue",
       "tools": ["advance_from_0_to_next_stage", "delete", "edit", "read", "run_command", "write"]
     }
   ]
 }
 ```
 
-Every session currently in the registry. `kind` is the session's opaque
-type tag (`conversation`, `implementation`, …). `state` is `"running"` or
-`"idle"`, or `null` when the session was locked at read time. `tools` lists
-the session's callable tools, sorted — **operator-facing only**: the LLM
-learns about tools from the API `tools` array, never from this frame.
+Every session currently in the registry, **sorted by `id`** so the listing and
+the UI's auto-selection are stable across polls. `kind` is the session's
+opaque type tag (`conversation`, `implementation`, …). `mode` is `"dialogue"`
+(the session talks to the user) or `"internal"` (background work). `state` is
+`"running"` or `"idle"`. `mode` and `state` are `null` when the session was
+locked at read time. `tools` lists the session's callable tools, sorted —
+**operator-facing only**: the LLM learns about tools from the API `tools`
+array, never from this frame.
 
 ### `transcript`
 
@@ -156,6 +160,13 @@ created later by a stage (e.g. Stage 1 strategy sessions) and stage changes
 made by the pipeline itself.
 
 ## What the UI renders
+
+The UI follows the **active dialogue session**: of the sessions whose `mode`
+is `"dialogue"`, it selects the last one in id order (ids sort in pipeline
+order: `stage0_dialogue` … `stage4_orchestrator`, `stage5_dialogue`). When a
+stage advances and brings up its own dialogue session, the UI switches to it,
+so the user is never left on a finished stage's transcript. A manual
+selection is respected until the next dialogue session appears.
 
 Transcript entries are tagged by `variant.type` (snake_case
 `MessageVariant`): `system`, `user`, `model_thinking`, `model_tool_calls`,

@@ -67,16 +67,18 @@ Targets above 5 return an `error`. The server echoes a `stage` frame.
       "kind": "conversation",
       "label": "stage0_dialogue",
       "state": "idle",
+      "mode": "dialogue",
       "tools": ["read", "write"]
     }
   ]
 }
 ```
 
-Every session in the registry, with its opaque `kind` tag, `state`
-(`"running"` / `"idle"` / `null` when locked), and sorted `tools` list.
-`tools` is operator-facing only — the LLM receives tool definitions in the
-API `tools` array.
+Every session in the registry, sorted by `id`, with its opaque `kind` tag,
+`mode` (`"dialogue"` / `"internal"`), `state` (`"running"` / `"idle"`), and
+sorted `tools` list. `mode` and `state` are `null` when the session was
+locked at read time. `tools` is operator-facing only — the LLM receives tool
+definitions in the API `tools` array.
 
 ### `transcript`
 

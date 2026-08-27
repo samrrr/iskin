@@ -134,6 +134,12 @@
     color: var(--muted);
   }
   .stage-session-state.running { color: var(--green); }
+  .stage-session-mode {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
   .stage-session-tools {
     margin-top: 2px;
     font-size: 11px;
@@ -174,6 +180,9 @@
   .stream-row.completed { opacity: 0.55; }
   /* A running session keeps its badge tinted so the list shows activity. */
   .stream-row.running .stream-badge { color: var(--green); }
+  /* Dialogue sessions are the ones the user can type into. */
+  .stream-row.dialogue .stream-label { color: var(--text); font-weight: 600; }
+  .stream-row:not(.dialogue) .stream-label { color: var(--muted); }
   .stream-row .stream-icon {
     width: 12px;
     flex-shrink: 0;

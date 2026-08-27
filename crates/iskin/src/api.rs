@@ -398,19 +398,32 @@ async fn load_transcript(session_id: &str) -> Result<Vec<JsonValue>, String> {
 async fn list_sessions() -> Vec<JsonValue> {
     let registry = &*iskin_session::SESSIONS;
     let mut sessions = Vec::new();
-    for id in registry.ids() {
+    // Registry ids come out of a HashMap in arbitrary order. Sort them so the
+    // Web UI list -- and the session it auto-selects -- is stable across polls.
+    let mut ids = registry.ids();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    for id in ids {
         if let Some(ptr) = registry.get(&id) {
             // One guard for every field: a second try_read could observe a
             // different state, and a busy session would report neither.
-            let (kind, tools, state) = match ptr.try_read() {
-                Ok(s) => (s.kind.as_str().to_string(), s.tool_names(), Some(s.state())),
-                Err(_) => (String::new(), Vec::new(), None),
+            let (kind, mode, tools, state) = match ptr.try_read() {
+                Ok(s) => (
+                    s.kind.as_str().to_string(),
+                    Some(s.mode),
+                    s.tool_names(),
+                    Some(s.state()),
+                ),
+                Err(_) => (String::new(), None, Vec::new(), None),
             };
             sessions.push(serde_json::json!({
                 "id": id.0,
                 "kind": kind,
                 "label": id.0,
                 "tools": tools,
+                "mode": mode.map(|m| match m {
+                    iskin_session::SessionMode::Dialogue => "dialogue",
+                    iskin_session::SessionMode::Internal => "internal",
+                }),
                 "state": state.map(|s| match s {
                     iskin_types::SessionState::Running => "running",
                     iskin_types::SessionState::Idle => "idle",

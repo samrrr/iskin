@@ -15,6 +15,7 @@ interface SessionView {
   labelEl: HTMLSpanElement;
   tools: string[];
   state: string;
+  mode: string;
 }
 
 interface TranscriptEntry {
@@ -27,7 +28,7 @@ type ServerFrame = {
   type: string;
   session_id?: string;
   entries?: TranscriptEntry[];
-  sessions?: Array<{ id: string; kind: string; label?: string; tools?: string[]; state?: string | null }>;
+  sessions?: Array<{ id: string; kind: string; label?: string; tools?: string[]; state?: string | null; mode?: string | null }>;
   stage?: number;
   text?: string;
 };
@@ -36,6 +37,10 @@ const LOG = (...args: unknown[]) => console.log("[iskin]", ...args);
 
 const sessions = new Map<string, SessionView>();
 let currentSessionId = "";
+// The dialogue session the UI last followed. When a stage advances it creates a
+// new dialogue session; following it is what keeps the view on the session the
+// user can actually talk to instead of a finished stage's transcript.
+let followedDialogueId = "";
 let currentStage = 0;
 let activeTab: "stage" | "sessions" = "sessions";
 let activeSubTab: "live" | "transcript" = "live";
@@ -105,6 +110,7 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
     labelEl,
     tools: [],
     state: "",
+    mode: "",
   };
   sessions.set(id, view);
   sessionList.appendChild(row);
@@ -114,14 +120,16 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   return view;
 }
 
-/** Reflect tools/state on the session row: state class + hover tooltip. */
+/** Reflect tools/state/mode on the session row: classes + hover tooltip. */
 function applyRowMeta(view: SessionView): void {
   view.row.classList.toggle("running", view.state === "running");
+  view.row.classList.toggle("dialogue", view.mode === "dialogue");
   const label = view.labelEl.textContent || view.id;
   const tools = view.tools.length
     ? `tools (${view.tools.length}): ${view.tools.join(", ")}`
     : "tools: none";
-  view.row.title = `${label}\n${view.state || "unknown"}\n${tools}`;
+  const mode = view.mode === "dialogue" ? "dialogue (you can talk here)" : view.mode || "unknown";
+  view.row.title = `${label}\n${mode}\n${view.state || "unknown"}\n${tools}`;
 }
 
 function selectSession(id: string): void {
@@ -289,6 +297,12 @@ function updateStagePanel(): void {
     const head = document.createElement("div");
     head.className = "stage-session-head";
     head.textContent = view.labelEl.textContent || id;
+    if (view.mode === "dialogue") {
+      const marker = document.createElement("span");
+      marker.className = "stage-session-mode";
+      marker.textContent = "dialogue";
+      head.appendChild(marker);
+    }
     if (view.state) {
       const state = document.createElement("span");
       state.className = `stage-session-state ${view.state}`;
@@ -473,6 +487,35 @@ function stopPolling(): void {
   }
 }
 
+/**
+ * Keep the view on the session the user can actually talk to.
+ *
+ * Every stage creates exactly one `dialogue` session (Stage 0/1/2/3/5 dialogue,
+ * Stage 4 orchestrator); everything else is internal work. When a stage
+ * advances, a new dialogue session appears — follow it, otherwise the user
+ * keeps staring at the finished stage's transcript. A manual selection is
+ * respected until the next stage brings up its own dialogue session.
+ */
+function followActiveDialogue(
+  list: Array<{ id: string; mode?: string | null }>,
+): void {
+  const dialogues = list.filter((s) => s.mode === "dialogue").map((s) => s.id);
+  // Server sorts by id, so the last dialogue is the furthest stage reached.
+  const active = dialogues.length ? dialogues[dialogues.length - 1] : "";
+
+  if (active && active !== followedDialogueId) {
+    LOG("following dialogue session:", active);
+    followedDialogueId = active;
+    selectSession(active);
+    return;
+  }
+  // No dialogue session yet (or none at all): fall back to the first session
+  // so the UI is never blank.
+  if (!currentSessionId && list.length > 0) {
+    selectSession(list[0].id);
+  }
+}
+
 function handleFrame(frame: ServerFrame): void {
   LOG("frame:", frame.type);
 
@@ -485,16 +528,14 @@ function handleFrame(frame: ServerFrame): void {
         }
         for (const s of frame.sessions) {
           const view = ensureSession(s.id, s.label || s.id, s.kind);
-          // Tools and state arrive with every poll — refresh them.
+          // Tools, state and mode arrive with every poll — refresh them.
           view.tools = s.tools ?? [];
           view.state = s.state ?? "";
+          view.mode = s.mode ?? "";
           applyRowMeta(view);
         }
         updateStagePanel();
-        // Auto-select first session if none selected.
-        if (!currentSessionId && frame.sessions.length > 0) {
-          selectSession(frame.sessions[0].id);
-        }
+        followActiveDialogue(frame.sessions);
       } else {
         LOG("WARNING: sessions frame has no 'sessions' field");
       }
