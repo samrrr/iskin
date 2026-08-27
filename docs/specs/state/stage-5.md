@@ -52,9 +52,15 @@ Repository after execution (Stage 4)
   ▼          ▼          ▼
 fix #1     fix #2     fix #M    M parallel impl sessions
   │          │          │
-  └──────────┼──────────┘
-             │
-             ▼
+  │      question       │       ambiguous finding → `need_info`
+  │          ▼          │
+  │  ┌────────────────┐ │
+  └─▶│ Dialogue session│◀┘      1 session, the only one talking to the user
+     │  asks the user  │
+     │  routes answers │
+     └────────┬────────┘
+              │  answer → fix session resumes
+              ▼
   ┌──────────────────────────┐
   │  Clean repository        │
   └──────────────────────────┘
@@ -117,14 +123,54 @@ Each session receives:
 - The current repository state
 - Directive: fix ONLY this finding
 
+Impl sessions are `Internal` — they never talk to the user directly.
+
 **Trivial and minor findings** are fixed automatically — no user involvement.
 
-**Medium and complex findings** are flagged for user input. The system
-presents the ambiguous case to the user. User decides: fix automatically /
-fix with specific instructions / ignore.
+**Medium and complex findings** are escalated: instead of editing code, the
+impl session calls `need_info` with its question. The question goes to the
+dialogue session (see below), which asks the user. When the answer comes back,
+the impl session resumes — either fixing as instructed, or skipping the finding
+if the user said to ignore it.
 
-The user responds when ready — there is no orchestrator in Stage 5, this
-is a fire-and-forget pipeline.
+User decides: fix automatically / fix with specific instructions / ignore.
+
+### The Dialogue Session
+
+One `Dialogue` session is spawned together with the fix sessions. It is the
+**only** session in Stage 5 that talks to the user. Its two jobs:
+
+1. **Relay questions.** A fix session escalates via `need_info` → the dialogue
+   session presents the question to the user → the user answers when ready →
+   the answer is routed back to the originating fix session (or the session is
+   re-spawned with the answer as context).
+2. **Discuss results.** The user can ask what was found, why a fix was applied,
+   revert a bad fix, or request extra corrections. The dialogue session has
+   read/write/edit tools.
+
+It is **not** an orchestrator: it does not schedule fixes, does not order them,
+and does not track their progress. Fixes run in parallel, fire-and-forget. The
+dialogue session only carries user conversation and Q&A routing.
+
+The dialogue session does not block: while a question waits for the user, the
+other fix sessions keep working. The user answers in their own time.
+
+When the user is satisfied, the dialogue session calls
+`advance_from_5_to_next_stage` — this ends the pipeline.
+
+### Question Files
+
+Escalated questions and their answers are persisted so a restart loses nothing:
+
+```
+storage/state/plan/stage_5/
+├── reports/            # N raw reviewer reports + master report
+└── questions/
+    └── {finding_id}.json   # { question, asked_at, answer? }
+```
+
+A question with no `answer` field is still pending — after a restart the
+dialogue session re-presents it to the user.
 
 ### Complex Cases Requiring User Input
 
@@ -145,4 +191,17 @@ Clean repository — LLM artifacts removed, code coherent and complete.
 | What | Plan coherence, feasibility | Code cleanliness, completeness |
 | Finds | Logical flaws, impossible plans | Unused vars, dead code, plan comments |
 | Coverage | Plan documents | Actual code on disk |
-| User involvement | Decides on plan | Asked for ambiguous fixes |
+| User involvement | Decides on plan | Asked for ambiguous fixes, via the dialogue session |
+
+## Comparison with Stage 4 Escalation
+
+Both stages escalate the same way — an impl session cannot reach the user, so it
+hands the question to a `Dialogue` session. The difference is what that dialogue
+session is responsible for:
+
+| Aspect | Stage 4 orchestrator | Stage 5 dialogue session |
+|--------|---------------------|--------------------------|
+| Schedules work | Yes — items run one at a time, in plan order | No — fixes run in parallel, fire-and-forget |
+| Tracks progress | Yes — status column in `plan.md` | No |
+| Relays questions | Yes — `ℹ️ need info` | Yes — `need_info` |
+| Terminal tool | `advance_from_4_to_next_stage` | `advance_from_5_to_next_stage` |

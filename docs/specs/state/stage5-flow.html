@@ -10,7 +10,7 @@
 </style>
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 580" width="900" height="580">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 670" width="900" height="670">
   <defs>
     <marker id="arrow" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#8892b0"/>
@@ -18,16 +18,19 @@
     <marker id="arrow-green" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#64ffda"/>
     </marker>
+    <marker id="arrow-gold" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#ffd700"/>
+    </marker>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#1a1a2e"/>
       <stop offset="100%" stop-color="#16213e"/>
     </linearGradient>
   </defs>
 
-  <rect width="900" height="580" fill="url(#bg-grad)"/>
+  <rect width="900" height="670" fill="url(#bg-grad)"/>
 
   <text x="450" y="28" text-anchor="middle" fill="#ccd6f6" font-size="18" font-weight="bold">Stage 5 — Cleanup</text>
-  <text x="450" y="46" text-anchor="middle" fill="#8892b0" font-size="11">fire-and-forget pipeline — no orchestrator</text>
+  <text x="450" y="46" text-anchor="middle" fill="#8892b0" font-size="11">fire-and-forget fixes — 1 dialogue session carries all user Q&amp;A</text>
 
   <!-- Input -->
   <rect x="300" y="62" width="300" height="36" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
@@ -85,18 +88,32 @@
   <text x="595" y="418" text-anchor="middle" fill="#ff6b6b" font-size="9" font-weight="bold">Fix #M</text>
   <text x="595" y="434" text-anchor="middle" fill="#a8b2d1" font-size="8">minor — auto</text>
 
-  <text x="450" y="454" text-anchor="middle" fill="#8892b0" font-size="9">Trivial/minor → auto. Complex/ambiguous → ask user. Pipeline runs and completes.</text>
+  <text x="450" y="454" text-anchor="middle" fill="#8892b0" font-size="9">Internal sessions — trivial/minor fixed automatically; medium/complex escalate via `need_info`</text>
 
-  <line x1="450" y1="460" x2="450" y2="488" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <!-- Escalation: fix session -> dialogue session -> user -> back -->
+  <line x1="370" y1="460" x2="370" y2="486" stroke="#ffd700" stroke-width="1.5" marker-end="url(#arrow-gold)"/>
+  <text x="286" y="477" text-anchor="middle" fill="#ffd700" font-size="8">need_info(question)</text>
+
+  <line x1="430" y1="486" x2="430" y2="460" stroke="#64ffda" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="516" y="477" text-anchor="middle" fill="#64ffda" font-size="8">answer → fix resumes</text>
+
+  <!-- Dialogue session -->
+  <rect x="210" y="488" width="480" height="66" rx="6" fill="#112240" stroke="#64ffda" stroke-width="1.4"/>
+  <text x="450" y="509" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">Dialogue session — the only session talking to the user</text>
+  <text x="450" y="526" text-anchor="middle" fill="#a8b2d1" font-size="9">Relays impl questions · discusses results · reverts bad fixes · applies extra corrections</text>
+  <text x="450" y="542" text-anchor="middle" fill="#8892b0" font-size="9">Not an orchestrator: no scheduling, no ordering, no progress tracking. Non-blocking.</text>
+
+  <line x1="450" y1="554" x2="450" y2="578" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="592" y="570" text-anchor="middle" fill="#8892b0" font-size="8">advance_from_5_to_next_stage</text>
 
   <!-- Output -->
-  <rect x="280" y="493" width="340" height="40" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
-  <text x="450" y="518" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">Clean repository ✅</text>
+  <rect x="280" y="583" width="340" height="40" rx="6" fill="#0a192f" stroke="#64ffda" stroke-width="1.5"/>
+  <text x="450" y="608" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">Clean repository ✅</text>
 
   <!-- Legend -->
-  <rect x="15" y="545" width="870" height="28" rx="4" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
-  <text x="30" y="564" fill="#ccd6f6" font-size="9" font-weight="bold">Finding types:</text>
-  <text x="125" y="564" fill="#8892b0" font-size="9">unused_variable | unfinished_code | dead_code | plan_comment | debug_leftover | inconsistency | missing_error_handling | other</text>
+  <rect x="15" y="635" width="870" height="28" rx="4" fill="#0d1b2a" stroke="#1a2744" stroke-width="1"/>
+  <text x="30" y="654" fill="#ccd6f6" font-size="9" font-weight="bold">Finding types:</text>
+  <text x="125" y="654" fill="#8892b0" font-size="9">unused_variable | unfinished_code | dead_code | plan_comment | debug_leftover | inconsistency | missing_error_handling | other</text>
 </svg>
 </body>
 </html>
