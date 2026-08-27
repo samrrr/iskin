@@ -62,12 +62,21 @@ Targets above 5 return an `error`. The server echoes a `stage` frame.
 {
   "type": "sessions",
   "sessions": [
-    { "id": "stage0_dialogue", "kind": "conversation", "label": "stage0_dialogue" }
+    {
+      "id": "stage0_dialogue",
+      "kind": "conversation",
+      "label": "stage0_dialogue",
+      "state": "idle",
+      "tools": ["read", "write"]
+    }
   ]
 }
 ```
 
-Every session in the registry, with its opaque `kind` tag.
+Every session in the registry, with its opaque `kind` tag, `state`
+(`"running"` / `"idle"` / `null` when locked), and sorted `tools` list.
+`tools` is operator-facing only — the LLM receives tool definitions in the
+API `tools` array.
 
 ### `transcript`
 

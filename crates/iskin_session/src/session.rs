@@ -585,6 +585,25 @@ impl Session {
             .state
     }
 
+    /// Names of the tools this session can call, sorted.
+    ///
+    /// Operator-facing only (the Web UI lists them): the LLM learns about
+    /// tools from the API `tools` array, never from this.
+    /// Empty for a data-only session (loaded from disk, or built in tests).
+    #[must_use]
+    pub fn tool_names(&self) -> Vec<String> {
+        let Some(registry) = &self.tools else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = registry
+            .tool_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Whether the worker loop is currently processing (Running).
     pub fn is_running(&self) -> bool {
         self.state() == SessionState::Running
@@ -1898,6 +1917,19 @@ mod tests {
         assert!(session.messages.is_empty());
         assert_eq!(session.next_message_index, 0);
         assert_eq!(session.transcript_file_index, 0);
+    }
+
+    #[test]
+    fn tool_names_empty_without_runtime() {
+        // A data-only session (loaded from disk, or built in tests) has no
+        // registry, so the operator-facing list is empty rather than absent.
+        let session = Session::new(
+            SessionId("no-tools".into()),
+            SessionKind::new(SessionKind::CONVERSATION),
+            SessionState::Idle,
+            SessionMode::Dialogue,
+        );
+        assert!(session.tool_names().is_empty());
     }
 
     #[test]

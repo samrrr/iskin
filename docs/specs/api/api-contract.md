@@ -85,13 +85,22 @@ requested stage.
 {
   "type": "sessions",
   "sessions": [
-    { "id": "stage0_dialogue", "kind": "conversation", "label": "stage0_dialogue" }
+    {
+      "id": "stage0_dialogue",
+      "kind": "conversation",
+      "label": "stage0_dialogue",
+      "state": "idle",
+      "tools": ["advance_from_0_to_next_stage", "delete", "edit", "read", "run_command", "write"]
+    }
   ]
 }
 ```
 
 Every session currently in the registry. `kind` is the session's opaque
-type tag (`conversation`, `implementation`, …).
+type tag (`conversation`, `implementation`, …). `state` is `"running"` or
+`"idle"`, or `null` when the session was locked at read time. `tools` lists
+the session's callable tools, sorted — **operator-facing only**: the LLM
+learns about tools from the API `tools` array, never from this frame.
 
 ### `transcript`
 
@@ -163,8 +172,8 @@ output or the error).
 Both tabs show the SAME data — one entry per transcript row. The only
 difference is the filter.
 
-**Stage tab:** the current stage plus `Stage 0…5` buttons that issue
-`set_stage`.
+**Stage tab:** the current stage, `Stage 0…5` buttons that issue `set_stage`,
+and one row per session showing its state and its tool list.
 
 ## Protocol notes
 

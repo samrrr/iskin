@@ -244,6 +244,38 @@ fn as_llm(scripted: &Arc<ScriptedLlm>) -> Arc<dyn LlmCaller + Send + Sync> {
 // ── Tests ──────────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn tool_names_lists_registered_tools_sorted() {
+    setup();
+    let reg = SessionRegistry::new();
+    let scripted = Arc::new(ScriptedLlm::new(vec![text_response("x")]));
+
+    let mut tools = ToolRegistry::new();
+    tools.register(test_tool("write", false));
+    tools.register(test_tool("read", false));
+    tools.register(test_tool("finish", true));
+
+    let sid = internal_session(
+        &reg,
+        "tool-names",
+        Arc::new(tools),
+        as_llm(&scripted),
+        noop_complete(),
+    );
+
+    let ptr = reg.get(&sid).unwrap();
+    let names = ptr.read().await.tool_names();
+    assert_eq!(
+        names,
+        vec![
+            "finish".to_string(),
+            "read".to_string(),
+            "write".to_string()
+        ],
+        "tool_names must be sorted so the Web UI listing is stable"
+    );
+}
+
+#[tokio::test]
 async fn idle_session_does_not_call_llm() {
     setup();
     let reg = SessionRegistry::new();

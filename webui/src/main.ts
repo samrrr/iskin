@@ -13,6 +13,8 @@ interface SessionView {
   row: HTMLDivElement;
   badge: HTMLSpanElement;
   labelEl: HTMLSpanElement;
+  tools: string[];
+  state: string;
 }
 
 interface TranscriptEntry {
@@ -25,7 +27,7 @@ type ServerFrame = {
   type: string;
   session_id?: string;
   entries?: TranscriptEntry[];
-  sessions?: Array<{ id: string; kind: string; label?: string }>;
+  sessions?: Array<{ id: string; kind: string; label?: string; tools?: string[]; state?: string | null }>;
   stage?: number;
   text?: string;
 };
@@ -58,6 +60,8 @@ const messageInput = q<HTMLInputElement>("message-input");
 const sendButton = q<HTMLButtonElement>("send-button");
 const statusText = q<HTMLSpanElement>("status-text");
 const statusLine = q<HTMLDivElement>("status-line");
+const statusDismiss = q<HTMLButtonElement>("status-dismiss");
+const connectionDot = q<HTMLSpanElement>("connection-dot");
 
 // ── Session management ──────────────────────────────────────────────────────
 
@@ -99,6 +103,8 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
     row,
     badge,
     labelEl,
+    tools: [],
+    state: "",
   };
   sessions.set(id, view);
   sessionList.appendChild(row);
@@ -106,6 +112,16 @@ function ensureSession(id: string, label?: string, kind?: string): SessionView {
   contentArea.appendChild(transcriptContainer);
   LOG("total tracked sessions:", sessions.size);
   return view;
+}
+
+/** Reflect tools/state on the session row: state class + hover tooltip. */
+function applyRowMeta(view: SessionView): void {
+  view.row.classList.toggle("running", view.state === "running");
+  const label = view.labelEl.textContent || view.id;
+  const tools = view.tools.length
+    ? `tools (${view.tools.length}): ${view.tools.join(", ")}`
+    : "tools: none";
+  view.row.title = `${label}\n${view.state || "unknown"}\n${tools}`;
 }
 
 function selectSession(id: string): void {
@@ -269,7 +285,27 @@ function updateStagePanel(): void {
   for (const [id, view] of sessions) {
     const div = document.createElement("div");
     div.className = "stage-session-row";
-    div.textContent = view.labelEl.textContent || id;
+
+    const head = document.createElement("div");
+    head.className = "stage-session-head";
+    head.textContent = view.labelEl.textContent || id;
+    if (view.state) {
+      const state = document.createElement("span");
+      state.className = `stage-session-state ${view.state}`;
+      state.textContent = view.state;
+      head.appendChild(state);
+    }
+    div.appendChild(head);
+
+    // Operator-facing tool list: the LLM gets tools via the API tools array,
+    // so this is the only place they are visible.
+    const tools = document.createElement("div");
+    tools.className = "stage-session-tools";
+    tools.textContent = view.tools.length
+      ? view.tools.join(", ")
+      : "no tools";
+    div.appendChild(tools);
+
     div.addEventListener("click", () => {
       selectSession(id);
       setTab("sessions");
@@ -329,6 +365,13 @@ function wsUrlFrom(base: string): string {
   return base.replace(/\/+$/, "").replace(/^http/i, "ws") + "/ws";
 }
 
+/** Connection indicator: yellow while connecting, green up, red down. */
+function setConnectionDot(state: "connecting" | "connected" | "disconnected"): void {
+  connectionDot.classList.toggle("connected", state === "connected");
+  connectionDot.classList.toggle("disconnected", state === "disconnected");
+  connectionDot.title = state;
+}
+
 function connect(): void {
   const wsUrl = wsUrlFrom(resolveApiBase());
   LOG("connecting to", wsUrl);
@@ -336,12 +379,14 @@ function connect(): void {
     LOG("already connected");
     return;
   }
+  setConnectionDot("connecting");
   ws = new WebSocket(wsUrl);
 
   ws.addEventListener("open", () => {
     LOG("ws open, delay:", reconnectDelay, "ms");
     reconnectDelay = 1000;
     statusLine.classList.remove("visible");
+    setConnectionDot("connected");
     LOG("requesting sessions list");
     send({ type: "sessions" });
     send({ type: "stage" });
@@ -359,6 +404,7 @@ function connect(): void {
   ws.addEventListener("close", () => {
     LOG("ws closed, reconnecting in", reconnectDelay / 1000, "s");
     stopPolling();
+    setConnectionDot("disconnected");
     statusLine.classList.add("visible");
     statusText.textContent = `Offline — retry in ${reconnectDelay / 1000}s`;
     setTimeout(connect, reconnectDelay);
@@ -438,7 +484,11 @@ function handleFrame(frame: ServerFrame): void {
           LOG("WARNING: server returned 0 sessions — no session persisted to disk yet");
         }
         for (const s of frame.sessions) {
-          ensureSession(s.id, s.label || s.id, s.kind);
+          const view = ensureSession(s.id, s.label || s.id, s.kind);
+          // Tools and state arrive with every poll — refresh them.
+          view.tools = s.tools ?? [];
+          view.state = s.state ?? "";
+          applyRowMeta(view);
         }
         updateStagePanel();
         // Auto-select first session if none selected.
@@ -500,6 +550,7 @@ tabStage.addEventListener("click", () => setTab("stage"));
 tabSessions.addEventListener("click", () => setTab("sessions"));
 tabLive.addEventListener("click", () => setSubTab("live"));
 tabTranscript.addEventListener("click", () => setSubTab("transcript"));
+statusDismiss.addEventListener("click", () => statusLine.classList.remove("visible"));
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 

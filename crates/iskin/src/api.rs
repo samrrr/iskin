@@ -400,14 +400,21 @@ async fn list_sessions() -> Vec<JsonValue> {
     let mut sessions = Vec::new();
     for id in registry.ids() {
         if let Some(ptr) = registry.get(&id) {
-            let kind = ptr
-                .try_read()
-                .map(|s| s.kind.as_str().to_string())
-                .unwrap_or_default();
+            // One guard for every field: a second try_read could observe a
+            // different state, and a busy session would report neither.
+            let (kind, tools, state) = match ptr.try_read() {
+                Ok(s) => (s.kind.as_str().to_string(), s.tool_names(), Some(s.state())),
+                Err(_) => (String::new(), Vec::new(), None),
+            };
             sessions.push(serde_json::json!({
                 "id": id.0,
                 "kind": kind,
                 "label": id.0,
+                "tools": tools,
+                "state": state.map(|s| match s {
+                    iskin_types::SessionState::Running => "running",
+                    iskin_types::SessionState::Idle => "idle",
+                }),
             }));
         }
     }

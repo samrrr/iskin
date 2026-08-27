@@ -122,6 +122,24 @@
     border-radius: 4px;
   }
   .stage-session-row:hover { background: var(--panel); }
+  .stage-session-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .stage-session-state {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .stage-session-state.running { color: var(--green); }
+  .stage-session-tools {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
 
   .stage-btn {
     padding: 4px 10px;
@@ -154,6 +172,8 @@
     border-left-color: var(--accent);
   }
   .stream-row.completed { opacity: 0.55; }
+  /* A running session keeps its badge tinted so the list shows activity. */
+  .stream-row.running .stream-badge { color: var(--green); }
   .stream-row .stream-icon {
     width: 12px;
     flex-shrink: 0;
