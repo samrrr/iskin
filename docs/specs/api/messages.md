@@ -1,10 +1,11 @@
 # API Messages — What Server and UI Send Each Other
 
-Status: updated 2026-08-04.
+Status: updated 2026-08-27.
 Part of: [`api-contract.md`](api-contract.md).
 
 All messages are JSON with a `{ "type": "...", ... }` envelope.
 Transcript entries carry `session_id` — every frame identifies its session.
+The server never pushes: the UI requests and polls.
 
 ## Client → Server
 
@@ -28,7 +29,45 @@ message up on its next step.
 
 Request transcript history.
 
+### `sessions`
+
+```
+{ "type": "sessions" }
+```
+
+Request the registry listing.
+
+### `stage`
+
+```
+{ "type": "stage" }
+```
+
+Ask which pipeline stage is active.
+
+### `set_stage`
+
+```
+{ "type": "set_stage", "stage": 2 }
+```
+
+System-level stage switch: set the current stage to any stage `0..=5`.
+Targets above 5 return an `error`. The server echoes a `stage` frame.
+
 ## Server → Client
+
+### `sessions`
+
+```
+{
+  "type": "sessions",
+  "sessions": [
+    { "id": "stage0_dialogue", "kind": "conversation", "label": "stage0_dialogue" }
+  ]
+}
+```
+
+Every session in the registry, with its opaque `kind` tag.
 
 ### `transcript`
 
@@ -40,7 +79,9 @@ Request transcript history.
 }
 ```
 
-Transcript history response. Each entry = `{ index, ts, variant }`.
+Transcript history response. The first entry is a synthetic `system` entry
+carrying the resolved system prompt (no `index`, `ts: null`); the rest are
+`{ index, ts, variant }` records.
 `variant` mirrors `MessageVariant` from the session model:
 
 | `variant.type` | Extra fields |
@@ -54,34 +95,14 @@ Transcript history response. Each entry = `{ index, ts, variant }`.
 | `"system"` | `text` |
 | `"compaction"` | `text` |
 
-### `transcript_entry`
-
-```
-{
-  "type": "transcript_entry",
-  "session_id": "a1b2c3d4e5f6g7h8",
-  "index": 3,
-  "ts": "2026-08-04T20:00:05Z",
-  "variant": { "type": "model_message", "text": "..." }
-}
-```
-
-Live transcript entry — broadcast to all connected clients in real time.
-Same `variant` structure as `transcript` entries.
-
 ### `error`
 
 ```
-{ "type": "error", "text": "something went wrong" }
+{ "type": "error", "text": "no such session" }
 ```
 
-### `status`
-
-```
-{ "type": "status", "text": "thinking..." }
-```
-
-Transient processing status from the current session.
+Malformed frames, empty `send` text, unknown `session_id`, out-of-range
+`set_stage`.
 
 ### `stage`
 
@@ -89,14 +110,17 @@ Transient processing status from the current session.
 { "type": "stage", "stage": 2 }
 ```
 
-Current planning stage (0–5). Sent on connect and on stage change.
+The active pipeline stage (0–5). Sent in response to `stage` and echoed
+after `set_stage`.
 
 ## Live vs Transcript — Same Data, Different Filters
 
 Both sub-tabs render from the SAME transcript entries. The only difference
 is the filter:
 
-**Live:** `variant.type` ∈ `{"user", "model_message"}` — human-friendly chat bubbles.
+**Live:** `variant.type` ∈ `{"user", "model_message", "model_tool_calls"}` —
+human-friendly chat bubbles. A `model_tool_calls` entry with empty text
+renders as `[calling: …]`.
 
 **Transcript:** ALL `variant.type` values — full audit trail with role badges
 and formatted content (thinking blocks, tool calls, tool results, system
@@ -104,7 +128,8 @@ messages, compaction summaries).
 
 ## Session ID on Every Frame
 
-Every `transcript_entry` and `transcript` response carries `session_id`.
-The UI NEVER guesses which session a message belongs to. It requests the
-transcript for the session it is displaying and renders entries there.
-Entries for other sessions update their panels in the background.
+Every `transcript` response carries `session_id`. The UI NEVER guesses which
+session a message belongs to: it requests the transcript for the session it
+is displaying and renders entries there. Its 2s poll loop re-requests the
+session list, the stage, and the selected transcript, then renders only the
+entries it has not seen yet.

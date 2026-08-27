@@ -1,14 +1,15 @@
 # API Contract — WebSocket transport ↔ orchestrator ↔ Web UI
 
-Status: updated 2026-08-04.
+Status: updated 2026-08-27.
 Replaces: separate WS message frames + HTTP transcript endpoint.
 
 ## Principle
 
 **Transcript is the single source of truth.** Live chat and full transcript
-are TWO VIEWS of the SAME data — the session transcript. No separate
-message stream, no fire-and-forget events. Every frame carries `session_id`
-so the UI always knows which session it belongs to.
+are TWO VIEWS of the SAME data — the session transcript. The server pushes
+nothing on its own: the client asks for what it needs and polls. Every
+transcript frame carries `session_id` so the UI always knows which session
+it belongs to.
 
 ## WebSocket endpoint
 
@@ -27,85 +28,88 @@ One persistent connection. No separate HTTP endpoints for transcript.
 ```
 
 Request list of all sessions in the registry.
-Server responds with `sessions` frame.
-
+Server responds with a `sessions` frame.
 
 ### `send`
 
 ```
-{ "type": "send", "session_id": "a1b2c3d4e5f6g7h8", "text": "Продолжай" }
+{ "type": "send", "session_id": "stage0_dialogue", "text": "Продолжай" }
 ```
 
 Send a message to a specific session. If the session is busy, the message
 queues and is processed after the current step. If idle, it spawns the
-session's one-shot runner.
+session's one-shot runner. `text` must be non-empty; an unknown
+`session_id` returns an `error` frame.
+
+No frame is sent back on success — the reply lands in the transcript, which
+the client fetches separately.
 
 ### `transcript`
 
 ```
-{ "type": "transcript", "session_id": "a1b2c3d4e5f6g7h8", "limit": 50 }
+{ "type": "transcript", "session_id": "stage0_dialogue" }
 ```
 
-Request transcript history for a session. `limit` caps the number of
-entries returned.
+Request transcript history for a session. Server responds with a
+`transcript` frame; an unknown session yields an empty `entries` array.
+
+### `stage`
+
+```
+{ "type": "stage" }
+```
+
+Ask which pipeline stage is active. Server responds with a `stage` frame.
+
+### `set_stage`
+
+```
+{ "type": "set_stage", "stage": 2 }
+```
+
+System-level stage switch: set the current stage to any stage `0..=5`. This
+is how the pipeline is restarted, rewound, or jumped forward — stages
+themselves are strictly linear and never jump (see
+[`state/architecture.md`](../state/architecture.md)).
+
+The request is queued for the stage-machine loop, which picks it up on its
+next tick, tears down the current stage, and builds the target one. Values
+above 5 return an `error` frame. The server echoes a `stage` frame with the
+requested stage.
 
 ## Server → Client
+
+### `sessions`
+
+```
+{
+  "type": "sessions",
+  "sessions": [
+    { "id": "stage0_dialogue", "kind": "conversation", "label": "stage0_dialogue" }
+  ]
+}
+```
+
+Every session currently in the registry. `kind` is the session's opaque
+type tag (`conversation`, `implementation`, …).
 
 ### `transcript`
 
 ```
 {
   "type": "transcript",
-  "session_id": "a1b2c3d4e5f6g7h8",
+  "session_id": "stage0_dialogue",
   "entries": [
-    { "index": 1, "ts": "2026-08-04T20:00:00Z", "variant": { "type": "user", "text": "Привет" } },
-    { "index": 2, "ts": "2026-08-04T20:00:02Z", "variant": { "type": "model", "text": "Привет! Чем могу помочь?", "reasoning_content": null } }
+    { "variant": { "type": "system", "text": "…resolved system prompt…" }, "ts": null },
+    { "index": 0, "ts": "2026-08-27T20:00:00Z", "variant": { "type": "user", "text": "Привет" } },
+    { "index": 1, "ts": "2026-08-27T20:00:02Z", "variant": { "type": "model_message", "text": "Привет! Чем могу помочь?" } }
   ]
 }
 ```
 
-Response to a `transcript` request. Ordered oldest-first. Each entry is
-a `MessageVariant` from the session transcript. Empty `entries` array if
-no transcript yet.
-
-### `transcript_entry`
-
-```
-{
-  "type": "transcript_entry",
-  "session_id": "a1b2c3d4e5f6g7h8",
-  "index": 3,
-  "ts": "2026-08-04T20:00:05Z",
-  "variant": { "type": "model", "text": "Понял, создаю проект.", "reasoning_content": "The user wants a hello world..." }
-}
-```
-
-Live transcript entry — pushed to ALL connected clients in real time.
-Every new entry in any session's transcript is broadcast immediately.
-
-### `error`
-
-```
-{ "type": "error", "text": "something went wrong" }
-```
-
-### `status`
-
-```
-{ "type": "status", "text": "thinking..." }
-```
-
-Optional streaming status from the current session.
-
-### `current_session`
-
-```
-{ "type": "current_session", "session_id": "a1b2c3d4e5f6g7h8" }
-```
-
-Sent whenever the `current` session pointer changes. The UI uses this to
-know which session to display and where to render new `transcript_entry`
-frames. Also sent on connect so the client knows the initial state.
+Response to a `transcript` request. Ordered oldest-first. The first entry is
+a synthetic `system` entry carrying the resolved system prompt (no `index`,
+`ts: null`); the rest are `Message` records from the session transcript.
 
 ### `stage`
 
@@ -113,41 +117,62 @@ frames. Also sent on connect so the client knows the initial state.
 { "type": "stage", "stage": 2 }
 ```
 
-Current planning stage. Sent on connect and on stage change.
+The active pipeline stage `0..=5`. Sent in response to `stage` and echoed
+after `set_stage`.
+
+### `error`
+
+```
+{ "type": "error", "text": "no such session" }
+```
+
+Sent for malformed frames, empty `send` text, unknown `session_id`, and an
+out-of-range `set_stage`.
 
 ## Conversation loop
 
 ```
 1. User opens page → WS connect ws://localhost:8080/ws
-2. Server sends { "type": "current_session", "session_id": "..." }
-3. Server sends { "type": "stage", "stage": 0 }
-4. UI requests { "type": "transcript", "session_id": "...", "limit": 50 }
-5. Server responds with transcript → UI renders
-6. User types "Привет" → UI sends { "type": "send", "text": "Привет" }
-7. Session processes → transcript_entry frames arrive in real time
-8. UI appends entries to the view (Live = filtered, Transcript = all)
-9. If current_session changes, UI requests transcript for new session
+2. UI sends { "type": "sessions" } and { "type": "stage" }
+3. UI auto-selects the first session, sends { "type": "transcript", "session_id": "..." }
+4. Server responds with transcript → UI renders
+5. User types "Привет" → UI sends { "type": "send", "session_id": "...", "text": "Привет" }
+6. Session processes; the reply is appended to the transcript on disk
+7. UI polls (sessions + stage + transcript of the selected session) every 2s
+8. UI diffs the transcript and renders only new entries
 ```
+
+Polling — not server push — is what keeps the UI current, including sessions
+created later by a stage (e.g. Stage 1 strategy sessions) and stage changes
+made by the pipeline itself.
 
 ## What the UI renders
 
-**Live sub-tab:** filter `variant.type` ∈ `{"user", "model"}` — render
-as chat bubbles. This is the human-friendly conversation view.
+Transcript entries are tagged by `variant.type` (snake_case
+`MessageVariant`): `system`, `user`, `model_thinking`, `model_tool_calls`,
+`model_message`, `tool`, `compaction`, `tool_result`.
 
-**Transcript sub-tab:** show ALL variant types — `"thinking"`,
-`"tool_call"`, `"tool_result"`, `"model"`, `"system"`, `"compaction"`,
-`"user"`. Each with a role badge and formatted content.
+**Live sub-tab:** only `user`, `model_message`, and `model_tool_calls` —
+rendered as chat bubbles. A `model_tool_calls` entry with empty text renders
+as `[calling: tool_a, tool_b]`.
+
+**Transcript sub-tab:** every variant type, each with a role badge and
+formatted content (tool calls show parsed arguments; `tool_result` shows the
+output or the error).
 
 Both tabs show the SAME data — one entry per transcript row. The only
 difference is the filter.
 
+**Stage tab:** the current stage plus `Stage 0…5` buttons that issue
+`set_stage`.
+
 ## Protocol notes
 
-- Every `transcript_entry` has `session_id` — the UI knows EXACTLY which
+- Every transcript frame carries `session_id` — the UI knows EXACTLY which
   session it belongs to.
-- No fire-and-forget events. Everything that appears in the UI is backed
-  by a persistent transcript entry.
-- No separate HTTP transcript endpoint. Transcript is fetched and streamed
-  over the same WebSocket.
-- Client reconnects → sends `transcript` requests for current + any
-  visible sessions to catch up.
+- No fire-and-forget events: everything the UI shows is backed by a
+  persistent transcript entry on disk.
+- No separate HTTP transcript endpoint. Everything goes over the same
+  WebSocket.
+- Client reconnects → the poll loop restarts and re-requests sessions,
+  stage, and the selected transcript, so no catch-up protocol is needed.

@@ -78,5 +78,5 @@ Roadmap, milestones, decisions, and engineering plans.
 |---|---|
 | [`vision.md`](process/vision.md) | Why IskIn exists — manifesto against the chat-loop paradigm |
 | [`decisions.md`](process/decisions.md) | Append-only decision log (D1, D2, D5) |
-| [`m4.md`](process/m4.md) | M4 — State Architect Refactoring (IN PROGRESS: M4.1 ✅, M4.2 ✅, M4.3-4.7 📋) |
+| [`m4.md`](process/m4.md) | M4 — State Architect Refactoring (COMPLETE: M4.1–4.8 ✅) |
 | [`m5.md`](process/m5.md) | M5 — Web UI & Polish (PLANNED) |

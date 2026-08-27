@@ -37,8 +37,13 @@ current stage to any stage (0–5) at any time. This is how the user "rejects
 and restarts" or "writes their own plan": the switch simply moves the
 pipeline to the chosen stage, regardless of which stage produced the signal.
 
-**Not implemented yet.** The switch is a next-milestone item (see
-[`m4.md`](../../process/m4.md)). For now stages advance forward only.
+**Implemented** (`StageSwitch` in `crates/iskin/src/api.rs`). The switch is a
+shared handle: the stage-machine loop reports the active stage and checks for
+a jump request on every tick; the WebSocket handler issues jumps. A jump
+takes priority over an ordinary `Advance`, and it also re-arms a finished
+pipeline (`Done` idles instead of exiting). The Web UI exposes it as the
+`Stage 0…5` buttons on the Stage tab, over the `stage` / `set_stage` WS
+frames (see [`api-contract.md`](../api/api-contract.md)).
 
 ### Current Session
 
