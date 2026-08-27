@@ -267,30 +267,108 @@ response2 = client.chat.completions.create(
 
 ---
 
-## 10. Implementation Gap in iskin_llm
+## 10. Streaming Transport — Why `stream: true` Is Not Optional
 
-As of 2026-07-20, `iskin_llm::ChatMessage` is used for both serialization and
-deserialization. It has:
+`iskin_llm` sends **every** request with `stream: true` and reassembles the
+event stream into a complete response before returning. Streaming is a
+transport detail: `LlmCaller::call` still returns one whole `LlmResponse`, and
+nothing above `iskin_llm` knows the difference.
 
-```rust
-#[serde(default, skip_serializing_if = "Option::is_none")]
-reasoning_content: Option<String>,
+### The reason is timeouts, not live output
+
+With `stream: false` DeepSeek sends the response **headers immediately** and
+then withholds the body until generation is finished. Two consequences:
+
+- `HTTP 200` in the log proves only that TLS and auth worked. It says nothing
+  about whether the model is making progress.
+- Any *overall* deadline on the call is a bet on how long the model will think.
+  A healthy 90-second generation and a dead connection look identical: silence.
+
+That bet was lost in production: a 60-second overall deadline (`ureq`'s
+`AgentBuilder::timeout`, which covers reading the body) killed Stage 1's dedup
+call every single time, because dedup asks the model to reproduce ~10 KB of
+markdown. On Windows the failure surfaced as `os error 10060` — the OS-level
+socket read timeout that `ureq`'s deadline mechanism installs — which looks
+exactly like a network fault and is not one.
+
+### Timeout model
+
+| Bound | Value | What it protects against |
+|---|---|---|
+| `timeout_connect` | 20 s | unreachable host |
+| `timeout_write` | 60 s | stalled request upload |
+| `timeout_read` (idle) | 180 s | dead connection — **reset by every frame**, including keep-alive comments |
+| hard cap in the read loop | 15 min | a stream that trickles forever |
+
+`AgentBuilder::timeout` must **never** be set: it takes precedence over the
+other two and reintroduces the overall deadline.
+
+### Wire format
+
+One frame per line; frames are separated by blank lines:
+
+```text
+data: {"choices":[{"delta":{"role":"assistant"}}]}
+data: {"choices":[{"delta":{"reasoning_content":"let me "}}]}
+data: {"choices":[{"delta":{"content":"Hel"}}]}
+data: {"choices":[{"delta":{"content":"lo"}}]}
+: keep-alive
+data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+data: [DONE]
 ```
 
-This is correct for *response parsing* (the field may be absent) but
-**incorrect for request serialization** — when thinking mode is on,
-`reasoning_content` MUST be sent back for every assistant message in
-multi-turn history.
+- `content` and `reasoning_content` are **fragments** to be concatenated.
+- `: ` starts a comment (keep-alive) — ignored, but it resets the idle timeout.
+- A frame with `"choices": []` (usage-only) is legal and not an error.
+- An error can arrive **after** a 200, as a frame with an `error` object.
+- A stream that ends without `[DONE]` is treated as a failure: a truncated
+  completion must never be handed to the caller as if it were whole.
 
-**Action needed:** Either:
-- (A) Split into `RequestChatMessage` (always serializes `reasoning_content`)
-  and `ResponseChatMessage` (deserializes it optionally), or
-- (B) Remove `skip_serializing_if` and always send `reasoning_content: null`
-  when absent (needs API confirmation that null is accepted).
+### Tool calls arrive fragmented
 
-Additionally, the current `build_chat_completion_request_body` only sends a
-single user message. Multi-turn transcripts (as built by the session model in
-`iskin_core`) will need the full message array passed through.
+This is the part that needs real code. `id`, `type` and `name` come once, in
+the call's first frame; `arguments` stream in as string pieces; every frame
+carries the call's `index`:
+
+```text
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":""}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\""}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":": \"src/main.rs\"}"}}]}}]}
+```
+
+Rules `stream.rs` follows:
+
+- accumulate by `index` (a `BTreeMap`), so the final order is the model's order
+  and not the arrival order — frames for parallel calls interleave;
+- identity fields are set once and never overwritten with a later empty string;
+- a call whose `name` never arrived is dropped: it cannot be executed, and
+  keeping it would surface as `unknown tool ""` far from the cause;
+- a call with no `arguments` at all becomes `{}`, so it still deserializes.
+
+### Concurrency
+
+The HTTP call is blocking (`ureq`), so it runs on
+`tokio::task::spawn_blocking` and the retry backoff uses `tokio::time::sleep`.
+A slow completion parks a blocking thread, not a runtime worker — Stage 1 and
+Stage 5 run several sessions in parallel, and blocking workers starved timers
+and the Web UI.
+
+### Mocking it in tests
+
+A mock API server has to speak SSE. A buffered JSON body now looks like a
+stream that closed before sending anything (see
+`integration-test/tests/mock_stage0_flow.rs`, which fragments both content and
+tool-call arguments on purpose).
+
+---
+
+## 11. Request/Response Type Split
+
+Requests use `RequestChatMessage`, which **always** serializes
+`reasoning_content` when present — required for multi-turn thinking mode
+(section 2). Responses are decoded from stream deltas by `iskin_llm::stream`;
+there is no buffered-response type any more, because the transport never
+receives a buffered response.
 
 ---
 

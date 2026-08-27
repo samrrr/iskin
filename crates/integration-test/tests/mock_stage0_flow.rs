@@ -26,16 +26,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value as JsonValue};
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
-/// Pre-scripted mock response that the mock server returns.
+/// Pre-scripted mock response: the SSE body the mock server replies with.
+///
+/// The transport asks for `stream: true`, so the mock has to speak the same
+/// wire format the real API does — a buffered JSON body would look like a
+/// stream that closed before sending anything.
 #[derive(Clone)]
 struct MockResponse {
-    body: JsonValue,
+    sse_body: String,
 }
 
 /// Shared state for the mock server.
@@ -46,88 +51,113 @@ struct MockState {
 async fn chat_completions(
     State(state): State<Arc<MockState>>,
     _body: String,
-) -> axum::response::Json<JsonValue> {
+) -> axum::response::Response {
     let mut queue = state.responses.lock().unwrap();
     if queue.is_empty() {
         eprintln!("[mock-server] WARNING: no more responses, returning error");
-        return axum::response::Json(json!({
-            "error": {"message": "mock: no more responses"}
-        }));
+        // 400 is non-retryable: the transport fails fast and the test's own
+        // assertion reports the real problem instead of timing out three times.
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "mock: no more responses"}})),
+        )
+            .into_response();
     }
     let resp = queue.remove(0);
     eprintln!(
         "[mock-server] returning response, {} remaining",
         queue.len()
     );
-    axum::response::Json(resp.body)
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+        resp.sse_body,
+    )
+        .into_response()
 }
 
-/// Build a DeepSeek-compatible text response with reasoning_content.
-fn text_response(content: &str, reasoning: &str) -> JsonValue {
-    json!({
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": content,
-                "reasoning_content": reasoning,
-                "tool_calls": null
-            },
-            "finish_reason": "stop"
-        }]
-    })
+/// Wrap one delta object into an SSE data frame.
+fn frame(delta: JsonValue) -> String {
+    format!("data: {}\n\n", json!({"choices": [{"delta": delta}]}))
 }
 
-/// Build a DeepSeek-compatible tool-call response.
-fn tool_call_response(tool_name: &str, arguments: &str) -> JsonValue {
-    json!({
-        "choices": [{
+/// Terminating frames: `finish_reason`, then the `[DONE]` sentinel.
+fn tail(finish_reason: &str) -> String {
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+    )
+}
+
+/// Build a DeepSeek-compatible streamed text response with reasoning_content.
+fn text_response(content: &str, reasoning: &str) -> String {
+    let mut body = frame(json!({"role": "assistant"}));
+    body.push_str(&frame(json!({"reasoning_content": reasoning})));
+    // Split the content in two frames: the transport must join them back.
+    let split_at = content
+        .char_indices()
+        .nth(content.chars().count() / 2)
+        .map_or(content.len(), |(i, _)| i);
+    body.push_str(&frame(json!({"content": &content[..split_at]})));
+    body.push_str(&frame(json!({"content": &content[split_at..]})));
+    body.push_str(&tail("stop"));
+    body
+}
+
+/// Build a DeepSeek-compatible streamed tool-call response.
+///
+/// The arguments arrive in fragments, exactly as the real API sends them.
+fn tool_call_response(tool_name: &str, arguments: &str) -> String {
+    let mut body = frame(json!({"reasoning_content": format!("calling {tool_name}")}));
+    body.push_str(&frame(json!({"tool_calls": [{
+        "index": 0,
+        "id": format!("call_{tool_name}"),
+        "type": "function",
+        "function": {"name": tool_name, "arguments": ""}
+    }]})));
+    let split_at = arguments
+        .char_indices()
+        .nth(arguments.chars().count() / 2)
+        .map_or(arguments.len(), |(i, _)| i);
+    for piece in [&arguments[..split_at], &arguments[split_at..]] {
+        body.push_str(&frame(json!({"tool_calls": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": "",
-                "reasoning_content": format!("calling {tool_name}"),
-                "tool_calls": [{
-                    "id": format!("call_{tool_name}"),
-                    "type": "function",
-                    "function": {
-                        "name": tool_name,
-                        "arguments": arguments
-                    }
-                }]
-            },
-            "finish_reason": "tool_calls"
-        }]
-    })
+            "function": {"arguments": piece}
+        }]})));
+    }
+    body.push_str(&tail("tool_calls"));
+    body
 }
 
 async fn start_mock_server() -> (u16, Arc<MockState>) {
     let responses = vec![
         // Turn 1: "Привет" → thinking + text
         MockResponse {
-            body: text_response(
+            sse_body: text_response(
                 "Привет! Чем могу помочь?",
                 "The user said hello. I should greet back and ask what they need.",
             ),
         },
         // Turn 2: write tool call
         MockResponse {
-            body: tool_call_response("write", r#"{"path":"hello.txt","content":"Hello World"}"#),
+            sse_body: tool_call_response(
+                "write",
+                r#"{"path":"hello.txt","content":"Hello World"}"#,
+            ),
         },
         // After tool result -- confirm
         MockResponse {
-            body: text_response(
+            sse_body: text_response(
                 "Я создал файл hello.txt с содержимым «Hello World».",
                 "The write tool succeeded. I should confirm the result.",
             ),
         },
         // Turn 3: advance_from_0_to_next_stage
         MockResponse {
-            body: tool_call_response("advance_from_0_to_next_stage", "{}"),
+            sse_body: tool_call_response("advance_from_0_to_next_stage", "{}"),
         },
         // After advance -- final message
         MockResponse {
-            body: text_response(
+            sse_body: text_response(
                 "Отлично! Переходим к Stage 1.",
                 "The user approved. Stage transition confirmed.",
             ),

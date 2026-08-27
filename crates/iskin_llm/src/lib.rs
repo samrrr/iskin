@@ -12,6 +12,19 @@
 //! with 10 s + 0-1 s jitter between attempts. On 4xx (non-429) errors,
 //! fails immediately. After 3 exhausted attempts, returns
 //! [`IskinError::Unavailable`] -- a signal to halt and wait for manual retry.
+//!
+//! **Requests are streamed** (`stream: true`) and reassembled into a complete
+//! [`LlmResponse`] before returning -- streaming is a transport detail, the
+//! trait is unchanged. The reason is timeouts, not live output: with
+//! `stream: false` DeepSeek sends the response headers immediately and then
+//! withholds the body until generation finishes, so any overall deadline is a
+//! bet on how long the model will think. A long-but-healthy generation was
+//! indistinguishable from a dead connection. Streaming replaces that bet with
+//! an *idle* timeout ([`IDLE_TIMEOUT`]): progress resets the clock, silence
+//! does not.
+//!
+//! The blocking HTTP call runs on [`tokio::task::spawn_blocking`], so a slow
+//! completion parks a blocking thread instead of a runtime worker.
 
 use async_trait::async_trait;
 
@@ -20,18 +33,38 @@ use std::time::Duration;
 
 pub mod cache;
 pub mod mock;
+mod stream;
 
 use iskin_types::config::LayerSettings;
 #[cfg(test)]
 use iskin_types::traits::LlmMessage;
 use iskin_types::traits::{IskinError, LlmCaller, LlmRequest, LlmResponse};
 use rand::Rng;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Time allowed to establish the TCP + TLS connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Time allowed to send the request body.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Maximum silence between two reads from the event stream.
+///
+/// This is an *idle* timeout, not a deadline for the whole call: every frame
+/// (including the server's keep-alive comments) resets it. It has to cover
+/// time-to-first-token, which for a thinking model on a large prompt is the
+/// longest silence in a healthy call.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Hard wall-clock cap on a single streamed completion.
+///
+/// Not a normal limit -- [`IDLE_TIMEOUT`] is what protects against dead
+/// connections. This only stops a stream that trickles forever.
+const MAX_STREAM_DURATION: Duration = Duration::from_secs(15 * 60);
 
 /// Maximum number of retry attempts before returning [`IskinError::Unavailable`].
 const MAX_RETRIES: u32 = 3;
@@ -44,10 +77,18 @@ const BASE_DELAY_SECS: u64 = 10;
 #[cfg(test)]
 const BASE_DELAY_SECS: u64 = 0;
 
-/// Result of the raw HTTP call: status code and plain-text response body.
+/// Result of a raw HTTP call that did not produce a stream: status code and
+/// plain-text response body. Only non-2xx responses take this shape.
 struct RawHttpResponse {
     status_code: u16,
     body_text: String,
+}
+
+/// Outcome of one attempt: either a reassembled completion, or an HTTP error
+/// response to be classified for retry.
+enum AttemptOutcome {
+    Streamed(LlmResponse),
+    HttpError(RawHttpResponse),
 }
 
 /// One message in the chat-completions request format (serialized to API).
@@ -73,26 +114,12 @@ struct RequestChatMessage {
     name: Option<String>,
 }
 
-/// One message in the chat-completions response format (deserialized from API).
-#[derive(Debug, Deserialize)]
-struct ResponseChatMessage {
-    #[serde(default)]
-    content: String,
-    /// Reasoning/thinking tokens (DeepSeek reasoner models). Response-only.
-    #[serde(default)]
-    reasoning_content: Option<String>,
-    /// Tool calls (function calling). Present when the model requests a tool.
-    #[serde(default)]
-    tool_calls: Option<Vec<iskin_types::ToolCall>>,
-}
-
 /// Request body for the DeepSeek `/v1/chat/completions` endpoint.
 #[derive(Debug, Serialize)]
 struct ThinkingToggle {
     #[serde(rename = "type")]
     type_: String,
 }
-
 /// Request body for the DeepSeek `/v1/chat/completions` endpoint.
 #[derive(Debug, Serialize)]
 struct ChatCompletionRequestBody {
@@ -120,18 +147,21 @@ struct ChatCompletionRequestBody {
     /// Tool definitions for function calling (OpenAI-compatible).
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<serde_json::Value>,
+    /// Always `true`: see the module docs for why the transport streams.
+    stream: bool,
 }
 
-/// Response body from the DeepSeek `/v1/chat/completions` endpoint.
-/// Only the fields the transport needs; unknown fields are ignored.
-#[derive(Debug, Deserialize)]
-struct ChatCompletionResponseBody {
-    choices: Vec<ChatCompletionChoice>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChatCompletionChoice {
-    message: ResponseChatMessage,
+/// Everything one HTTP attempt needs, cheap to clone.
+///
+/// The HTTP call is blocking, so it runs on [`tokio::task::spawn_blocking`] and
+/// cannot borrow from the client. `ureq::Agent` clones share one connection
+/// pool; the rest is a key and a URL.
+#[derive(Clone)]
+struct Transport {
+    api_key: String,
+    base_url: String,
+    http_client: ureq::Agent,
+    log_sender: Option<mpsc::UnboundedSender<String>>,
 }
 
 /// HTTP client for the DeepSeek chat-completions API.
@@ -148,13 +178,20 @@ pub struct DeepSeekClient {
 }
 
 impl DeepSeekClient {
-    /// Creates a client with the default DeepSeek base URL and a 60-second
-    /// request timeout. Fails only if the underlying HTTP client (TLS
-    /// backend) cannot be initialized.
+    /// Creates a client with the default DeepSeek base URL.
+    ///
+    /// Timeouts are deliberately *not* an overall deadline: `timeout_connect`
+    /// bounds the handshake, `timeout_read` bounds silence on the event stream
+    /// (see [`IDLE_TIMEOUT`]). Setting `AgentBuilder::timeout` would override
+    /// both and reintroduce the bet on generation length.
     ///
     /// `settings` come from the caller's config -- injected, not global (D5).
     pub fn new(api_key: String, settings: Arc<LayerSettings>) -> Result<Self, IskinError> {
-        let http_client = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+        let http_client = ureq::AgentBuilder::new()
+            .timeout_connect(CONNECT_TIMEOUT)
+            .timeout_write(WRITE_TIMEOUT)
+            .timeout_read(IDLE_TIMEOUT)
+            .build();
         Ok(Self {
             api_key,
             base_url: DEFAULT_BASE_URL.to_string(),
@@ -180,12 +217,26 @@ impl DeepSeekClient {
         self
     }
 
+    /// Snapshot of what one HTTP attempt needs, detached from `&self` so it can
+    /// move into a blocking task.
+    fn transport(&self) -> Transport {
+        Transport {
+            api_key: self.api_key.clone(),
+            base_url: self.base_url.clone(),
+            http_client: self.http_client.clone(),
+            log_sender: self.log_sender.clone(),
+        }
+    }
+
     /// Sends the prompt to DeepSeek with retry-with-backoff.
     ///
     /// Retryable: 5xx, 429, network errors. Non-retryable: 4xx (except 429).
     /// After 3 failed attempts returns [`IskinError::Unavailable`] -- a signal
     /// that IskIn should halt and wait for manual retry.
-    fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
+    ///
+    /// Each attempt is a blocking HTTP call on a blocking thread; the backoff
+    /// between attempts yields to the runtime instead of parking a worker.
+    async fn call_with_retry(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
         if request.messages.is_empty() {
             return Err(IskinError::Llm("messages array is empty".to_string()));
         }
@@ -197,29 +248,38 @@ impl DeepSeekClient {
         }
 
         let request_body = build_chat_completion_request_body(&self.settings, &request);
+        let log_line = describe_request(&request_body, &self.base_url);
+        // Serialize once, up front: a body that cannot be serialized is a bug
+        // in the caller, not a transport failure worth three attempts.
+        let body_bytes = Arc::new(
+            serde_json::to_vec(&request_body)
+                .map_err(|e| IskinError::Llm(format!("cannot serialize the request body: {e}")))?,
+        );
+        let transport = self.transport();
 
         let mut last_error = None;
 
         for attempt in 1..=MAX_RETRIES {
-            match self.send_raw_request(&request_body) {
-                Ok(raw) => match interpret_http_response(raw.status_code, &raw.body_text) {
-                    Ok(response) => return Ok(response),
-                    Err(error) if (200..300).contains(&raw.status_code) => {
-                        // 2xx with an unparseable body -- not transport, fail now
-                        return Err(error);
-                    }
-                    Err(error)
-                        if (400..500).contains(&raw.status_code) && raw.status_code != 429 =>
-                    {
+            let attempt_transport = transport.clone();
+            let attempt_bytes = Arc::clone(&body_bytes);
+            let attempt_log = log_line.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                attempt_transport.send_streaming_request(&attempt_bytes, &attempt_log)
+            })
+            .await;
+
+            match joined {
+                Ok(Ok(AttemptOutcome::Streamed(response))) => return Ok(response),
+                Ok(Ok(AttemptOutcome::HttpError(raw))) => {
+                    let error = http_status_error(raw.status_code, &raw.body_text);
+                    if (400..500).contains(&raw.status_code) && raw.status_code != 429 {
                         // 4xx (except 429) -- NOT retryable
                         return Err(error);
                     }
-                    Err(error) => {
-                        // 5xx, 429 -- retryable; 1xx, 3xx -- unexpected, retry too
-                        last_error = Some(error);
-                    }
-                },
-                Err(e) => {
+                    // 5xx, 429 -- retryable; 1xx, 3xx -- unexpected, retry too
+                    last_error = Some(error);
+                }
+                Ok(Err(e)) => {
                     // Network / transport error -- retryable
                     iskin_logger::log!(
                         iskin_logger::Level::Warning,
@@ -229,6 +289,12 @@ impl DeepSeekClient {
                     last_error = Some(IskinError::Llm(format!(
                         "attempt {}/{}: network error",
                         attempt, MAX_RETRIES
+                    )));
+                }
+                Err(join_error) => {
+                    // The blocking task panicked -- do not retry a bug.
+                    return Err(IskinError::Llm(format!(
+                        "LLM transport task failed: {join_error}"
                     )));
                 }
             }
@@ -241,7 +307,7 @@ impl DeepSeekClient {
                     "[iskin_llm] retrying in {:.1}s...",
                     delay.as_secs_f64()
                 );
-                std::thread::sleep(delay);
+                tokio::time::sleep(delay).await;
             }
         }
 
@@ -254,71 +320,151 @@ impl DeepSeekClient {
     }
 }
 
-/// Maps an HTTP status + body into a typed result. Non-2xx becomes an
-/// [`IskinError::Llm`] with a CLEAN message ("DeepSeek API returned HTTP N").
-/// The raw response body (HTML, JSON) is logged to stderr for debugging
-/// but NEVER appears in the error string -- error strings flow into facts
-/// and future LLM prompts.
-fn interpret_http_response(
-    status_code: u16,
-    response_body_text: &str,
-) -> Result<LlmResponse, IskinError> {
-    if !(200..300).contains(&status_code) {
-        iskin_logger::log!(
-            iskin_logger::Level::Error,
-            "[iskin_llm] HTTP {status_code} response body ({} bytes): {}",
-            response_body_text.len(),
-            truncate_chars_for_log(response_body_text, ERROR_BODY_LOG_MAX_CHARS)
-        );
-        return Err(IskinError::Llm(format!(
-            "DeepSeek API returned HTTP {status_code}"
-        )));
-    }
-    parse_chat_completion_response_body(response_body_text)
+/// Maps a non-2xx HTTP response into an [`IskinError::Llm`] with a CLEAN
+/// message ("DeepSeek API returned HTTP N"). The raw response body (HTML,
+/// JSON) is logged for debugging but NEVER appears in the error string --
+/// error strings flow into future LLM prompts.
+fn http_status_error(status_code: u16, response_body_text: &str) -> IskinError {
+    iskin_logger::log!(
+        iskin_logger::Level::Error,
+        "[iskin_llm] HTTP {status_code} response body ({} bytes): {}",
+        response_body_text.len(),
+        truncate_chars_for_log(response_body_text, ERROR_BODY_LOG_MAX_CHARS)
+    );
+    IskinError::Llm(format!("DeepSeek API returned HTTP {status_code}"))
 }
 
-impl DeepSeekClient {
-    /// Performs a single raw HTTP request: serialises the body, sends the
-    /// POST, reads the status and response text. Does not interpret the body.
-    fn send_raw_request(
+/// One-line-per-entry description of the outgoing request, for the log.
+///
+/// Built once per call (not per attempt) so a misconfigured request is
+/// diagnosable: budget, sampling, thinking, message count, prompt size.
+fn describe_request(request_body: &ChatCompletionRequestBody, base_url: &str) -> String {
+    let prompt_chars: usize = request_body
+        .messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum();
+    let prompt_snippet = truncate_for_log(
+        request_body
+            .messages
+            .first()
+            .map(|m| m.content.as_str())
+            .unwrap_or(""),
+        REQUEST_LOG_MAX_CHARS,
+    );
+    format!(
+        "REQ  model={} max_tokens={} temp={} thinking={} effort={} msgs={} prompt_chars={} stream={} url={}{}\nREQ  prompt={}...",
+        request_body.model,
+        request_body.max_tokens,
+        request_body.temperature,
+        request_body
+            .thinking
+            .as_ref()
+            .map(|t| t.type_.as_str())
+            .unwrap_or("off"),
+        request_body.reasoning_effort.as_deref().unwrap_or("none"),
+        request_body.messages.len(),
+        prompt_chars,
+        request_body.stream,
+        base_url,
+        CHAT_COMPLETIONS_PATH,
+        prompt_snippet,
+    )
+}
+
+/// What the stream did, for the log line.
+#[derive(Debug)]
+struct StreamStats {
+    frames: usize,
+    /// Time until the first content/thinking/tool-call fragment arrived.
+    first_token_ms: Option<u128>,
+    finish_reason: Option<String>,
+}
+
+/// Read an SSE event stream to completion and reassemble the response.
+///
+/// Free function on purpose: no HTTP, no logging, so the whole loop is
+/// testable against an in-memory stream.
+///
+/// The idle timeout lives on the socket ([`IDLE_TIMEOUT`]); this only enforces
+/// the wall-clock sanity cap and the "server hung up mid-stream" case.
+fn read_event_stream<R: std::io::BufRead>(
+    mut reader: R,
+    start: std::time::Instant,
+) -> Result<(LlmResponse, StreamStats), IskinError> {
+    let mut accumulator = stream::StreamAccumulator::new();
+    let mut first_token_ms = None;
+    let mut line = String::new();
+    let mut saw_done = false;
+
+    loop {
+        if start.elapsed() > MAX_STREAM_DURATION {
+            return Err(IskinError::Llm(format!(
+                "stream exceeded {}s without finishing",
+                MAX_STREAM_DURATION.as_secs()
+            )));
+        }
+
+        line.clear();
+        let bytes_read = reader
+            .read_line(&mut line)
+            .map_err(|e| IskinError::Llm(format!("failed to read the event stream: {e}")))?;
+        if bytes_read == 0 {
+            // EOF. A stream that ends without [DONE] was cut short: the caller
+            // must not receive a truncated completion as if it were whole.
+            break;
+        }
+
+        match stream::classify_line(&line) {
+            stream::SseLine::Data(payload) => {
+                accumulator.push(payload)?;
+                if first_token_ms.is_none() && accumulator.has_content() {
+                    first_token_ms = Some(start.elapsed().as_millis());
+                }
+            }
+            stream::SseLine::Done => {
+                saw_done = true;
+                break;
+            }
+            stream::SseLine::Ignore => {}
+        }
+    }
+
+    if accumulator.frames() == 0 {
+        return Err(IskinError::Llm(
+            "the server closed the stream before sending any data".to_string(),
+        ));
+    }
+    if !saw_done {
+        return Err(IskinError::Llm(
+            "the stream ended without a [DONE] frame -- response may be truncated".to_string(),
+        ));
+    }
+
+    let stats = StreamStats {
+        frames: accumulator.frames(),
+        first_token_ms,
+        finish_reason: accumulator.finish_reason().map(str::to_string),
+    };
+    Ok((accumulator.finish(), stats))
+}
+
+impl Transport {
+    /// Performs one streaming HTTP attempt: POSTs the pre-serialized body and
+    /// reassembles the event stream into a complete response.
+    ///
+    /// Blocking -- callers run it on [`tokio::task::spawn_blocking`].
+    fn send_streaming_request(
         &self,
-        request_body: &ChatCompletionRequestBody,
-    ) -> Result<RawHttpResponse, IskinError> {
+        request_body_bytes: &[u8],
+        request_log: &str,
+    ) -> Result<AttemptOutcome, IskinError> {
         use std::time::Instant;
 
         let endpoint_url = format!("{}{}", self.base_url, CHAT_COMPLETIONS_PATH);
-
-        // Log the outgoing request in detail so a misconfigured call is
-        // diagnosable: budget, sampling, thinking, message count, prompt size.
-        let prompt_chars: usize = request_body
-            .messages
-            .iter()
-            .map(|m| m.content.chars().count())
-            .sum();
-        let prompt_snippet = truncate_for_log(
-            request_body
-                .messages
-                .first()
-                .map(|m| m.content.as_str())
-                .unwrap_or(""),
-            REQUEST_LOG_MAX_CHARS,
-        );
-        self.emit_log(&format!(
-            "REQ  model={} max_tokens={} temp={} thinking={} effort={} msgs={} prompt_chars={} url={}",
-            request_body.model,
-            request_body.max_tokens,
-            request_body.temperature,
-            request_body
-                .thinking
-                .as_ref()
-                .map(|t| t.type_.as_str())
-                .unwrap_or("off"),
-            request_body.reasoning_effort.as_deref().unwrap_or("none"),
-            request_body.messages.len(),
-            prompt_chars,
-            endpoint_url,
-        ));
-        self.emit_log(&format!("REQ  prompt={}...", prompt_snippet));
+        for log_line in request_log.lines() {
+            self.emit_log(log_line);
+        }
 
         let start = Instant::now();
 
@@ -327,19 +473,20 @@ impl DeepSeekClient {
             .post(&endpoint_url)
             .set("Authorization", &format!("Bearer {}", self.api_key))
             .set("Content-Type", "application/json")
-            .send_json(serde_json::to_value(request_body).unwrap_or_default());
+            .send_bytes(request_body_bytes);
 
         let response = match http_response {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
                 let elapsed_ms = start.elapsed().as_millis();
                 self.emit_log(&format!("STATUS HTTP {code} after {elapsed_ms}ms"));
-                let status_code = code;
                 let body_text = r.into_string().unwrap_or_default();
-                return Ok(RawHttpResponse {
-                    status_code,
+                let snippet = truncate_for_log(&body_text, RESPONSE_LOG_MAX_CHARS);
+                self.emit_log(&format!("ERR  HTTP {code}  {elapsed_ms}ms  {snippet}"));
+                return Ok(AttemptOutcome::HttpError(RawHttpResponse {
+                    status_code: code,
                     body_text,
-                });
+                }));
             }
             Err(e) => {
                 let elapsed_ms = start.elapsed().as_millis();
@@ -352,50 +499,37 @@ impl DeepSeekClient {
         let status_code = response.status();
         self.emit_log(&format!("HEADERS HTTP {status_code} after {headers_ms}ms"));
 
-        let response_body_text = response.into_string().map_err(|read_error| {
+        let reader = std::io::BufReader::new(response.into_reader());
+        let (llm_response, stats) = read_event_stream(reader, start).map_err(|e| {
             let elapsed_ms = start.elapsed().as_millis();
-            self.emit_log(&format!(
-                "BODY read error after {elapsed_ms}ms: {read_error}"
-            ));
-            IskinError::Llm(format!("failed to read response body: {read_error}"))
+            self.emit_log(&format!("STREAM error after {elapsed_ms}ms: {e}"));
+            e
         })?;
 
         let elapsed_ms = start.elapsed().as_millis();
-
-        // Log the response.
-        if (200..300).contains(&status_code) {
-            // Parse the response to extract the first few chars for the log.
-            let content_snippet: String =
-                serde_json::from_str::<serde_json::Value>(&response_body_text)
-                    .ok()
-                    .and_then(|v| {
-                        v["choices"][0]["message"]["content"]
-                            .as_str()
-                            .map(|s| s.to_string())
-                    })
-                    .unwrap_or_default();
-            let source = if content_snippet.is_empty() {
-                &response_body_text
-            } else {
-                &content_snippet
-            };
-            let snippet = truncate_for_log(source, RESPONSE_LOG_MAX_CHARS);
-            self.emit_log(&format!(
-                "RES  HTTP {}  {}ms  {}",
-                status_code, elapsed_ms, snippet
-            ));
+        // A tool-call-only response has no text; log what it asked for instead.
+        // No clone of the full text: only the snippet is ever needed.
+        let snippet = if llm_response.text.is_empty() {
+            llm_response.tool_calls.first().map_or_else(
+                || "(empty response)".to_string(),
+                |c| format!("tool: {}", c.function.name),
+            )
         } else {
-            let body_snippet = truncate_for_log(&response_body_text, RESPONSE_LOG_MAX_CHARS);
-            self.emit_log(&format!(
-                "ERR  HTTP {}  {}ms  {}",
-                status_code, elapsed_ms, body_snippet
-            ));
-        }
+            truncate_for_log(&llm_response.text, RESPONSE_LOG_MAX_CHARS)
+        };
+        self.emit_log(&format!(
+            "STREAM frames={} first_token={}ms finish={}",
+            stats.frames,
+            stats
+                .first_token_ms
+                .map_or_else(|| "n/a".to_string(), |ms| ms.to_string()),
+            stats.finish_reason.as_deref().unwrap_or("none"),
+        ));
+        self.emit_log(&format!(
+            "RES  HTTP {status_code}  {elapsed_ms}ms  {snippet}"
+        ));
 
-        Ok(RawHttpResponse {
-            status_code,
-            body_text: response_body_text,
-        })
+        Ok(AttemptOutcome::Streamed(llm_response))
     }
 
     /// Log an API interaction line. Written to the regular log file so it is
@@ -421,7 +555,7 @@ pub fn make_llm_caller(
 #[async_trait]
 impl LlmCaller for DeepSeekClient {
     async fn call(&self, request: LlmRequest) -> Result<LlmResponse, IskinError> {
-        self.call_with_retry(request)
+        self.call_with_retry(request).await
     }
 }
 
@@ -509,6 +643,9 @@ fn build_chat_completion_request_body(
             .tools
             .as_ref()
             .map(|t| serde_json::Value::Array(t.clone())),
+        // Always streamed: an overall deadline cannot tell a long generation
+        // from a dead connection (see the module docs).
+        stream: true,
     }
 }
 
@@ -541,24 +678,6 @@ fn truncate_chars_for_log(text: &str, max_chars: usize) -> String {
         let truncated: String = text.chars().take(max_chars).collect();
         format!("{truncated}... [truncated]")
     }
-}
-
-/// Parses a successful chat-completions response body and extracts
-/// `choices[0].message.content` and `choices[0].message.tool_calls`.
-fn parse_chat_completion_response_body(
-    response_body_text: &str,
-) -> Result<LlmResponse, IskinError> {
-    let response_body: ChatCompletionResponseBody = serde_json::from_str(response_body_text)
-        .map_err(|parse_error| IskinError::Llm(format!("parse error: {parse_error}")))?;
-    let first_choice =
-        response_body.choices.into_iter().next().ok_or_else(|| {
-            IskinError::Llm("parse error: response contains no choices".to_string())
-        })?;
-    Ok(LlmResponse {
-        text: first_choice.message.content,
-        thinking: first_choice.message.reasoning_content,
-        tool_calls: first_choice.message.tool_calls.unwrap_or_default(),
-    })
 }
 
 #[cfg(test)]
@@ -616,7 +735,8 @@ mod tests {
                 "model": "deepseek-chat",
                 "messages": [{"role": "user", "content": "hello world"}],
                 "max_tokens": 65536,
-                "temperature": 0.0
+                "temperature": 0.0,
+                "stream": true
             })
         );
     }
@@ -651,7 +771,8 @@ mod tests {
                 "max_tokens": 4096,
                 "temperature": 0.7,
                 "reasoning_effort": "high",
-                "thinking": {"type": "enabled"}
+                "thinking": {"type": "enabled"},
+                "stream": true
             })
         );
     }
@@ -692,51 +813,164 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_parse_success_response() {
-        let response_body_text = r#"{
-            "id": "chatcmpl-123",
-            "object": "chat.completion",
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": "The answer is 42."},
-                    "finish_reason": "stop"
+    async fn test_request_body_always_asks_for_a_stream() {
+        let settings = Arc::new(LayerSettings::test_default());
+        let body = build_chat_completion_request_body(
+            &settings,
+            &LlmRequest::from_prompt("hi".to_string()),
+        );
+        let json = serde_json::to_value(&body).expect("body must serialize");
+        assert_eq!(
+            json["stream"], true,
+            "streaming is what keeps a long generation from looking like a dead connection"
+        );
+    }
+
+    /// Minimal HTTP/1.1 server that answers exactly one request.
+    ///
+    /// The whole transport is exercised through it: ureq, `spawn_blocking`, the
+    /// SSE loop and the retry classification. The handle yields the raw request
+    /// it received, so the test can assert what actually went on the wire.
+    fn spawn_one_shot_server(
+        status_line: &'static str,
+        content_type: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+        let port = listener
+            .local_addr()
+            .expect("local addr must be known")
+            .port();
+
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept one connection");
+
+            // Read the head, then exactly Content-Length bytes of body: a
+            // single read() is not guaranteed to deliver both.
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let head_end = find_head_end(&raw);
+                if let Some(head_len) = head_end {
+                    let expected = content_length(&raw[..head_len]).unwrap_or(0);
+                    if raw.len() >= head_len + expected {
+                        break;
+                    }
                 }
-            ],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 7, "total_tokens": 17}
-        }"#;
-        let llm_response = parse_chat_completion_response_body(response_body_text)
-            .expect("valid response body must parse");
-        assert_eq!(llm_response.text, "The answer is 42.");
+                let read = socket.read(&mut chunk).expect("read the request");
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..read]);
+            }
+
+            let response = format!(
+                "{status_line}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}"
+            );
+            socket
+                .write_all(response.as_bytes())
+                .expect("write the response");
+            socket.flush().expect("flush");
+            // Dropping the socket closes it: the client sees EOF.
+            String::from_utf8_lossy(&raw).to_string()
+        });
+
+        (format!("http://127.0.0.1:{port}"), handle)
     }
 
-    #[tokio::test]
-    async fn test_parse_malformed_response() {
-        let malformed_body_text = "not json at all";
-        let parse_error = parse_chat_completion_response_body(malformed_body_text)
-            .expect_err("malformed JSON must be an error");
-        match parse_error {
-            IskinError::Llm(error_message) => {
-                assert!(
-                    error_message.contains("parse error"),
-                    "got: {error_message}"
-                );
-            }
-            other_error => panic!("expected IskinError::Llm, got: {other_error:?}"),
-        }
+    fn find_head_end(raw: &[u8]) -> Option<usize> {
+        raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
     }
 
+    fn content_length(head: &[u8]) -> Option<usize> {
+        String::from_utf8_lossy(head)
+            .lines()
+            .find_map(|line| {
+                line.split_once(':').and_then(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().to_string())
+                })
+            })
+            .and_then(|value| value.parse().ok())
+    }
+
+    /// The whole point of the rewrite: a streamed answer arrives as frames and
+    /// the caller still gets one complete response.
     #[tokio::test]
-    async fn test_parse_response_with_no_choices() {
-        let empty_choices_body_text = r#"{"choices": []}"#;
-        let parse_error = parse_chat_completion_response_body(empty_choices_body_text)
-            .expect_err("response without choices must be an error");
-        match parse_error {
-            IskinError::Llm(error_message) => {
-                assert!(error_message.contains("no choices"), "got: {error_message}");
+    async fn test_streaming_call_reassembles_text_and_tool_call() {
+        let sse_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Reading \"}}]}\n\n",
+            ": keep-alive\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"the file.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":\\\"src/main.rs\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (base_url, server) =
+            spawn_one_shot_server("HTTP/1.1 200 OK", "text/event-stream", sse_body);
+
+        let client = DeepSeekClient::new(
+            "test-key".to_string(),
+            Arc::new(LayerSettings::test_default()),
+        )
+        .expect("client construction must succeed")
+        .with_base_url(base_url);
+        let response = client
+            .call(LlmRequest::from_prompt("read src/main.rs".to_string()))
+            .await
+            .expect("a streamed response must be returned");
+
+        assert_eq!(response.text, "Reading the file.");
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].function.name, "read");
+        assert_eq!(
+            response.tool_calls[0].function.arguments,
+            r#"{"path":"src/main.rs"}"#
+        );
+
+        let request = server.join().expect("server thread must not panic");
+        assert!(
+            request.contains("\"stream\":true"),
+            "the request must ask for a stream: {request}"
+        );
+        assert!(
+            request.contains("Authorization: Bearer test-key"),
+            "the API key must be sent: {request}"
+        );
+    }
+
+    /// A 4xx must fail immediately -- three attempts against a bad key is just
+    /// three ways to be told the same thing.
+    #[tokio::test]
+    async fn test_streaming_call_does_not_retry_4xx() {
+        let (base_url, server) = spawn_one_shot_server(
+            "HTTP/1.1 401 Unauthorized",
+            "application/json",
+            r#"{"error":{"message":"Invalid API key sk-secret-123"}}"#,
+        );
+
+        let client = DeepSeekClient::new(
+            "bad-key".to_string(),
+            Arc::new(LayerSettings::test_default()),
+        )
+        .expect("client construction must succeed")
+        .with_base_url(base_url);
+        let error = client
+            .call(LlmRequest::from_prompt("hello".to_string()))
+            .await
+            .expect_err("401 must be an error");
+
+        match error {
+            IskinError::Llm(message) => {
+                assert_eq!(message, "DeepSeek API returned HTTP 401");
             }
-            other_error => panic!("expected IskinError::Llm, got: {other_error:?}"),
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
         }
+        // Only one connection was ever made: the server accepts exactly one.
+        server.join().expect("server thread must not panic");
     }
 
     #[tokio::test]
@@ -787,7 +1021,7 @@ mod tests {
         // 401 with a JSON error body: the error string must name the status
         // but must NOT contain any part of the raw body.
         let body = r#"{"error": {"message": "Invalid API key sk-secret-123", "type": "auth"}}"#;
-        let error = interpret_http_response(401, body).expect_err("401 must be an error");
+        let error = http_status_error(401, body);
         match error {
             IskinError::Llm(message) => {
                 assert!(message.contains("HTTP 401"), "got: {message}");
@@ -810,7 +1044,7 @@ mod tests {
         // message -- no HTML fragments anywhere.
         let body = "<html><head><title>503 Service Unavailable</title></head>\
                     <body><h1>Service Unavailable</h1></body></html>";
-        let error = interpret_http_response(503, body).expect_err("503 must be an error");
+        let error = http_status_error(503, body);
         match error {
             IskinError::Llm(message) => {
                 assert_eq!(message, "DeepSeek API returned HTTP 503");
@@ -820,17 +1054,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_interpret_http_response_2xx_parses_body() {
-        let body = r#"{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}"#;
-        let response = interpret_http_response(200, body).expect("2xx with valid body must parse");
+    async fn test_stream_reassembles_a_complete_response() {
+        // The whole read loop against an in-memory event stream: what used to
+        // be one buffered JSON body is now frames to be stitched together.
+        let stream_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"o\"}}]}\n",
+            "\n",
+            ": keep-alive\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"k\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+            "data: [DONE]\n",
+        );
+        let (response, stats) = read_event_stream(
+            std::io::BufReader::new(stream_body.as_bytes()),
+            std::time::Instant::now(),
+        )
+        .expect("a well-formed stream must parse");
         assert_eq!(response.text, "ok");
+        assert_eq!(stats.frames, 3);
+        assert_eq!(stats.finish_reason.as_deref(), Some("stop"));
+        assert!(stats.first_token_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_stream_cut_before_done_is_an_error() {
+        // A truncated completion must never be returned as if it were whole.
+        let stream_body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n";
+        let error = read_event_stream(
+            std::io::BufReader::new(stream_body.as_bytes()),
+            std::time::Instant::now(),
+        )
+        .expect_err("a stream without [DONE] must fail");
+        match error {
+            IskinError::Llm(message) => {
+                assert!(message.contains("truncated"), "got: {message}");
+            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_empty_stream_is_an_error() {
+        let error = read_event_stream(
+            std::io::BufReader::new("".as_bytes()),
+            std::time::Instant::now(),
+        )
+        .expect_err("an empty stream must fail");
+        match error {
+            IskinError::Llm(message) => {
+                assert!(
+                    message.contains("before sending any data"),
+                    "got: {message}"
+                );
+            }
+            other => panic!("expected IskinError::Llm, got: {other:?}"),
+        }
     }
 
     #[tokio::test]
     async fn test_non_retryable_error_body_does_not_leak() {
-        // 4xx via interpret_http_response -- error string must be clean.
+        // 4xx -- error string must be clean.
         let body = r#"{"error": {"message": "Invalid API key"}}"#;
-        let error = interpret_http_response(401, body).expect_err("401 must be an error");
+        let error = http_status_error(401, body);
         match error {
             IskinError::Llm(msg) => {
                 assert!(msg.contains("HTTP 401"), "got: {msg}");
@@ -845,10 +1130,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_retryable_error_body_does_not_leak() {
-        // 5xx via interpret_http_response -- the error string must be clean.
+        // 5xx -- the error string must be clean.
         let html_body = "<html><head><title>503 Service Unavailable</title></head>\
                         <body><h1>Service Unavailable</h1></body></html>";
-        let error = interpret_http_response(503, html_body).expect_err("503 must be an error");
+        let error = http_status_error(503, html_body);
         match error {
             IskinError::Llm(msg) => {
                 assert!(msg.contains("HTTP 503"), "got: {msg}");
@@ -1013,150 +1298,10 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // reasoning_content parsing tests
+    // Response parsing lives in `stream.rs`: the transport only ever sees an
+    // event stream now, so the buffered-body parser and its tests are gone.
+    // See `stream::tests` for content, thinking and tool-call coverage.
     // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_parse_response_with_reasoning_content() {
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "9.11 is greater than 9.8",
-                    "reasoning_content": "Let me compare these numbers. 9.11 has two decimal places..."
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert_eq!(response.text, "9.11 is greater than 9.8");
-        assert_eq!(
-            response.thinking.as_deref(),
-            Some("Let me compare these numbers. 9.11 has two decimal places...")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_parse_response_without_reasoning_content() {
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "Hello, world!"
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert_eq!(response.text, "Hello, world!");
-        assert!(response.thinking.is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // Tool calling tests
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_parse_response_with_tool_calls() {
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{
-                        "id": "call_abc123",
-                        "type": "function",
-                        "function": {
-                            "name": "message_to_user",
-                            "arguments": "{\"message\":\"Hello!\",\"wait\":true}"
-                        }
-                    }]
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert!(response.text.is_empty());
-        assert!(response.thinking.is_none());
-        assert_eq!(response.tool_calls.len(), 1);
-        assert_eq!(response.tool_calls[0].id, "call_abc123");
-        assert_eq!(response.tool_calls[0].call_type, "function");
-        assert_eq!(response.tool_calls[0].function.name, "message_to_user");
-        assert_eq!(
-            response.tool_calls[0].function.arguments,
-            "{\"message\":\"Hello!\",\"wait\":true}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_parse_response_with_multiple_tool_calls() {
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {
-                                "name": "read",
-                                "arguments": "{\"path\":\"/tmp/a.txt\"}"
-                            }
-                        },
-                        {
-                            "id": "call_2",
-                            "type": "function",
-                            "function": {
-                                "name": "write",
-                                "arguments": "{\"path\":\"/tmp/b.txt\",\"content\":\"done\"}"
-                            }
-                        }
-                    ]
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert_eq!(response.tool_calls.len(), 2);
-        assert_eq!(response.tool_calls[1].function.name, "write");
-    }
-
-    #[tokio::test]
-    async fn test_parse_response_with_content_and_tool_calls() {
-        // Some models emit content alongside tool calls.
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "Let me read that file for you.",
-                    "tool_calls": [{
-                        "id": "call_read",
-                        "type": "function",
-                        "function": {
-                            "name": "read",
-                            "arguments": "{\"path\":\"src/main.rs\"}"
-                        }
-                    }]
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert_eq!(response.text, "Let me read that file for you.");
-        assert_eq!(response.tool_calls.len(), 1);
-        assert_eq!(response.tool_calls[0].function.name, "read");
-    }
-
-    #[tokio::test]
-    async fn test_parse_response_without_tool_calls() {
-        let json = r#"{
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "Plain text response."
-                }
-            }]
-        }"#;
-        let response = parse_chat_completion_response_body(json).unwrap();
-        assert_eq!(response.text, "Plain text response.");
-        assert!(response.tool_calls.is_empty());
-    }
 
     #[tokio::test]
     async fn test_build_request_with_tools() {

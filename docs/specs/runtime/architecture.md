@@ -82,7 +82,7 @@ Crate names use underscores everywhere.
 | Crate | Role |
 |---|---|
 | `iskin_types` | Shared vocabulary: `LlmRequest`/`LlmResponse`/`LlmMessage`, `SessionState`, `StreamEvent`, tool types (`Tool`, `ToolRegistry`, `ToolHandler`); traits: `LlmCaller`, `Environment`. Zero IO, zero logic. |
-| `iskin_llm` | LLM caller: DeepSeek client, prompt templates, response parsing, retry/timeout. Pure transport. |
+| `iskin_llm` | LLM caller: DeepSeek client, streamed (SSE) transport with reassembly, retry/timeout. Pure transport. |
 | `iskin_env` | Environment representative: files, system, installed programs. Read-only. |
 | `iskin_tools` | Action executor: read/write files, run commands. All mutations + safety policy live here. |
 | `iskin_session` | Self-contained `Session` (data + runtime deps), one-shot runner, `SessionMode`, `Message`/`MessageVariant`, compaction, `SessionRegistry` |
