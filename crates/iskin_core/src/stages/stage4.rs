@@ -75,7 +75,6 @@ impl Stage4 {
         let validate_path = result_file.clone();
         let validate = Box::new(move || execution::validate_result(&validate_path));
         let tools = Arc::new(crate::tools::impl_toolset(validate));
-        let resolved = tools.format_for_llm();
 
         let done_flag = Arc::clone(&self.current_done);
         let on_complete: Arc<dyn Fn() + Send + Sync> =
@@ -90,7 +89,6 @@ impl Stage4 {
         )
         .with_runtime(Arc::clone(&self.llm), tools, on_complete, None);
         session.system_prompt = prompt;
-        session.resolved_tools = resolved;
 
         let session_ptr = self.registry.insert(session);
         self.persist_and_announce(
@@ -111,7 +109,6 @@ impl Stage4 {
         });
 
         let tools = Arc::new(crate::tools::stage4_orchestrator_toolset());
-        let resolved = tools.format_for_llm();
         let plan_file = execution::plan_path();
 
         let id = SessionId(ORCHESTRATOR_ID.to_string());
@@ -124,7 +121,6 @@ impl Stage4 {
         .with_runtime(Arc::clone(&self.llm), tools, on_complete, None);
         session.system_prompt = iskin_prompts::STAGE_4_ORCHESTRATOR
             .replace("{PLAN_FILE}", &plan_file.display().to_string());
-        session.resolved_tools = resolved;
 
         let session_ptr = self.registry.insert(session);
         self.persist_and_announce(

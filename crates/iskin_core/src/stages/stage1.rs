@@ -970,7 +970,6 @@ impl Stage1 {
             )
             .with_runtime(llm, Arc::clone(&tools), on_complete, None);
             session.system_prompt = system_prompt;
-            session.resolved_tools = tools.format_for_llm();
 
             let session_ptr = self.registry.insert(session);
 
@@ -1222,7 +1221,6 @@ impl Stage1 {
         )
         .with_runtime(llm, Arc::clone(&tools), on_complete, None);
         session.system_prompt = system_prompt;
-        session.resolved_tools = tools.format_for_llm();
 
         let session_ptr = self.registry.insert(session);
 

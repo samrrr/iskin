@@ -178,7 +178,6 @@ impl Stage3 {
             )
             .with_runtime(llm, Arc::clone(&tools), on_complete, None);
             session.system_prompt = system_prompt;
-            session.resolved_tools = tools.format_for_llm();
 
             let session_ptr = registry.insert(session);
 
@@ -236,7 +235,6 @@ impl Stage3 {
         .with_runtime(llm, Arc::clone(&tools), on_complete, None);
         session.system_prompt = iskin_prompts::STAGE_3_DIALOGUE
             .replace("{PLAN_DIR}", &verified_dir().display().to_string());
-        session.resolved_tools = tools.format_for_llm();
 
         let session_ptr = registry.insert(session);
 

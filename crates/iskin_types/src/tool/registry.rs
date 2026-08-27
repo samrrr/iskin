@@ -178,44 +178,6 @@ impl ToolRegistry {
         // Stage 5: PRECONDITIONS -- registy always passes; executor handles this.
         Ok(())
     }
-
-    /// Returns a [`ToolRegistry`] pre-populated with the tools for a given stage.
-    ///
-    /// Stage 0: `advance_from_0_to_next_stage` + `report_to_main`
-    /// Stage 1-5: same as `for_session(SessionKind::Impl)`
-    /// Generate an LLM-facing description of all tools in this registry.
-    ///
-    /// One line per tool in the format:
-    /// `tool_name { arg: Type, opt_arg?: Type } -- description`
-    #[must_use]
-    pub fn format_for_llm(&self) -> String {
-        let mut lines: Vec<String> = Vec::new();
-        for tool in self.tools.values() {
-            let args: Vec<String> = tool
-                .arguments
-                .iter()
-                .map(|a| {
-                    let marker = if a.required { "" } else { "?" };
-                    let type_name = match a.kind {
-                        ArgumentKind::String => "String",
-                        ArgumentKind::Integer => "Integer",
-                        ArgumentKind::Float => "Float",
-                        ArgumentKind::Boolean => "Boolean",
-                        ArgumentKind::Path => "String",
-                        ArgumentKind::Json => "Json",
-                    };
-                    format!("{}{}: {}", a.name, marker, type_name)
-                })
-                .collect();
-            lines.push(format!(
-                "{} {{ {} }} -- {}",
-                tool.name,
-                args.join(", "),
-                tool.description
-            ));
-        }
-        lines.join("\n")
-    }
 }
 
 // ── tests ─────────────────────────────────────────────────────────────
@@ -690,23 +652,5 @@ mod tests {
 
         let stage: ValidationStage = serde_json::from_str("\"tool_exists\"").unwrap();
         assert_eq!(stage, ValidationStage::ToolExists);
-    }
-
-    #[test]
-    fn test_format_for_llm() {
-        let mut reg = ToolRegistry::new();
-        reg.register(Tool {
-            name: "read".into(),
-            description: "Read a file".into(),
-            arguments: vec![ToolArgument {
-                name: "path".into(),
-                kind: ArgumentKind::String,
-                required: true,
-                description: "File path".into(),
-            }],
-            handler: Box::new(TestHandler),
-        });
-        let formatted = reg.format_for_llm();
-        assert!(formatted.contains("read { path: String } -- Read a file"));
     }
 }

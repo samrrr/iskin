@@ -174,11 +174,6 @@ pub struct Session {
     on_complete: Option<OnComplete>,
     /// Fires for every executed tool (per-tool side effects).
     on_tool: Option<OnTool>,
-
-    /// Resolved tool list string -- set after the first LLM call so
-    /// `resolved_system_prompt()` can show the actual tools the LLM sees.
-    /// Empty until the first `run_one_step` populates it.
-    pub resolved_tools: String,
 }
 
 // Manual Clone: creates a fresh RunState for the clone.
@@ -194,7 +189,6 @@ impl Clone for Session {
             next_message_index: self.next_message_index,
             transcript_file_index: self.transcript_file_index,
             compaction_count: self.compaction_count,
-            resolved_tools: self.resolved_tools.clone(),
             run_state: std::sync::Mutex::new(RunState::default()),
             self_weak: None,
             handle: None,
@@ -446,7 +440,6 @@ impl Session {
             next_message_index: 0,
             transcript_file_index: 0,
             compaction_count: 0,
-            resolved_tools: String::new(),
             run_state: std::sync::Mutex::new(RunState {
                 pending_messages: Vec::new(),
                 state,
@@ -932,7 +925,6 @@ fn build_compacted_session(
         next_message_index: new_next_index,
         transcript_file_index: session.transcript_file_index + 1,
         compaction_count: session.compaction_count + 1,
-        resolved_tools: session.resolved_tools.clone(),
         run_state: std::sync::Mutex::new(RunState::default()),
         self_weak: None,
         handle: None,
@@ -1105,7 +1097,6 @@ impl SessionRegistry {
                 next_message_index,
                 transcript_file_index,
                 compaction_count: index.compaction_count,
-                resolved_tools: String::new(),
                 run_state: std::sync::Mutex::new(RunState {
                     pending_messages: Vec::new(),
                     state: index.state,

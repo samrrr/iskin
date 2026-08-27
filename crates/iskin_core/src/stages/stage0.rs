@@ -91,8 +91,6 @@ impl Stage for Stage0 {
             )
             .with_runtime(llm, tools, on_complete, None);
             session.system_prompt = self.prompt.clone();
-            // Store the tool list on the session so WebUI and LLM see the same definitions.
-            session.resolved_tools = crate::tools::conversation_toolset().format_for_llm();
 
             let session_ptr = self.registry.insert(session);
 
