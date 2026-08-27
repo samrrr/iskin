@@ -21,6 +21,9 @@
     <marker id="arrow-gold" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
       <path d="M0,0 L10,3.5 L0,7 Z" fill="#ffd700"/>
     </marker>
+    <marker id="arrow-violet" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="8" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,3.5 L0,7 Z" fill="#c792ea"/>
+    </marker>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#1a1a2e"/>
       <stop offset="100%" stop-color="#16213e"/>
@@ -100,8 +103,13 @@
   <!-- Dialogue session -->
   <rect x="210" y="488" width="480" height="66" rx="6" fill="#112240" stroke="#64ffda" stroke-width="1.4"/>
   <text x="450" y="509" text-anchor="middle" fill="#64ffda" font-size="12" font-weight="bold">Dialogue session — the only session talking to the user</text>
-  <text x="450" y="526" text-anchor="middle" fill="#a8b2d1" font-size="9">Relays impl questions · discusses results · reverts bad fixes · applies extra corrections</text>
-  <text x="450" y="542" text-anchor="middle" fill="#8892b0" font-size="9">Not an orchestrator: no scheduling, no ordering, no progress tracking. Non-blocking.</text>
+  <text x="450" y="526" text-anchor="middle" fill="#a8b2d1" font-size="9">Relays impl questions · discusses results (read-only) · spawns impl sessions on user request</text>
+  <text x="450" y="542" text-anchor="middle" fill="#8892b0" font-size="9">Never writes code itself. Not an orchestrator: no scheduling, no ordering, no progress tracking.</text>
+
+  <!-- User-requested fix: dialogue spawns a new impl session -->
+  <path d="M690,510 L800,510 L800,420 L775,420" fill="none" stroke="#c792ea" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-violet)"/>
+  <text x="800" y="532" text-anchor="middle" fill="#c792ea" font-size="8">user asks for extra fix →</text>
+  <text x="800" y="544" text-anchor="middle" fill="#c792ea" font-size="8">spawn a new impl session</text>
 
   <line x1="450" y1="554" x2="450" y2="578" stroke="#8892b0" stroke-width="1.5" marker-end="url(#arrow)"/>
   <text x="592" y="570" text-anchor="middle" fill="#8892b0" font-size="8">advance_from_5_to_next_stage</text>

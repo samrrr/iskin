@@ -57,7 +57,8 @@ fix #1     fix #2     fix #M    M parallel impl sessions
   │  ┌────────────────┐ │
   └─▶│ Dialogue session│◀┘      1 session, the only one talking to the user
      │  asks the user  │
-     │  routes answers │
+     │  routes answers │──────▶ spawns a new impl session
+     │  spawns on req. │         when the user asks for extra fixes
      └────────┬────────┘
               │  answer → fix session resumes
               ▼
@@ -138,25 +139,57 @@ User decides: fix automatically / fix with specific instructions / ignore.
 ### The Dialogue Session
 
 One `Dialogue` session is spawned together with the fix sessions. It is the
-**only** session in Stage 5 that talks to the user. Its two jobs:
+**only** session in Stage 5 that talks to the user. Its three jobs:
 
 1. **Relay questions.** A fix session escalates via `need_info` → the dialogue
    session presents the question to the user → the user answers when ready →
    the answer is routed back to the originating fix session (or the session is
    re-spawned with the answer as context).
-2. **Discuss results.** The user can ask what was found, why a fix was applied,
-   revert a bad fix, or request extra corrections. The dialogue session has
-   read/write/edit tools.
+2. **Discuss results.** The user can ask what was found and why a fix was
+   applied. For this the dialogue session has **read-only** tools.
+3. **Spawn new work.** When the user requests something the master report did
+   not cover — an extra correction, a revert of a bad fix, "also rename this
+   while you're here" — the dialogue session **spawns a new impl session** for
+   it. It does not edit code itself.
 
 It is **not** an orchestrator: it does not schedule fixes, does not order them,
 and does not track their progress. Fixes run in parallel, fire-and-forget. The
-dialogue session only carries user conversation and Q&A routing.
+dialogue session only carries user conversation, Q&A routing, and spawning
+on demand.
 
 The dialogue session does not block: while a question waits for the user, the
 other fix sessions keep working. The user answers in their own time.
 
 When the user is satisfied, the dialogue session calls
 `advance_from_5_to_next_stage` — this ends the pipeline.
+
+### User-Requested Fixes
+
+The master report is not the final word — the user may want more. Anything the
+user asks for during the dialogue becomes a new `Internal` impl session, spawned
+by the dialogue session:
+
+```
+User: "the fix in auth.rs broke the naming — put `session_token` back"
+       │
+       ▼
+Dialogue session ──spawn──▶ impl session (Internal)
+       ▲                         │  fixes ONLY that request
+       └───── need_info ───────┘  (may escalate back if ambiguous)
+```
+
+Rules:
+
+- **The dialogue session never writes code.** Editing is always delegated to an
+  impl session. This keeps one rule across the whole pipeline: code is changed
+  by `Internal` sessions, users are talked to by `Dialogue` sessions.
+- Each request gets **its own** impl session with a narrow directive — same
+  shape as a report finding: what to change, where, why.
+- A user-requested impl session is an ordinary fix session: it runs in parallel
+  with the others and can escalate via `need_info` if the request turns out to
+  be ambiguous.
+- Requests are recorded next to the findings (see below) so the audit trail
+  covers work the reviewers never proposed.
 
 ### Question Files
 
@@ -165,6 +198,8 @@ Escalated questions and their answers are persisted so a restart loses nothing:
 ```
 storage/state/plan/stage_5/
 ├── reports/            # N raw reviewer reports + master report
+├── requests/
+│   └── {request_id}.json   # user-requested fix: { request, spawned_at }
 └── questions/
     └── {finding_id}.json   # { question, asked_at, answer? }
 ```
@@ -204,4 +239,6 @@ session is responsible for:
 | Schedules work | Yes — items run one at a time, in plan order | No — fixes run in parallel, fire-and-forget |
 | Tracks progress | Yes — status column in `plan.md` | No |
 | Relays questions | Yes — `ℹ️ need info` | Yes — `need_info` |
+| Spawns impl sessions | Yes — one per plan item | Yes — one per user request |
+| Writes code itself | No | No |
 | Terminal tool | `advance_from_4_to_next_stage` | `advance_from_5_to_next_stage` |
