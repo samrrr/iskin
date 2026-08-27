@@ -37,5 +37,3 @@ IMPORTANT: Do NOT try to write and respond in one response. Always write first, 
 | "сделай X", "почини Y", "добавь Z", "I need X" | write, then text reply |
 | "yes", "no", "ok", "good" | Text only |
 | "давай дальше", "следующая стадия", "next stage" | advance_from_0_to_next_stage |
-
-{TOOLS}

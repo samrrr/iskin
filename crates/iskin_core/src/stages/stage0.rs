@@ -196,7 +196,7 @@ mod tests {
         let (event_tx, _event_rx) = broadcast::channel(16);
 
         let mut stage0 = Stage0::new(
-            "System prompt {TOOLS}".to_string(),
+            "System prompt".to_string(),
             registry.clone(),
             Some(event_tx),
             llm,

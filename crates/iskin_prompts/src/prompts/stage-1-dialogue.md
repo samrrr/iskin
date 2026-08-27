@@ -36,5 +36,3 @@ When the user indicates they are satisfied with a strategy:
 2. After write succeeds, call `advance_from_1_to_next_stage`
 
 IMPORTANT: Write first, wait for success, then advance. Do NOT try to do both in one response.
-
-{TOOLS}

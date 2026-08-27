@@ -48,5 +48,3 @@ Rules:
 
 Call the `verification_complete` tool. Do NOT modify any code — you only
 verify and report.
-
-{TOOLS}

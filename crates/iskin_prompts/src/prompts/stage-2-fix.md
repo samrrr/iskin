@@ -18,5 +18,3 @@ Rules:
 ## Finish
 
 Write all files first, then call `fix_complete`.
-
-{TOOLS}

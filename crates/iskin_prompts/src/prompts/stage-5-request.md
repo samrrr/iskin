@@ -22,5 +22,3 @@ of two readings is meant — call `need_info` with `finding_id` set to
 with the user's answer. Do not guess at what the user meant.
 
 The codebase root is `{workspace_dir}`.
-
-{TOOLS}

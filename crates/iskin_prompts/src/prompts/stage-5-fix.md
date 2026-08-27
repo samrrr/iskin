@@ -32,5 +32,3 @@ Escalate — do not guess — when:
 State the options you see in the question. "What should I do?" is not a question.
 
 The codebase root is `{workspace_dir}`.
-
-{TOOLS}

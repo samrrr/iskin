@@ -252,8 +252,7 @@ impl Stage2 {
         session.system_prompt = format!(
             "You are helping the user review the refined plan in `{}`.\n\
              Read plan.md and the item files when the user asks about them.\n\
-             If the user accepts the plan, call `advance_from_2_to_next_stage`.\n\
-             {{TOOLS}}",
+             If the user accepts the plan, call `advance_from_2_to_next_stage`.",
             plan_dir.display()
         );
 

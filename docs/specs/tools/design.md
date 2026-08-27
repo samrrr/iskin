@@ -133,6 +133,8 @@ All tools are registered in a `ToolRegistry`. The registry holds:
 - Validation logic (deterministic code, not LLM).
 - Execution logic.
 
-The registry generates the `{TOOLS}` block for the system prompt —
-each tool describes itself to the LLM automatically. Adding a tool
-to the registry is the only step needed to make it available.
+The registry generates the OpenAI `tools` array sent with every request
+(`to_openai_tools()`) — each tool describes itself to the LLM automatically,
+including per-argument types and descriptions. Tool definitions are not part
+of the system prompt text. Adding a tool to the registry is the only step
+needed to make it available.

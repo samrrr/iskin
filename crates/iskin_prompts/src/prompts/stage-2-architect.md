@@ -56,5 +56,3 @@ Write to `{PLAN_DIR}`:
 
 Write all files first, verify the table matches the files, then call
 `expand_complete`.
-
-{TOOLS}

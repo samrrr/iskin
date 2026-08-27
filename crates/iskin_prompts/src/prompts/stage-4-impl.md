@@ -34,5 +34,3 @@ Use `"status": "failed"` if you could not complete the item (explain why in
 `summary`). Do not loop — mark `failed` rather than retrying forever.
 
 4. Then call `implementation_complete`.
-
-{TOOLS}

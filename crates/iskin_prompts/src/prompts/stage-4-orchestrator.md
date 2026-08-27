@@ -22,5 +22,3 @@ Only items still `⏳ queued` can be changed.
    edit `{PLAN_FILE}` accordingly.
 4. When every item is `✅ done` or `❌ failed`, call
    `advance_from_4_to_next_stage`.
-
-{TOOLS}

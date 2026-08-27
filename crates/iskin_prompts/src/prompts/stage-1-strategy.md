@@ -66,5 +66,3 @@ IMPORTANT: Do NOT try to write and signal in one response. Always write files fi
 ## YOUR DIRECTIVE
 
 {GOAL_DIRECTIVE}
-
-{TOOLS}

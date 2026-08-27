@@ -29,5 +29,3 @@ exactly this JSON shape:
 ## Finish
 
 Write `plan.review.json` first, then call `review_complete`.
-
-{TOOLS}

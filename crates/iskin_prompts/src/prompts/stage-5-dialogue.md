@@ -36,5 +36,3 @@ An impl session picks it up.
 
 When the user is satisfied, call `advance_from_5_to_next_stage` to finish the
 pipeline.
-
-{TOOLS}

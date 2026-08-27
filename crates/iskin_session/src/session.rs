@@ -633,13 +633,11 @@ impl Session {
 
     /// Render the system prompt with runtime placeholders resolved.
     ///
-    /// - `{TOOLS}` → "(available via function calling)"
     /// - `{storage_dir}` → storage_path()
     /// - `{workspace_dir}` → workspace_path()
     ///
-    /// The raw `system_prompt` field keeps the placeholders so
-    /// `run_one_step` can still substitute `{TOOLS}` with the actual
-    /// tool list for the LLM call.
+    /// Tools are not part of the prompt text: they travel in the API `tools`
+    /// array built by `run_one_step`, so there is no tool placeholder.
     pub fn resolved_system_prompt(&self) -> String {
         let storage = iskin_config::try_storage_path()
             .map(|p| p.display().to_string())
@@ -647,15 +645,9 @@ impl Session {
         let workspace = iskin_config::try_workspace_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "{workspace_dir}".to_string());
-        let tools = if self.resolved_tools.is_empty() {
-            "(not yet resolved)"
-        } else {
-            &self.resolved_tools
-        };
         self.system_prompt
             .replace("{storage_dir}", &storage)
             .replace("{workspace_dir}", &workspace)
-            .replace("{TOOLS}", tools)
     }
 
     /// Render the session as structured LLM messages (OpenAI-compatible).
@@ -1415,14 +1407,6 @@ pub fn persist_session_to_disk(session: &Session, base_path: &Path) -> io::Resul
     Ok(())
 }
 
-/// Expand `{TOOLS}` placeholder in a prompt template by removing it.
-/// With function calling, tools are sent through the API `tools` array,
-/// so the prompt only needs the placeholder removed.
-#[must_use]
-pub fn expand_tools(template: &str) -> String {
-    template.replace("{TOOLS}", "")
-}
-
 /// Outcome of one `run_one_step` round: whether the runner should continue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
@@ -1482,20 +1466,13 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
         }
     }
 
-    // 1. Build tool list from session (set at session creation time).
-    let tool_list = {
-        let session = session_ptr.read().await;
-        session.resolved_tools.clone()
-    };
-
-    // 2. Build structured messages from session transcript.
+    // 1. Build structured messages from session transcript.
     let messages = {
         let session = session_ptr.read().await;
         let mut msgs = session.to_llm_messages();
         // Replace placeholders in the system prompt.
         if let Some(first) = msgs.first_mut() {
             if first.role == iskin_types::traits::LlmRole::System {
-                first.content = first.content.replace("{TOOLS}", &tool_list);
                 first.content = first.content.replace(
                     "{storage_dir}",
                     &iskin_config::storage_path().display().to_string(),
@@ -1509,7 +1486,7 @@ pub async fn run_one_step(session_ptr: &Arc<RwLock<Session>>) -> StepOutcome {
         msgs
     };
 
-    // 3. Build LLM request with tools array.
+    // 2. Build LLM request with tools array.
     let openai_tools = tools.to_openai_tools();
     let msg_count = messages.len();
     let tool_count = openai_tools.len();
@@ -1833,21 +1810,6 @@ async fn run_runner(session_ptr: Arc<RwLock<Session>>) {
         "[session {}] runner started",
         sid
     );
-
-    // Runtime guard: verify the system prompt contains {TOOLS} before running.
-    // Without {TOOLS}, tools are invisible to the LLM and function calling won't work.
-    {
-        let s = session_ptr.read().await;
-        if !s.system_prompt.contains("{TOOLS}") {
-            iskin_logger::log!(
-                iskin_logger::Level::Error,
-                "[session {}] system prompt missing {{TOOLS}} placeholder; tools won't be visible to LLM",
-                sid
-            );
-            s.set_state(SessionState::Idle);
-            return;
-        }
-    }
 
     loop {
         match run_one_step(&session_ptr).await {

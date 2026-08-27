@@ -197,7 +197,7 @@ fn dialogue_session(
         SessionMode::Dialogue,
     )
     .with_runtime(llm, tools, on_complete, None);
-    session.system_prompt = "You are an AI. {TOOLS}".to_string();
+    session.system_prompt = "You are an AI.".to_string();
     let sid = session.id.clone();
     reg.insert(session);
     sid
@@ -217,7 +217,7 @@ fn internal_session(
         SessionMode::Internal,
     )
     .with_runtime(llm, tools, on_complete, None);
-    session.system_prompt = "You are an AI. {TOOLS}".to_string();
+    session.system_prompt = "You are an AI.".to_string();
     let sid = session.id.clone();
     reg.insert(session);
     sid

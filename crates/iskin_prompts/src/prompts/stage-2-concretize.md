@@ -22,5 +22,3 @@ testing/review steps the architect added).
 ## Finish
 
 Write all files first, then call `concretize_complete`.
-
-{TOOLS}

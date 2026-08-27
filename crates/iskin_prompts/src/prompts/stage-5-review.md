@@ -59,5 +59,3 @@ Rules:
 - `findings` may be an empty array if the code is clean.
 
 When done, call `cleanup_review_complete`.
-
-{TOOLS}
