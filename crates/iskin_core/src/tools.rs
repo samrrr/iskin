@@ -240,19 +240,25 @@ pub fn cleanup_fix_toolset() -> ToolRegistry {
 /// Tools for a Stage 5 fix session that must ask before changing code.
 ///
 /// Same as [`cleanup_fix_toolset`] minus `edit` and `write`: a medium-severity
-/// finding cannot be silently "fixed" on a guess, because the tools to do it
-/// are not there. The session either escalates with `need_info` or completes
-/// having found nothing to change; once the user answers, it is re-spawned with
-/// the full toolset.
+/// finding should not be "fixed" on a guess. The session either escalates with
+/// `need_info` or completes having found nothing to change; once the user
+/// answers, it is re-spawned with the full toolset.
+///
+/// `run_command` is still here: reading code in this project means running
+/// scripts (grep, cargo, ripgrep), and there is no other way to explore the
+/// filesystem. That does mean a shell can write, so "ask first" is a prompt
+/// instruction here, not a structural guarantee — withholding `edit`/`write`
+/// keeps the intent obvious without crippling exploration.
 #[must_use]
 pub fn cleanup_escalate_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::need_info::definition());
     reg.register(t::completion::definition(
         "cleanup_fix_complete",
         "Call this only if, after reading the code, there is nothing to change. \
-         If a change IS needed, use need_info — you cannot edit files here.",
+         If a change IS needed, use need_info — do not edit files here.",
         Box::new(|| Ok(())),
     ));
     reg
@@ -260,13 +266,16 @@ pub fn cleanup_escalate_toolset() -> ToolRegistry {
 
 /// Tools for the Stage 5 cleanup dialogue session.
 ///
-/// Read-only by design: this session talks to the user, relays fix-session
-/// questions (`provide_fix_info`) and delegates any code change the user asks
-/// for to a fresh impl session (`request_fix`). It never edits code itself.
+/// This session talks to the user, relays fix-session questions
+/// (`provide_fix_info`) and delegates any code change the user asks for to a
+/// fresh impl session (`request_fix`) rather than editing files itself. It has
+/// `run_command` because answering "what was found and why" means exploring
+/// the code, and that requires a shell.
 #[must_use]
 pub fn stage5_dialogue_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
+    reg.register(t::run_command::definition());
     reg.register(t::provide_fix_info::definition());
     reg.register(t::request_fix::definition());
     reg.register(t::advance_from_5_to_next_stage::definition());
@@ -280,11 +289,9 @@ mod tests {
     /// Every session needs a shell: `run_command` is the only way to discover
     /// the filesystem (there is no list/glob/grep tool), so a session without
     /// it can only read paths it already knows and has to guess the rest.
-    ///
-    /// The two Stage 5 sets that deliberately withhold it are excluded and
-    /// pinned by their own tests below.
+    /// Reading code in this project means running scripts.
     #[test]
-    fn every_working_toolset_has_a_shell() {
+    fn every_toolset_has_a_shell() {
         let ok = |_: ()| Ok(());
         let sets: Vec<(&str, ToolRegistry)> = vec![
             ("conversation", conversation_toolset()),
@@ -311,6 +318,8 @@ mod tests {
             ),
             ("cleanup_merge", cleanup_merge_toolset(Box::new(|| Ok(())))),
             ("cleanup_fix", cleanup_fix_toolset()),
+            ("cleanup_escalate", cleanup_escalate_toolset()),
+            ("stage5_dialogue", stage5_dialogue_toolset()),
         ];
         for (name, reg) in sets {
             let names = reg.tool_names();
@@ -321,13 +330,14 @@ mod tests {
         }
     }
 
-    /// The dialogue session must not be able to change code at all — the
-    /// invariant is structural, not a promise in the prompt.
+    /// The dialogue session delegates code changes instead of making them: no
+    /// `edit`/`write`/`delete`. A shell can still write, so this keeps the
+    /// intent obvious rather than enforcing it absolutely.
     #[test]
-    fn stage5_dialogue_cannot_write_code() {
+    fn stage5_dialogue_has_no_edit_tools() {
         let reg = stage5_dialogue_toolset();
         let names = reg.tool_names();
-        for forbidden in ["write", "edit", "delete", "run_command"] {
+        for forbidden in ["write", "edit", "delete"] {
             assert!(
                 !names.contains(&forbidden),
                 "dialogue must not have '{forbidden}': {names:?}"
@@ -335,6 +345,7 @@ mod tests {
         }
         for required in [
             "read",
+            "run_command",
             "provide_fix_info",
             "request_fix",
             "advance_from_5_to_next_stage",
@@ -359,11 +370,12 @@ mod tests {
     }
 
     /// A medium finding gets no edit tools on the first attempt: it must ask.
+    /// `run_command` stays — exploration needs it.
     #[test]
     fn escalate_toolset_has_no_edit_tools() {
         let reg = cleanup_escalate_toolset();
         let names = reg.tool_names();
-        for forbidden in ["write", "edit", "delete", "run_command"] {
+        for forbidden in ["write", "edit", "delete"] {
             assert!(
                 !names.contains(&forbidden),
                 "escalating fix must not have '{forbidden}': {names:?}"
@@ -371,5 +383,6 @@ mod tests {
         }
         assert!(names.contains(&"need_info"), "names: {names:?}");
         assert!(names.contains(&"read"), "names: {names:?}");
+        assert!(names.contains(&"run_command"), "names: {names:?}");
     }
 }

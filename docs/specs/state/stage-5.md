@@ -134,10 +134,12 @@ dialogue session (see below), which asks the user. When the answer comes back,
 the impl session resumes — either fixing as instructed, or skipping the finding
 if the user said to ignore it.
 
-This is enforced structurally, not by asking the prompt nicely: a
-medium-severity finding's fix session is spawned **without** `edit` and `write`
-tools. It can read code and ask, or report that nothing needs changing — it
-cannot guess at a change. The full toolset is granted only when the session is
+A medium-severity finding's fix session is spawned **without** `edit` and
+`write` tools: it can read code and ask, or report that nothing needs changing.
+It keeps `run_command`, because reading code here means running scripts (grep,
+cargo) — which also means a determined session could write through the shell,
+so "ask, don't guess" is an instruction backed by a missing-tool hint, not an
+absolute guarantee. The full toolset is granted only when the session is
 re-spawned with the user's answer.
 
 User decides: fix automatically / fix with specific instructions / ignore.
@@ -152,7 +154,8 @@ One `Dialogue` session is spawned together with the fix sessions. It is the
    the answer is routed back to the originating fix session (or the session is
    re-spawned with the answer as context).
 2. **Discuss results.** The user can ask what was found and why a fix was
-   applied. For this the dialogue session has **read-only** tools.
+   applied. For this the dialogue session reads code and runs scripts; it has
+   no `edit`/`write`/`delete` tools and delegates changes instead.
 3. **Spawn new work.** When the user requests something the master report did
    not cover — an extra correction, a revert of a bad fix, "also rename this
    while you're here" — the dialogue session **spawns a new impl session** for
