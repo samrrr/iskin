@@ -54,6 +54,8 @@ pub static STAGE_5_MERGE: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-5-merge.md")));
 pub static STAGE_5_FIX: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-5-fix.md")));
+pub static STAGE_5_REQUEST: LazyLock<String> =
+    LazyLock::new(|| normalize_lf(include_str!("prompts/stage-5-request.md")));
 pub static STAGE_5_DIALOGUE: LazyLock<String> =
     LazyLock::new(|| normalize_lf(include_str!("prompts/stage-5-dialogue.md")));
 // ===== Tests =====

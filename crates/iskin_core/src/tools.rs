@@ -210,13 +210,17 @@ pub fn cleanup_merge_toolset(
     reg
 }
 
-/// Tools for a Stage 5 fix session.
+/// Tools for a Stage 5 fix session that is allowed to change code.
+///
+/// Used for trivial and minor findings, for user-requested fixes, and for any
+/// session restarted with the user's answer.
 #[must_use]
 pub fn cleanup_fix_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
     reg.register(t::edit::definition());
     reg.register(t::write::definition());
+    reg.register(t::need_info::definition());
     reg.register(t::completion::definition(
         "cleanup_fix_complete",
         "Call this when you have applied the fix for your assigned finding.",
@@ -225,15 +229,95 @@ pub fn cleanup_fix_toolset() -> ToolRegistry {
     reg
 }
 
-/// Tools for the Stage 5 cleanup-review dialogue session.
+/// Tools for a Stage 5 fix session that must ask before changing code.
+///
+/// Same as [`cleanup_fix_toolset`] minus `edit` and `write`: a medium-severity
+/// finding cannot be silently "fixed" on a guess, because the tools to do it
+/// are not there. The session either escalates with `need_info` or completes
+/// having found nothing to change; once the user answers, it is re-spawned with
+/// the full toolset.
+#[must_use]
+pub fn cleanup_escalate_toolset() -> ToolRegistry {
+    let mut reg = ToolRegistry::new();
+    reg.register(t::read::definition());
+    reg.register(t::need_info::definition());
+    reg.register(t::completion::definition(
+        "cleanup_fix_complete",
+        "Call this only if, after reading the code, there is nothing to change. \
+         If a change IS needed, use need_info — you cannot edit files here.",
+        Box::new(|| Ok(())),
+    ));
+    reg
+}
+
+/// Tools for the Stage 5 cleanup dialogue session.
+///
+/// Read-only by design: this session talks to the user, relays fix-session
+/// questions (`provide_fix_info`) and delegates any code change the user asks
+/// for to a fresh impl session (`request_fix`). It never edits code itself.
 #[must_use]
 pub fn stage5_dialogue_toolset() -> ToolRegistry {
     let mut reg = ToolRegistry::new();
     reg.register(t::read::definition());
-    reg.register(t::write::definition());
-    reg.register(t::edit::definition());
-    reg.register(t::delete::definition());
-    reg.register(t::run_command::definition());
+    reg.register(t::provide_fix_info::definition());
+    reg.register(t::request_fix::definition());
     reg.register(t::advance_from_5_to_next_stage::definition());
     reg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dialogue session must not be able to change code at all — the
+    /// invariant is structural, not a promise in the prompt.
+    #[test]
+    fn stage5_dialogue_cannot_write_code() {
+        let reg = stage5_dialogue_toolset();
+        let names = reg.tool_names();
+        for forbidden in ["write", "edit", "delete", "run_command"] {
+            assert!(
+                !names.contains(&forbidden),
+                "dialogue must not have '{forbidden}': {names:?}"
+            );
+        }
+        for required in [
+            "read",
+            "provide_fix_info",
+            "request_fix",
+            "advance_from_5_to_next_stage",
+        ] {
+            assert!(
+                names.contains(&required),
+                "dialogue needs '{required}': {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix_toolset_can_edit_and_escalate() {
+        let reg = cleanup_fix_toolset();
+        let names = reg.tool_names();
+        for required in ["read", "edit", "write", "need_info", "cleanup_fix_complete"] {
+            assert!(
+                names.contains(&required),
+                "fix needs '{required}': {names:?}"
+            );
+        }
+    }
+
+    /// A medium finding gets no edit tools on the first attempt: it must ask.
+    #[test]
+    fn escalate_toolset_has_no_edit_tools() {
+        let reg = cleanup_escalate_toolset();
+        let names = reg.tool_names();
+        for forbidden in ["write", "edit", "delete", "run_command"] {
+            assert!(
+                !names.contains(&forbidden),
+                "escalating fix must not have '{forbidden}': {names:?}"
+            );
+        }
+        assert!(names.contains(&"need_info"), "names: {names:?}");
+        assert!(names.contains(&"read"), "names: {names:?}");
+    }
 }

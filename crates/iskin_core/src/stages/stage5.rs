@@ -1,21 +1,32 @@
 //! Stage 5 — Cleanup.
 //!
 //! Pipeline: N parallel reviewer sessions scan the codebase for cleanliness
-//! issues → one merge session dedups → M parallel fix sessions → user review
-//! dialogue → pipeline end.
+//! issues → one merge session dedups → M parallel fix sessions, running
+//! alongside a single dialogue session that owns every exchange with the user
+//! → pipeline end.
 //!
 //! Mirrors the Stage 2 pattern: the Stage 5 code drives a state machine; each
-//! LLM step is a self-contained `Internal` session (or a `Dialogue` session
-//! for user review) that signals completion through a terminal tool plus an
-//! `on_complete` callback. The filesystem is the working memory between
-//! phases (see [`cleanup`]).
+//! LLM step is a self-contained `Internal` session (or the `Dialogue` session)
+//! that signals completion through a terminal tool plus an `on_complete`
+//! callback. The filesystem is the working memory between phases (see
+//! [`cleanup`]).
+//!
+//! Escalation (see `docs/specs/state/stage-5.md`): a fix session that cannot
+//! decide how to fix a finding calls `need_info` instead of editing, which
+//! writes a question sidecar and ends that session. This stage relays the
+//! question to the dialogue session; once the user's answer is recorded the fix
+//! session is re-spawned with it. The dialogue session never edits code — code
+//! the user asks for is delegated back here as a request, and spawned as a
+//! fresh impl session.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iskin_logger::ExpectLog;
 use iskin_session::{
-    persist_session_to_disk, Session, SessionId, SessionKind, SessionMode, SessionRegistry,
+    persist_session_to_disk, MessageVariant, Session, SessionId, SessionKind, SessionMode,
+    SessionRegistry,
 };
 use iskin_types::stream::{SessionState, StreamEvent};
 use iskin_types::tool::ToolRegistry;
@@ -25,12 +36,17 @@ use tokio::sync::broadcast;
 use super::cleanup;
 use crate::stage_machine::{Stage, StageResult};
 
+/// Session id of the one session the user talks to in this stage.
+const DIALOGUE_ID: &str = "stage5_dialogue";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Reviewing,
     Merging,
     Fixing,
-    UserReview,
+    /// Fixes are running; the dialogue session carries user Q&A until the user
+    /// accepts the cleanup.
+    Interactive,
 }
 
 pub struct Stage5 {
@@ -38,13 +54,22 @@ pub struct Stage5 {
     llm: Arc<dyn LlmCaller + Send + Sync>,
     registry: Arc<SessionRegistry>,
     event_tx: Option<broadcast::Sender<StreamEvent>>,
-    /// Advance signal from the user-review dialogue's `on_complete`.
+    /// Advance signal from the dialogue session's `on_complete`.
     advance_signal: Arc<Mutex<Option<StageResult>>>,
     /// Countdown of outstanding reviewer sessions.
     review_remaining: Arc<AtomicUsize>,
     merge_done: Arc<AtomicBool>,
-    /// Countdown of outstanding fix sessions.
+    /// Outstanding fix sessions — report findings and user requests alike.
     fix_remaining: Arc<AtomicUsize>,
+    /// Findings from the master report, by sanitized id — needed to re-spawn a
+    /// fix session once its question is answered.
+    findings: HashMap<String, cleanup::Finding>,
+    /// User-requested fixes, by request id — same reason.
+    requests: HashMap<String, cleanup::FixRequest>,
+    /// Question ids already relayed to the dialogue session this run.
+    relayed: HashSet<String>,
+    /// Whether the dialogue session has been told the queue is empty.
+    idle_reported: bool,
     /// Prevent double-spawn within a phase.
     spawned: bool,
 }
@@ -64,6 +89,10 @@ impl Stage5 {
             review_remaining: Arc::new(AtomicUsize::new(0)),
             merge_done: Arc::new(AtomicBool::new(false)),
             fix_remaining: Arc::new(AtomicUsize::new(0)),
+            findings: HashMap::new(),
+            requests: HashMap::new(),
+            relayed: HashSet::new(),
+            idle_reported: false,
             spawned: false,
         }
     }
@@ -116,9 +145,32 @@ impl Stage5 {
         );
     }
 
+    /// Send a system message to the dialogue session (wakes its runner).
+    async fn notify_dialogue(&self, text: String) {
+        let sid = SessionId(DIALOGUE_ID.to_string());
+        match self.registry.get(&sid) {
+            Some(ptr) => ptr
+                .read()
+                .await
+                .send_message(MessageVariant::System { text }),
+            None => iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage5] dialogue session missing — cannot relay: {text}"
+            ),
+        }
+    }
+
     async fn spawn_reviewers(&mut self) {
+        // A fresh cleanup pass starts from an empty slate: stale reports,
+        // questions and requests from a previous run must not be picked up.
+        for dir in [
+            cleanup::reports_dir(),
+            cleanup::questions_dir(),
+            cleanup::requests_dir(),
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         let reports = cleanup::reports_dir();
-        let _ = std::fs::remove_dir_all(&reports);
         if let Err(e) = std::fs::create_dir_all(&reports) {
             iskin_logger::log!(
                 iskin_logger::Level::Warning,
@@ -173,6 +225,71 @@ impl Stage5 {
             .await;
     }
 
+    /// `on_complete` for a fix session: one less outstanding fix.
+    fn fix_on_complete(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let remaining = Arc::clone(&self.fix_remaining);
+        Arc::new(move || {
+            remaining.fetch_sub(1, Ordering::SeqCst);
+        })
+    }
+
+    /// Spawn (or re-spawn) the fix session for one finding.
+    ///
+    /// `answer_context` is empty on the first attempt and carries the user's
+    /// decision when the session is restarted after a `need_info` escalation.
+    ///
+    /// A medium-severity finding gets no edit tools on its first attempt — it
+    /// must escalate rather than guess. Once the user has answered, the session
+    /// is re-spawned with the full toolset.
+    async fn spawn_fix_for(&self, finding: &cleanup::Finding, answer_context: &str) {
+        let finding_json = serde_json::to_string_pretty(finding).unwrap_or_else(|e| {
+            iskin_logger::log!(
+                iskin_logger::Level::Warning,
+                "[stage5] cannot serialize finding: {e}"
+            );
+            String::new()
+        });
+        let prompt = iskin_prompts::STAGE_5_FIX
+            .replace("{FINDING}", &finding_json)
+            .replace("{ANSWER_CONTEXT}", answer_context);
+
+        let may_edit = finding.severity.is_auto_fixable() || !answer_context.is_empty();
+        let tools = if may_edit {
+            crate::tools::cleanup_fix_toolset()
+        } else {
+            crate::tools::cleanup_escalate_toolset()
+        };
+
+        self.fix_remaining.fetch_add(1, Ordering::SeqCst);
+        self.spawn_internal(
+            &format!("stage5_fix_{}", finding.id),
+            "fix",
+            prompt,
+            Arc::new(tools),
+            self.fix_on_complete(),
+        )
+        .await;
+    }
+
+    /// Spawn (or re-spawn) the impl session for a user-requested fix.
+    async fn spawn_request_for(&self, request: &cleanup::FixRequest, answer_context: &str) {
+        let prompt = iskin_prompts::STAGE_5_REQUEST
+            .replace("{REQUEST}", &request.request)
+            .replace("{REQUEST_ID}", &request.request_id)
+            .replace("{ANSWER_CONTEXT}", answer_context);
+
+        self.fix_remaining.fetch_add(1, Ordering::SeqCst);
+        self.spawn_internal(
+            &format!("stage5_fix_{}", request.request_id),
+            "fix",
+            prompt,
+            Arc::new(crate::tools::cleanup_fix_toolset()),
+            self.fix_on_complete(),
+        )
+        .await;
+    }
+
+    /// Spawn one fix session per finding in the master report.
     async fn spawn_fixes(&mut self) {
         let master = cleanup::master_report_path();
         let findings = cleanup::parse_master(&master);
@@ -180,42 +297,30 @@ impl Stage5 {
         if findings.is_empty() {
             iskin_logger::log!(
                 iskin_logger::Level::Info,
-                "[stage5] no findings — skipping fixes"
+                "[stage5] no findings — nothing to fix"
             );
             return;
         }
 
-        self.fix_remaining.store(findings.len(), Ordering::SeqCst);
+        self.fix_remaining.store(0, Ordering::SeqCst);
 
-        for (i, finding) in findings.into_iter().enumerate() {
-            let finding_json = serde_json::to_string(&finding).unwrap_or_else(|e| {
-                iskin_logger::log!(
-                    iskin_logger::Level::Warning,
-                    "[stage5] cannot serialize finding: {e}"
-                );
-                String::new()
-            });
-            let prompt = iskin_prompts::STAGE_5_FIX.replace("{FINDING}", &finding_json);
+        for (i, raw) in findings.into_iter().enumerate() {
+            // Ids come from an LLM: make them file-system safe and unique, so a
+            // question sidecar always maps back to exactly one finding.
+            let mut finding = raw;
+            let mut id = cleanup::sanitize_id(&finding.id);
+            if self.findings.contains_key(&id) {
+                id = format!("{id}_{i}");
+            }
+            finding.id = id.clone();
 
-            let remaining = Arc::clone(&self.fix_remaining);
-            let tools = Arc::new(crate::tools::cleanup_fix_toolset());
-            let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                remaining.fetch_sub(1, Ordering::SeqCst);
-            });
-
-            self.spawn_internal(
-                &format!("stage5_fix_{i}"),
-                "fix",
-                prompt,
-                tools,
-                on_complete,
-            )
-            .await;
+            self.spawn_fix_for(&finding, "").await;
+            self.findings.insert(id, finding);
         }
     }
 
     async fn spawn_dialogue(&mut self) {
-        let id = SessionId("stage5_dialogue".to_string());
+        let id = SessionId(DIALOGUE_ID.to_string());
         let advance = Arc::clone(&self.advance_signal);
         let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             *advance.lock().expect_log("advance_signal poisoned") = Some(StageResult::Advance(6));
@@ -260,6 +365,96 @@ impl Stage5 {
             "[stage5] dialogue session created"
         );
     }
+
+    /// Relay every question the dialogue session has not seen yet.
+    async fn relay_questions(&mut self) {
+        for question in cleanup::unanswered_questions(&cleanup::questions_dir()) {
+            if !self.relayed.insert(question.finding_id.clone()) {
+                continue;
+            }
+            let id = &question.finding_id;
+            let text = format!(
+                "Fix session for finding '{id}' cannot decide and asks: {}\n\n\
+                 Put this to the user, then call provide_fix_info with \
+                 finding_id \"{id}\" and their answer.",
+                question.question
+            );
+            iskin_logger::log!(
+                iskin_logger::Level::Info,
+                "[stage5] relaying question for '{id}'"
+            );
+            self.notify_dialogue(text).await;
+            self.idle_reported = false;
+        }
+    }
+
+    /// Re-spawn the fix sessions whose questions the user has answered.
+    async fn resume_answered(&mut self) {
+        for question in cleanup::take_answered_questions(&cleanup::questions_dir()) {
+            let Some(answer) = question.answer.clone() else {
+                continue;
+            };
+            let id = question.finding_id.clone();
+            let context = format!(
+                "## The user's answer to your question\n\n\
+                 You asked: {}\n\n\
+                 The user decided: {answer}\n\n\
+                 Act on this. Do not ask the same thing again.",
+                question.question
+            );
+
+            if let Some(finding) = self.findings.get(&id).cloned() {
+                self.spawn_fix_for(&finding, &context).await;
+            } else if let Some(request) = self.requests.get(&id).cloned() {
+                self.spawn_request_for(&request, &context).await;
+            } else {
+                iskin_logger::log!(
+                    iskin_logger::Level::Warning,
+                    "[stage5] answered question '{id}' matches no finding or request"
+                );
+                continue;
+            }
+
+            self.relayed.remove(&id);
+            self.idle_reported = false;
+            iskin_logger::log!(
+                iskin_logger::Level::Info,
+                "[stage5] resumed fix for '{id}' (answer received)"
+            );
+        }
+    }
+
+    /// Spawn an impl session for every fix the user has asked for.
+    async fn spawn_new_requests(&mut self) {
+        for request in cleanup::take_new_requests(&cleanup::requests_dir()) {
+            self.spawn_request_for(&request, "").await;
+            iskin_logger::log!(
+                iskin_logger::Level::Info,
+                "[stage5] spawned user-requested fix '{}'",
+                request.request_id
+            );
+            self.requests.insert(request.request_id.clone(), request);
+            self.idle_reported = false;
+        }
+    }
+
+    /// Tell the dialogue session once when nothing is left to do.
+    async fn report_idle_if_settled(&mut self) {
+        if self.idle_reported
+            || self.fix_remaining.load(Ordering::SeqCst) != 0
+            || !cleanup::unanswered_questions(&cleanup::questions_dir()).is_empty()
+        {
+            return;
+        }
+        self.idle_reported = true;
+        self.notify_dialogue(
+            "All cleanup fixes are applied and no questions are open. Report the \
+             result to the user. If they want more changes, use request_fix; when \
+             they are satisfied, call advance_from_5_to_next_stage."
+                .to_string(),
+        )
+        .await;
+    }
 }
 
 impl Stage for Stage5 {
@@ -298,19 +493,17 @@ impl Stage for Stage5 {
                 }
             }
             Phase::Fixing => {
-                if !self.spawned {
-                    self.spawned = true;
-                    self.spawn_fixes().await;
-                    return StageResult::Running;
-                }
-                if self.fix_remaining.load(Ordering::SeqCst) == 0 {
-                    self.phase = Phase::UserReview;
-                    self.spawned = false;
-                    self.spawn_dialogue().await;
-                }
+                // The dialogue session goes up first: fix sessions may escalate
+                // immediately, and their questions need somewhere to land.
+                self.spawn_dialogue().await;
+                self.spawn_fixes().await;
+                self.phase = Phase::Interactive;
             }
-            Phase::UserReview => {
-                // Wait for the user to accept (advance_signal, checked above).
+            Phase::Interactive => {
+                self.relay_questions().await;
+                self.resume_answered().await;
+                self.spawn_new_requests().await;
+                self.report_idle_if_settled().await;
             }
         }
 

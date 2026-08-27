@@ -134,6 +134,12 @@ dialogue session (see below), which asks the user. When the answer comes back,
 the impl session resumes — either fixing as instructed, or skipping the finding
 if the user said to ignore it.
 
+This is enforced structurally, not by asking the prompt nicely: a
+medium-severity finding's fix session is spawned **without** `edit` and `write`
+tools. It can read code and ask, or report that nothing needs changing — it
+cannot guess at a change. The full toolset is granted only when the session is
+re-spawned with the user's answer.
+
 User decides: fix automatically / fix with specific instructions / ignore.
 
 ### The Dialogue Session
@@ -191,21 +197,32 @@ Rules:
 - Requests are recorded next to the findings (see below) so the audit trail
   covers work the reviewers never proposed.
 
-### Question Files
+### Question and Request Files
 
-Escalated questions and their answers are persisted so a restart loses nothing:
+Escalated questions, the user's answers, and user-requested fixes are persisted
+so a restart loses nothing:
 
 ```
 storage/state/plan/stage_5/
 ├── reports/            # N raw reviewer reports + master report
 ├── requests/
-│   └── {request_id}.json   # user-requested fix: { request, spawned_at }
+│   └── {request_id}.json   # { request_id, request, spawned? }
 └── questions/
-    └── {finding_id}.json   # { question, asked_at, answer? }
+    └── {finding_id}.json   # { finding_id, question, answer?, resumed? }
 ```
 
-A question with no `answer` field is still pending — after a restart the
-dialogue session re-presents it to the user.
+The flags are how the stage keeps its handovers exactly-once, while leaving the
+whole exchange on disk for audit:
+
+| File state | Meaning |
+|---|---|
+| no `answer` | question still open — the dialogue session presents it (again, after a restart) |
+| `answer`, no `resumed` | answered — the stage re-spawns the fix session with it, then sets `resumed` |
+| `answer` + `resumed` | already handed over — never replayed |
+| no `spawned` | new user request — the stage spawns an impl session, then sets `spawned` |
+
+A malformed or half-written sidecar is logged and skipped; it never takes the
+stage down.
 
 ### Complex Cases Requiring User Input
 

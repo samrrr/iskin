@@ -120,8 +120,10 @@ no intermediate representation. The files ARE the data model.
   (`⏳ queued`, `🔄 in progress`, `✅ done`, `❌ failed`, `ℹ️ need info`).
 - **stage_5** — Cleanup. Review reports in `reports/` subdirectory.
   Fixes are applied directly to the codebase. `questions/` holds fix-session
-  questions escalated to the user (a file with no `answer` field is still
-  pending); `requests/` records fixes the user asked for during the dialogue.
+  questions escalated to the user (`{ finding_id, question, answer?, resumed? }`
+  — no `answer` means still open, `resumed` means the answer has been handed
+  back); `requests/` records fixes the user asked for during the dialogue
+  (`{ request_id, request, spawned? }`).
 
 ### `storage/state/history/` — Archived Sessions & Plans
 
