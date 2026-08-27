@@ -1,15 +1,23 @@
 # IskIn Web UI (M2.8)
 
 Minimal browser chat client for the IskIn WebSocket API. Plain TypeScript —
-no frameworks, no bundlers. `tsc` compiles `src/main.ts` to `dist/main.js`,
-which `index.html` loads as an ES module.
+no frameworks, no bundlers. `tsc` compiles `src/main.ts`, and
+`crates/iskin_webui/build.rs` publishes the result **next to the built
+executable** as `target/<profile>/webui/`: `index.html` plus content-hashed
+`main.<hash>.js` and `style.<hash>.css`. The server serves that directory, so
+the binary and its UI travel together — copy the exe plus the `webui` folder
+and it works anywhere.
+
+Nothing is written into this source directory by a build. `npm run build` below
+is for local type-checking convenience only and drops its output in `dist/`
+(git-ignored, not served).
 
 ## Build
 
 ```bash
 cd webui
-npm install
-npm run build    # tsc → dist/main.js
+npm ci
+npm run build    # tsc → dist/main.js (local only; the real build publishes to target/)
 npm run check    # tsc --noEmit (type-check only)
 ```
 

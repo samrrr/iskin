@@ -11,6 +11,7 @@ use axum::Router;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tower_http::cors::{Any, CorsLayer};
@@ -195,19 +196,49 @@ fn build_stage(
 
 // ── Router ──────────────────────────────────────────────────────────────────
 
+/// Locate the Web UI bundle: `<directory of the running exe>/webui`.
+///
+/// `iskin_webui/build.rs` publishes it there, so the binary and its UI travel
+/// together -- copy the exe plus the `webui` folder and it works anywhere. The
+/// old scheme resolved `CARGO_MANIFEST_DIR` at compile time, which meant a
+/// binary moved off the build machine served nothing but 404s.
+///
+/// Test binaries live one level deeper (`target/<profile>/deps/`), so the
+/// parent directory is checked too.
+fn webui_dir() -> PathBuf {
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            iskin_logger::log!(
+                iskin_logger::Level::Error,
+                "[api] cannot locate the running executable ({error}) -- the Web UI will not be served"
+            );
+            return PathBuf::from("webui");
+        }
+    };
+    let exe_dir = exe.parent().unwrap_or(Path::new("."));
+
+    let candidates = [exe_dir.join("webui"), exe_dir.join("..").join("webui")];
+    for candidate in &candidates {
+        if candidate.join("index.html").is_file() {
+            return candidate.clone();
+        }
+    }
+
+    iskin_logger::log!(
+        iskin_logger::Level::Error,
+        "[api] Web UI bundle not found next to the executable ({}) -- \
+         rebuild, or copy the `webui` folder alongside the binary",
+        candidates[0].display()
+    );
+    candidates[0].clone()
+}
+
 pub fn build_router(state: AppState) -> Router {
-    let webui_dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect_log("CARGO_MANIFEST_DIR has no parent")
-        .parent()
-        .expect_log("workspace root has no parent")
-        .join("webui")
-        .join("dist");
-    // Serve the self-contained bundle in webui/dist/, produced by
-    // iskin_webui/build.rs: it runs `tsc`, content-hashes main.js/style.css,
-    // and writes a dist/index.html that references the hashed assets. The
-    // source webui/index.html references the un-hashed dist/main.js and would
-    // bypass cache-busting, so dist/ is what gets served.
+    // Serve the bundle published by iskin_webui/build.rs: it runs `tsc`,
+    // content-hashes main.js/style.css and writes an index.html that references
+    // the hashed names.
+    let webui_dist = webui_dir();
     let serve_dir = ServeDir::new(&webui_dist)
         .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
     let cors = CorsLayer::new()

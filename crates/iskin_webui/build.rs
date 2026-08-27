@@ -1,8 +1,33 @@
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
+
+/// Copy `src` over `dst` so a reader never sees a partial file.
+///
+/// The temp name carries the pid: two build-script runs (cargo runs this script
+/// more than once per build, and an IDE can run its own build in parallel)
+/// never share a temp file, and `rename` replaces the destination atomically.
+fn publish_file(src: &Path, dst: &Path) -> io::Result<()> {
+    let tmp = temp_path(dst);
+    std::fs::copy(src, &tmp)?;
+    std::fs::rename(&tmp, dst)
+}
+
+/// Same guarantee as [`publish_file`], for content generated in memory.
+fn publish_bytes(bytes: &[u8], dst: &Path) -> io::Result<()> {
+    let tmp = temp_path(dst);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dst)
+}
+
+fn temp_path(dst: &Path) -> PathBuf {
+    let name = dst
+        .file_name()
+        .map_or_else(|| "asset".to_string(), |n| n.to_string_lossy().into_owned());
+    dst.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `CARGO_MANIFEST_DIR` points at `crates/iskin_webui`; the webui assets
@@ -128,9 +153,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("webui: node not found ({error}) -- the Web UI is required").into());
     }
 
+    // Compile into OUT_DIR: it is private to this build-script run, so two runs
+    // never see each other's half-written output. Nothing outside is touched
+    // until the finished files are published below.
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?);
+    let staging = out_dir.join("webui");
+    std::fs::create_dir_all(&staging)?;
+
     // Run the TypeScript compiler directly via `node lib/tsc.js`, bypassing
     // the npm/npx shim and PATH resolution (which can hit a Windows Store
-    // `tsc.exe` stub that exits 0 without compiling anything).
+    // `tsc.exe` stub that exits 0 without compiling anything). `--outDir`
+    // overrides the `dist` from tsconfig.json.
     let tsc_js = webui
         .join("node_modules")
         .join("typescript")
@@ -141,6 +174,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .arg(&tsc_js)
         .arg("--project")
         .arg(&tsconfig)
+        .arg("--outDir")
+        .arg(&staging)
         .current_dir(&webui)
         .status()
         .map_err(|error| format!("webui: cannot run `{node_cmd} tsc.js`: {error}"))?;
@@ -152,70 +187,76 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    // tsc must have emitted the bundle; a silent exit-0 without dist/main.js
-    // means the compiler found no input files (tsconfig include/outDir).
-    // NOTE: this check is only trustworthy because the hashing step below
-    // *copies* main.js instead of moving it -- see the comment there.
-    let main_js = webui.join("dist").join("main.js");
+    // tsc must have emitted the bundle; a silent exit-0 without main.js means
+    // the compiler found no input files (tsconfig include/rootDir).
+    let main_js = staging.join("main.js");
     if !main_js.exists() {
         return Err(format!(
-            "webui: tsc did not emit {} -- check webui/tsconfig.json (include/outDir) and webui/src/",
+            "webui: tsc did not emit {} -- check webui/tsconfig.json (include/rootDir) and webui/src/",
             main_js.display()
         )
         .into());
     }
 
+    // Publish next to the executable: the binary then carries its Web UI with
+    // it instead of reading out of the source tree at runtime (see api.rs).
+    // OUT_DIR is `<target>/[<triple>/]<profile>/build/<pkg>-<hash>/out`, so the
+    // directory holding the exe is three levels up.
+    let exe_dir = out_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .ok_or("cannot derive the executable directory from OUT_DIR")?;
+    let publish_dir = exe_dir.join("webui");
+    std::fs::create_dir_all(&publish_dir)?;
+
     // Content-hash main.js and style.css.
     //
     // Everything below must be idempotent: cargo can run this script more than
     // once for the same build, and an IDE (rust-analyzer running `cargo check`)
-    // can run it concurrently with a manual `cargo build`. Two runs must be
-    // able to step through here in any order without breaking each other, so
-    // nothing here may *remove* a file another run still needs.
+    // can run it concurrently with a manual `cargo build`. Two runs hash the
+    // same sources, so they write identical bytes under identical names -- and
+    // every write lands atomically, so a browser mid-load never sees a torn
+    // file.
     let hash_file = |path: &Path| -> Result<String, Box<dyn std::error::Error>> {
         let mut content = Vec::new();
         std::fs::File::open(path)?.read_to_end(&mut content)?;
         Ok(hex::encode(&Sha256::digest(&content)[..4]))
     };
 
-    // Copy, never rename: `dist/main.js` is tsc's own output and the file the
-    // existence check above looks for. Renaming it away made every later run
-    // accuse tsc of not emitting anything.
     let js_hash = hash_file(&main_js)?;
-    let hashed_js = webui.join("dist").join(format!("main.{js_hash}.js"));
-    std::fs::copy(&main_js, &hashed_js)?;
+    let hashed_js = format!("main.{js_hash}.js");
+    publish_file(&main_js, &publish_dir.join(&hashed_js))?;
 
     let style_css = webui.join("style.css");
     let css_hash = hash_file(&style_css)?;
-    let hashed_css = webui.join("dist").join(format!("style.{css_hash}.css"));
-    std::fs::copy(&style_css, &hashed_css)?;
+    let hashed_css = format!("style.{css_hash}.css");
+    publish_file(&style_css, &publish_dir.join(&hashed_css))?;
 
-    // Remove hashed assets left by *previous* builds. Concurrent runs of this
-    // script hash the same sources, so they agree on which names are current
-    // and neither deletes what the other just wrote.
-    let current = [
-        format!("main.{js_hash}.js"),
-        format!("style.{css_hash}.css"),
-    ];
-    for entry in std::fs::read_dir(webui.join("dist"))? {
+    // index.html sits next to the assets now, so its references lose the
+    // `dist/` prefix and gain the content hashes.
+    let index_html = std::fs::read_to_string(webui.join("index.html"))?;
+    let hashed_index = index_html
+        .replace("style.css", &hashed_css)
+        .replace("dist/main.js", &hashed_js);
+    publish_bytes(hashed_index.as_bytes(), &publish_dir.join("index.html"))?;
+
+    // Remove assets left by *previous* builds, plus temp files from a build that
+    // was killed mid-publish. Concurrent runs agree on which names are current,
+    // so neither deletes what the other just wrote.
+    let current = [hashed_js, hashed_css];
+    for entry in std::fs::read_dir(&publish_dir)? {
         let dir_entry = entry?;
         let name = dir_entry.file_name().to_string_lossy().into_owned();
-        // `main.js` is not a hashed asset -- it is the compiler's output.
-        let is_hashed_asset =
-            (name.starts_with("main.") && name.ends_with(".js") && name != "main.js")
-                || (name.starts_with("style.") && name.ends_with(".css"));
-        if is_hashed_asset && !current.contains(&name) {
-            // Best-effort cleanup: a stale file left behind is harmless, and on
-            // Windows it may be locked by a browser still holding it open.
+        let is_asset = (name.starts_with("main.") && name.ends_with(".js"))
+            || (name.starts_with("style.") && name.ends_with(".css"));
+        let is_abandoned_temp = name.starts_with('.') && name.ends_with(".tmp");
+        if (is_asset && !current.contains(&name)) || is_abandoned_temp {
+            // Best-effort: a stale file left behind is harmless, and on Windows
+            // it may still be locked by a browser holding it open.
             std::fs::remove_file(dir_entry.path()).ok();
         }
     }
-
-    let index_html = std::fs::read_to_string(webui.join("index.html"))?;
-    let hashed_index = index_html
-        .replace("style.css", &format!("style.{css_hash}.css"))
-        .replace("dist/main.js", &format!("main.{js_hash}.js"));
-    std::fs::write(webui.join("dist").join("index.html"), hashed_index)?;
 
     Ok(())
 }
