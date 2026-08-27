@@ -154,6 +154,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // tsc must have emitted the bundle; a silent exit-0 without dist/main.js
     // means the compiler found no input files (tsconfig include/outDir).
+    // NOTE: this check is only trustworthy because the hashing step below
+    // *copies* main.js instead of moving it -- see the comment there.
     let main_js = webui.join("dist").join("main.js");
     if !main_js.exists() {
         return Err(format!(
@@ -164,30 +166,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Content-hash main.js and style.css.
+    //
+    // Everything below must be idempotent: cargo can run this script more than
+    // once for the same build, and an IDE (rust-analyzer running `cargo check`)
+    // can run it concurrently with a manual `cargo build`. Two runs must be
+    // able to step through here in any order without breaking each other, so
+    // nothing here may *remove* a file another run still needs.
     let hash_file = |path: &Path| -> Result<String, Box<dyn std::error::Error>> {
         let mut content = Vec::new();
         std::fs::File::open(path)?.read_to_end(&mut content)?;
         Ok(hex::encode(&Sha256::digest(&content)[..4]))
     };
 
+    // Copy, never rename: `dist/main.js` is tsc's own output and the file the
+    // existence check above looks for. Renaming it away made every later run
+    // accuse tsc of not emitting anything.
     let js_hash = hash_file(&main_js)?;
     let hashed_js = webui.join("dist").join(format!("main.{js_hash}.js"));
-    std::fs::rename(&main_js, &hashed_js)?;
+    std::fs::copy(&main_js, &hashed_js)?;
 
     let style_css = webui.join("style.css");
     let css_hash = hash_file(&style_css)?;
     let hashed_css = webui.join("dist").join(format!("style.{css_hash}.css"));
     std::fs::copy(&style_css, &hashed_css)?;
 
-    // Remove stale hashed style.css files from previous builds.
+    // Remove hashed assets left by *previous* builds. Concurrent runs of this
+    // script hash the same sources, so they agree on which names are current
+    // and neither deletes what the other just wrote.
+    let current = [
+        format!("main.{js_hash}.js"),
+        format!("style.{css_hash}.css"),
+    ];
     for entry in std::fs::read_dir(webui.join("dist"))? {
         let dir_entry = entry?;
         let name = dir_entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("style.")
-            && name.ends_with(".css")
-            && name != format!("style.{css_hash}.css")
-        {
-            // Best-effort cleanup: a stale file left behind is harmless.
+        // `main.js` is not a hashed asset -- it is the compiler's output.
+        let is_hashed_asset =
+            (name.starts_with("main.") && name.ends_with(".js") && name != "main.js")
+                || (name.starts_with("style.") && name.ends_with(".css"));
+        if is_hashed_asset && !current.contains(&name) {
+            // Best-effort cleanup: a stale file left behind is harmless, and on
+            // Windows it may be locked by a browser still holding it open.
             std::fs::remove_file(dir_entry.path()).ok();
         }
     }

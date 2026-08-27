@@ -206,8 +206,8 @@ pub fn build_router(state: AppState) -> Router {
     // Serve the self-contained bundle in webui/dist/, produced by
     // iskin_webui/build.rs: it runs `tsc`, content-hashes main.js/style.css,
     // and writes a dist/index.html that references the hashed assets. The
-    // source webui/index.html still points at the un-hashed dist/main.js,
-    // which build.rs renames away -- so serving webui/ would 404 on main.js.
+    // source webui/index.html references the un-hashed dist/main.js and would
+    // bypass cache-busting, so dist/ is what gets served.
     let serve_dir = ServeDir::new(&webui_dist)
         .fallback(ServeDir::new(&webui_dist).append_index_html_on_directories(true));
     let cors = CorsLayer::new()
