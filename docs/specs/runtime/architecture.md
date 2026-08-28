@@ -83,8 +83,8 @@ Crate names use underscores everywhere.
 |---|---|
 | `iskin_types` | Shared vocabulary: `LlmRequest`/`LlmResponse`/`LlmMessage`, `SessionState`, `StreamEvent`, tool types (`Tool`, `ToolRegistry`, `ToolHandler`); traits: `LlmCaller`, `Environment`. Zero IO, zero logic. |
 | `iskin_llm` | LLM caller: DeepSeek client, streamed (SSE) transport with reassembly, retry/timeout. Pure transport. |
-| `iskin_env` | Environment representative: files, system, installed programs. Read-only. |
-| `iskin_tools` | Action executor: read/write files, run commands. All mutations + safety policy live here. |
+| `iskin_env` | Path confinement for the file tools: resolves a path against a root and rejects anything that escapes it. Read-only observation helpers. |
+| `iskin_tools` | The LLM-facing tool catalog: one module per tool, definition + handler together. All world-mutating code lives in those handlers. |
 | `iskin_session` | Self-contained `Session` (data + runtime deps), one-shot runner, `SessionMode`, `Message`/`MessageVariant`, compaction, `SessionRegistry` |
 | `iskin_prompts` | System prompts: markdown templates embedded into the binary via `include_str!` (`crates/iskin_prompts/src/prompts/`) |
 | `iskin_config` | Configuration: reads `bin/folders-config.json`, resolves storage and workspace paths |
@@ -92,13 +92,15 @@ Crate names use underscores everywhere.
 | `iskin_core` | Assembler: orchestrator, session spawning, planning pipeline entry points |
 | `iskin` (bin) | Thin entry: config, CLI, starts `iskin_core` |
 
-**Boundary rule:** `iskin_env` observes, `iskin_tools` acts. `iskin_llm`
-doesn't know about project structure (transport only).
+**Boundary rule:** `iskin_tools` is the only crate that touches the world;
+`iskin_env` decides which paths it may touch. `iskin_llm` doesn't know about
+project structure (transport only).
 
 **Dependencies (strictly downward, no cycles):**
 - `iskin` → `iskin_core`
-- `iskin_core` → `iskin_env`, `iskin_tools`, `iskin_llm`, `iskin_session`, `iskin_prompts`
-- `iskin_env`, `iskin_tools` → `iskin_config`, `iskin_types`
+- `iskin_core` → `iskin_tools`, `iskin_session`, `iskin_prompts`, `iskin_config`, `iskin_types`
+- `iskin_tools` → `iskin_env`, `iskin_config`, `iskin_types`
+- `iskin_env` → `iskin_config`, `iskin_types`
 - `iskin_session` → `iskin_types`
 - `iskin_config` → `iskin_types`
 - `iskin_llm` → `iskin_types`

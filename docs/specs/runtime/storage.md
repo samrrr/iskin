@@ -81,7 +81,11 @@ plan/
 ├── stage_0/
 │   └── plan.md               ← free-form plan from user-LLM dialogue
 ├── stage_1/
-│   └── plan.md               ← selected strategy (strategy generation is in-memory)
+│   ├── 0_base_variants/      ← the three generators' raw strategies
+│   ├── 1_deduped/            ← after the dedup merge
+│   ├── 2_reviewed/           ← after the review/fix loop, with review sidecars
+│   ├── 3_ranked/             ← scored + ranked list
+│   └── plan.md               ← selected strategy (written by the dialogue session)
 ├── stage_2/
 │   ├── plan.md               ← overview + index table of all items with 3-char IDs
 │   ├── a3k.md                ← item: update token validation
@@ -89,11 +93,15 @@ plan/
 │   ├── xq2.md                ← item: update middleware for new tokens
 │   ├── tst.md                ← item: testing (system-appended)
 │   ├── rev.md                ← item: review (system-appended)
-│   └── fix.md                ← item: fix (system-appended)
+│   ├── fix.md                ← item: fix (system-appended)
+│   └── plan.review.json      ← review verdict sidecar (rewritten each round)
 ├── stage_3/
-│   └── (same directory as stage_2 — verified plan)
+│   ├── plan.md + <id>.md     ← the stage_2 plan, copied here as the verified plan
+│   └── verification/         ← per-item verdicts: {item_id}.json
 ├── stage_4/
-│   └── plan.md               ← index with execution status column added
+│   ├── plan.md + <id>.md     ← the stage_3 plan, copied here with a Status column
+│   ├── results/              ← per-item impl results: {item_id}.json
+│   └── answers/              ← user answers to `need info` items: {item_id}.json
 └── stage_5/
     ├── reports/              ← cleanup review reports (JSON), no plan files
     ├── requests/             ← user-requested fixes: {request_id}.json
@@ -101,9 +109,10 @@ plan/
 ```
 
 - **stage_0** — Free-form dialogue. One `plan.md`, no structure requirements.
-- **stage_1** — Strategy selection. One `plan.md` with the user-chosen strategy.
-  The 3-parallel strategy generation and review loop produce output in-memory;
-  only the final selected plan lands on disk.
+- **stage_1** — Strategy selection. Every phase lands on disk in a numbered
+  subdirectory (`0_base_variants` → `1_deduped` → `2_reviewed` → `3_ranked`),
+  so a run can be inspected after the fact; the dialogue session writes the
+  chosen strategy to `plan.md`.
 - **stage_2** — Code-level refinement. A **directory**: `plan.md` index
   with a table of items, plus one `.md` file per item. Each item file
   is named with a **3-character random code** (lowercase letters + digits),
@@ -114,10 +123,15 @@ plan/
 on disk. The user can open any file in their editor, modify it, and save —
 the agent reads the updated file on the next step. No serialisation format,
 no intermediate representation. The files ARE the data model.
-- **stage_3** — Verification. Same directory structure as stage_2.
-  Items are verified against actual code on disk.
-- **stage_4** — Execution. `plan.md` gains a `Status` column
-  (`⏳ queued`, `🔄 in progress`, `✅ done`, `❌ failed`, `ℹ️ need info`).
+- **stage_3** — Verification. Stage 3 copies the stage_2 plan here first, so
+  `stage_3/` is the self-contained verified plan that Stage 4 consumes; each
+  item's verdict (`ok` / `needs_changes` / `impossible`) lands in
+  `verification/{item_id}.json`.
+- **stage_4** — Execution. The stage_3 plan is copied here and `plan.md` gains a
+  `Status` column (`⏳ queued`, `🔄 in progress`, `✅ done`, `❌ failed`,
+  `ℹ️ need info`). Each impl session writes `results/{item_id}.json`
+  (`{ status, summary, question? }`); a user answer to a `need info` item is
+  recorded as `answers/{item_id}.json`, which re-queues the item.
 - **stage_5** — Cleanup. Review reports in `reports/` subdirectory.
   Fixes are applied directly to the codebase. `questions/` holds fix-session
   questions escalated to the user (`{ finding_id, question, answer?, resumed? }`

@@ -21,15 +21,6 @@ impl ToolRegistry {
         }
     }
 
-    /// Create a registry pre-populated with the tools permitted for `kind`.
-    ///
-    /// The availability matrix (see `tools.md` §3.2):
-    ///
-    /// | SessionKind    | Tools                                                        |
-    /// |----------------|--------------------------------------------------------------|
-    /// | `Conversation` | `report_to_main`                                             |
-    /// | `Main`         | `send_message`, `create_plan`, `spawn_impl`, `sleep`         |
-    /// | `Impl`         | `read`, `write`, `edit`, `delete`, `run_command`, `report_to_main` |
     /// Add a tool to the registry. If a tool with the same name already
     /// exists, it is replaced.
     pub fn register(&mut self, tool: Tool) {

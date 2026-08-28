@@ -138,48 +138,74 @@ a mistyped path from destroying something outside the project.
 | `delete` | `path: String (required)` | Delete a file. Fails if file doesn't exist. Confined (§3.0). |
 | `run_command` | `command: String (required)` | Execute a shell command. Use `cd /path && command` to change directory. Returns at most 5000 chars of stdout. Refuses when `allow_shell_commands` is `false` in `api.json` (default `true`). |
 
-**Conversation session tools** (Stage 0 dialogue):
+**Stage terminal tools** — one per phase; each ends its session:
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_user` | `message: String (required)`, `wait: Boolean (required)` | Send a message to the user. `wait=true` → wait for reply. `wait=false` → continue working. |
-| `advance_from_0_to_next_stage` | *(none)* | Transition from Stage 0 to Stage 1. Verifies plan.md exists before advancing. |
+| `advance_from_0_to_next_stage` … `advance_from_5_to_next_stage` | *(none)* | Move the pipeline to the next stage. Called by that stage's dialogue session when the user is satisfied. |
+| `strategy_generation_complete` | *(none)* | Stage 1 generator: strategies are written. Validates the output directory first. |
+| `expand_complete`, `concretize_complete`, `review_complete`, `fix_complete` | *(none)* | Stage 2 phases. Each validates the plan directory (or the review sidecar) before completing. |
+| `verification_complete` | *(none)* | Stage 3: the per-item verdict file is written and parseable. |
+| `implementation_complete` | *(none)* | Stage 4 impl session: the item's result file is written. |
+| `cleanup_review_complete`, `cleanup_merge_complete`, `cleanup_fix_complete` | *(none)* | Stage 5 phases. |
 
-**Implementation session tools:**
+All of them are built from one generic factory (`completion::definition`) that
+takes a name, a description and a validation closure: the session cannot finish
+by claiming success — the files have to be on disk. `strategy_generation_complete`
+and `verification_complete` keep their own modules for stage-specific checks.
+
+**Escalation tools** — non-terminal, used to involve the user:
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `report_to_user` | `message: String (required)`, `wait: Boolean (required)` | Same as conversation session. |
-| `implementation_complete` | *(none)* | Signal that implementation work is finished. |
-
-**Main orchestrator session tools:**
-
-| Tool | Arguments | Description |
-|------|-----------|-------------|
-| `report_to_main` | `kind_or_status: String (required)`, `text: String (required)` | **[Action]** Send a report to the orchestrator. `kind_or_status` = `"solved"`, `"failed"`, or `"need_info"`. |
-| `send_message` | `target: String (required)`, `text: String (required)` | Send a message to another session. |
-| `create_plan` | `goal: String (required)` | Create a goal plan. |
-| `spawn_impl` | `goal: String (required)`, `files: Json (optional)` | Spawn an implementation sub-agent with an optional list of file paths. |
-| `sleep` | `seconds: Integer (required)` | Pause execution for N seconds. |
-| `sessions_list` | *(none)* | **[Planned]** List all active sessions in the registry. |
+| `need_info` | `finding_id: String (required)`, `question: String (required)` | Stage 5 fix session: ask instead of guessing. Terminal — the session is re-spawned with the answer. |
+| `provide_fix_info` | `finding_id: String (required)`, `answer: String (required)` | Stage 5 dialogue: record the user's answer for a fix session. |
+| `request_fix` | `request: String (required)` | Stage 5 dialogue: record a user-requested change; the stage spawns an impl session for it. |
+| `provide_item_info` | `item_id: String (required)`, `answer: String (required)` | Stage 4 orchestrator: record the user's answer, re-queueing a `need info` item. |
 
 ### 3.2 Tool Availability
 
-```
-base_toolset()           → [read, write, edit, delete, run_command]
+One toolset per session kind, all assembled in `iskin_core::tools`:
 
-conversation_toolset()   → base + [report_to_user, advance_from_0_to_next_stage]
-impl_toolset()           → base + [report_to_user, implementation_complete]
-main_toolset()           → [send_message, create_plan, spawn_impl, sleep]
-                           + [report_to_main] (Action, future: promote to Tool)
-                           + [sessions_list] (planned)
 ```
+base_toolset()               → [read, write, edit, delete, run_command]
+conversation_toolset()       → base + [advance_from_0_to_next_stage]
+
+strategy_generation_toolset()→ [read, write, run_command, strategy_generation_complete]
+stage1_dialogue_toolset()    → base + [advance_from_1_to_next_stage]
+
+stage2_expand_toolset()      → base + [expand_complete]
+stage2_concretize_toolset()  → base + [concretize_complete]
+stage2_review_toolset()      → [read, write, run_command, review_complete]
+stage2_fix_toolset()         → base + [fix_complete]
+stage2_dialogue_toolset()    → base + [advance_from_2_to_next_stage]
+
+verification_toolset()       → [read, write, run_command, verification_complete]
+stage3_dialogue_toolset()    → base + [advance_from_3_to_next_stage]
+
+impl_toolset()               → base + [implementation_complete]
+stage4_orchestrator_toolset()→ base + [provide_item_info, advance_from_4_to_next_stage]
+
+cleanup_review_toolset()     → [read, write, run_command, cleanup_review_complete]
+cleanup_merge_toolset()      → [read, write, run_command, cleanup_merge_complete]
+cleanup_fix_toolset()        → [read, write, edit, run_command, need_info, cleanup_fix_complete]
+cleanup_escalate_toolset()   → [read, run_command, need_info, cleanup_fix_complete]
+stage5_dialogue_toolset()    → [read, run_command, provide_fix_info, request_fix,
+                                advance_from_5_to_next_stage]
+```
+
+`run_command` is in **every** toolset: it is the only way to explore the
+filesystem (there is no list/glob/grep tool), so a session without it can only
+read paths it already knows. A test over every toolset enforces this.
+
+`cleanup_escalate_toolset` and `stage5_dialogue_toolset` deliberately omit
+`edit`/`write`/`delete` — they ask or delegate instead of changing code. A shell
+can still write, so that is a visible intent, not a hard guarantee.
 
 Each tool lives in its own file under `iskin_tools/src/tools/` —
-`definition() -> Tool` and handler side by side.
-
-The stage code sets the tool set at session creation time. `Session.resolved_tools`
-stores the formatted tool list so WebUI and LLM see the same definitions.
+`definition() -> Tool` and handler side by side. The stage code picks the toolset
+at session creation time and hands it to the session; tool definitions reach the
+LLM through the API `tools` array, never through the prompt text.
 
 ### 3.3 Tool Execution Flow
 

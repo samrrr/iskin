@@ -29,7 +29,7 @@ Examples:
 ## Type 2 — Integration tests (no LLM)
 
 ```bash
-cargo test -p iskin_executable -p iskin_logger
+cargo test -p integration-test -p iskin_session -p iskin_tools
 ```
 
 Starts the real `iskin` binary, connects via WebSocket, and verifies:
@@ -42,9 +42,20 @@ Uses a mock HTTP server to simulate the DeepSeek API when needed
 (`mock_stage0_flow.rs`). No real API tokens consumed.
 
 Examples:
-- `smoke_test.rs` — binary starts, dialogue session created
-- `port_conflict.rs` — occupied port → immediate failure
-- `mock_stage0_flow.rs` — full 3-turn dialogue with mock LLM
+- `integration-test/smoke_test.rs` — binary starts, dialogue session created
+- `integration-test/port_conflict.rs` — occupied port → immediate failure
+- `integration-test/mock_stage0_flow.rs` — full 3-turn dialogue with mock LLM
+  (the mock speaks SSE, because the client always streams)
+- `integration-test/logger_integration.rs` — per-run log file
+- `iskin_session/runner.rs` — one-shot runner: idle sessions stay quiet,
+  `send_message` spawns exactly one runner, terminal tools fire `on_complete`
+- `iskin_session/persist.rs`, `thinking.rs` — transcript persistence, reasoning
+- `iskin_tools/confinement.rs` — the file tools accept workspace/storage paths
+  and refuse escapes
+
+**Note:** `mock_stage0_flow.rs` and `smoke_test.rs` spawn `target/debug/iskin`.
+`cargo test` does not rebuild it, so run `cargo build` first (this is what
+`scripts/check.sh` does) — a stale binary fails in confusing ways.
 
 ## Type 3 — Integration tests (with LLM)
 
@@ -67,7 +78,7 @@ Examples:
 | Type | Command | Needs key | CI |
 |---|---|---|---|
 | 1 — Unit | `cargo test --lib` | No | ✅ |
-| 2 — Integration (no LLM) | `cargo test -p iskin_executable -p iskin_logger` | No | ✅ |
+| 2 — Integration (no LLM) | `cargo test -p integration-test -p iskin_session -p iskin_tools` | No | ✅ |
 | 3 — Integration (LLM) | `cargo test -p integration-test-with-llm -- --ignored` | Yes | ❌ |
 
 ## Batch files (Windows)
