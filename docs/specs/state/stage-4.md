@@ -172,6 +172,12 @@ action — it is handled by the system-level stage switch (see
 
 ### Pausing / Resuming
 
+> **Not implemented yet.** This section describes the intended design, not
+> current behaviour. Today a restart does not restore sessions at all: nothing
+> in production calls `SessionRegistry::load_from_disk`, and `init_plan_dir`
+> rewrites `plan.md` on startup, resetting every status to `⏳ queued`. See
+> [M5.0](../../process/m5.md#m50--saveload-make-a-restart-survivable).
+
 Since the orchestrator is a self-contained session, pausing is trivial:
 - The session is persisted to disk after every step
 - If the gateway restarts, the session is loaded from disk
@@ -192,4 +198,4 @@ Since the orchestrator is a self-contained session, pausing is trivial:
 | Plan tracking | None | plan.md index with status column |
 | User during execution | No interaction | Full interaction between items |
 | Retry | Manual | Natural-language user interaction |
-| Resume after restart | No | Yes — plan index tracks progress |
+| Resume after restart | No | Planned — M5.0 (plan index tracks progress) |
