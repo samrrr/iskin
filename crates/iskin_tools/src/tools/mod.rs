@@ -16,6 +16,7 @@ pub mod edit;
 pub mod implementation_complete;
 pub mod need_info;
 mod noop;
+mod paths;
 pub mod provide_fix_info;
 pub mod provide_item_info;
 pub mod read;

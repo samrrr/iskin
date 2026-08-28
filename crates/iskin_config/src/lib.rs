@@ -47,6 +47,12 @@ pub fn set_workspace_path(path: PathBuf) {
         .expect_log("iskin_config::set_workspace_path called more than once");
 }
 
+/// Set workspace path if not already set. Returns true if newly set.
+/// For tests that can't control initialization order.
+pub fn try_set_workspace_path(path: PathBuf) -> bool {
+    WORKSPACE_PATH.set(path).is_ok()
+}
+
 /// Access the storage path. Panics if not set.
 pub fn storage_path() -> &'static PathBuf {
     STORAGE_PATH

@@ -46,8 +46,9 @@ struct ReadHandler;
 #[async_trait]
 impl ToolHandler for ReadHandler {
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
-        let path = args["path"].as_str().ok_or("path is required")?;
-        let content = tokio::fs::read_to_string(path)
+        let path_str = args["path"].as_str().ok_or("path is required")?;
+        let path = super::paths::resolve(path_str)?;
+        let content = tokio::fs::read_to_string(&path)
             .await
             .map_err(|e| e.to_string())?;
 

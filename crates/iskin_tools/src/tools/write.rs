@@ -43,15 +43,16 @@ impl ToolHandler for WriteHandler {
             .get("overwrite")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if !overwrite && std::path::Path::new(path_str).exists() {
+        let path = super::paths::resolve(path_str)?;
+        if !overwrite && path.exists() {
             return Err("file exists and overwrite is false".into());
         }
-        if let Some(parent) = std::path::Path::new(path_str).parent() {
+        if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        tokio::fs::write(path_str, content)
+        tokio::fs::write(&path, content)
             .await
             .map_err(|e| e.to_string())?;
         Ok(ToolOutput::new(format!(

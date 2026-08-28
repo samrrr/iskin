@@ -112,16 +112,30 @@ The model sees this in its next `messages` and self-corrects.
 
 ## 3. Tool Registry
 
+### 3.0 Path confinement
+
+`read`, `write`, `edit` and `delete` resolve every path through
+`iskin_env::Env::resolve_safe` before touching the disk: symlinks and `..` are
+collapsed, then the result must sit inside an allowed root. Two roots are
+allowed — the **workspace** (project code) and **storage** (IskIn's own plans,
+verdicts and reports, which every stage reads and writes). Relative paths
+resolve against the workspace; absolute paths pass only if they land inside a
+root. Anything else fails with `path '...' is outside the allowed roots`.
+
+This bounds accidents, not a determined session: `run_command` runs `sh -c`
+unconfined, so a shell can still reach anywhere. Confining the file tools stops
+a mistyped path from destroying something outside the project.
+
 ### 3.1 Master Tool List
 
 **Base tools** — available to every session:
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `read` | `path: String (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Returns at most 5000 chars. Use offset/limit to paginate. Truncated output shows total char count. |
-| `write` | `path: String (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write content to a file. Creates parent directories. Fails if file exists and overwrite is false. |
-| `edit` | `path: String (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements. Each `old_text` must be unique. Fails if not found or ambiguous. |
-| `delete` | `path: String (required)` | Delete a file. Fails if file doesn't exist. |
+| `read` | `path: String (required)`, `offset: Integer (optional)`, `limit: Integer (optional)` | Read a file. Returns at most 5000 chars. Use offset/limit to paginate. Truncated output shows total char count. Confined to the workspace/storage roots (§3.0). |
+| `write` | `path: String (required)`, `content: String (required)`, `overwrite: Boolean (optional, default false)` | Write content to a file. Creates parent directories. Fails if file exists and overwrite is false. Confined (§3.0). |
+| `edit` | `path: String (required)`, `edits: [{old_text: String, new_text: String}] (required)` | Targeted text replacements. Each `old_text` must be unique. Fails if not found or ambiguous. Confined (§3.0). |
+| `delete` | `path: String (required)` | Delete a file. Fails if file doesn't exist. Confined (§3.0). |
 | `run_command` | `command: String (required)` | Execute a shell command. Use `cd /path && command` to change directory. Returns at most 5000 chars of stdout. Refuses when `allow_shell_commands` is `false` in `api.json` (default `true`). |
 
 **Conversation session tools** (Stage 0 dialogue):

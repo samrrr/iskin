@@ -23,10 +23,11 @@ struct DeleteHandler;
 #[async_trait]
 impl ToolHandler for DeleteHandler {
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
-        let path = args["path"].as_str().ok_or("path is required")?;
-        tokio::fs::remove_file(path)
+        let path_str = args["path"].as_str().ok_or("path is required")?;
+        let path = super::paths::resolve(path_str)?;
+        tokio::fs::remove_file(&path)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(ToolOutput::new(format!("deleted {path}")))
+        Ok(ToolOutput::new(format!("deleted {path_str}")))
     }
 }

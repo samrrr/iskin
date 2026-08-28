@@ -32,9 +32,10 @@ struct EditHandler;
 #[async_trait]
 impl ToolHandler for EditHandler {
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, String> {
-        let path = args["path"].as_str().ok_or("path is required")?;
+        let path_str = args["path"].as_str().ok_or("path is required")?;
         let edits = args["edits"].as_array().ok_or("edits must be an array")?;
-        let mut content = tokio::fs::read_to_string(path)
+        let path = super::paths::resolve(path_str)?;
+        let mut content = tokio::fs::read_to_string(&path)
             .await
             .map_err(|e| e.to_string())?;
         for edit in edits {
@@ -46,7 +47,7 @@ impl ToolHandler for EditHandler {
                 return Err(format!("old_text not found: {old}"));
             }
         }
-        tokio::fs::write(path, &content)
+        tokio::fs::write(&path, &content)
             .await
             .map_err(|e| e.to_string())?;
         Ok(ToolOutput::new("file edited"))
