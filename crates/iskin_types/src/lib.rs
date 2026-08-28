@@ -3,7 +3,6 @@
 //! Types and traits used by more than one crate live here. Zero IO, zero logic.
 //! Rule: one canonical import path per type.
 
-pub mod action;
 pub mod config;
 pub mod env;
 pub mod goal;
@@ -12,8 +11,7 @@ pub mod stream;
 pub mod tool;
 pub mod traits;
 
-pub use action::{Action, ActionResult, ActionTier};
-pub use config::{FoldersConfig, LayerSettings, Limits, ThinkingLevel};
+pub use config::{FoldersConfig, LayerSettings, ThinkingLevel};
 pub use env::{FileEntry, FileMetadata};
 pub use goal::{Goal, GoalId};
 pub use pinned::PinnedContext;

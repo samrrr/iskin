@@ -10,17 +10,15 @@
 
 use iskin::api;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
 use iskin_core::orchestrator::OrchestratorComponents;
-use iskin_env::Env;
 use iskin_llm::DeepSeekClient;
-use iskin_tools::ToolExecutorImpl;
-use iskin_types::config::{LayerSettings, Limits, ThinkingLevel};
-use iskin_types::traits::{IskinError, LlmCaller, ToolExecutor};
+use iskin_types::config::{LayerSettings, ThinkingLevel};
+use iskin_types::traits::{IskinError, LlmCaller};
 
 /// Directory (under the storage path) holding the per-run log files. Each
 /// process run writes its own timestamped file inside this directory.
@@ -236,7 +234,6 @@ async fn main() {
 
     let components = match build_orchestrator_components(
         &user_config,
-        &storage_path,
         &workspace_path,
         cli.llm_base_url.as_deref(),
     ) {
@@ -372,16 +369,13 @@ fn make_llm(
 }
 
 // ── Demo pipeline ────────────────────────────────────────────────────────
-/// Build [`OrchestratorComponents`] for the server mode. Creates all
-/// sub-components: Env, three LLM callers (Impl, Planner,
-/// Decomposer), ToolExecutorImpl, Planner, IntentDecomposer.
+/// Build [`OrchestratorComponents`] for the server mode: the LLM caller the
+/// stage machine hands to every session, plus the model name.
 ///
-/// Directories are created if they don't exist. Cache lives
-/// under `data_dir`; prompts under `config_dir`; file operations are
-/// sandboxed to `project_dir`.
+/// Also enters the workspace directory, so tools that take relative paths
+/// resolve against the project rather than the launch directory.
 fn build_orchestrator_components(
     user_config: &UserConfig,
-    storage_path: &std::path::Path,
     workspace_path: &std::path::Path,
     llm_base_url: Option<&str>,
 ) -> Result<OrchestratorComponents, IskinError> {
@@ -400,7 +394,6 @@ fn build_orchestrator_components(
         thinking: ThinkingLevel::High,
         temperature: 0.4,
     });
-    let limits = Arc::new(Limits::test_default());
 
     // Shared channel for API interaction logs → Web UI.
     let (log_tx, _log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -414,17 +407,12 @@ fn build_orchestrator_components(
         llm_base_url,
     )?;
 
-    // Tool executor -- all world-mutating code and its safety policy.
     std::env::set_current_dir(workspace_path).map_err(|error| {
         IskinError::Env(format!(
             "cannot enter workspace directory '{}': {error}",
             workspace_path.display()
         ))
     })?;
-    let env = Env::new_default();
-    let tool_executor: Arc<Mutex<Box<dyn ToolExecutor + Send>>> = Arc::new(Mutex::new(Box::new(
-        ToolExecutorImpl::new(Box::new(env), user_config.allow_shell_commands),
-    )));
 
     // Stage 0 creates the dialogue session -- no need to pre-seed
     // conversation/main sessions.
@@ -432,9 +420,6 @@ fn build_orchestrator_components(
     Ok(OrchestratorComponents {
         llm_caller,
         model: user_config.model.clone(),
-        tool_executor,
-        limits,
-        data_dir: storage_path.to_path_buf(),
     })
 }
 

@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use crate::action::{Action, ActionResult};
 use crate::config::ThinkingLevel;
 use crate::env::{FileEntry, FileMetadata};
 
@@ -263,9 +262,4 @@ pub trait Environment {
 
     /// The workspace root directory.
     fn workspace_root(&self) -> &PathBuf;
-}
-
-/// Action executor. Implemented by `iskin_tools`. All mutations go through here.
-pub trait ToolExecutor {
-    fn execute(&mut self, action: &Action) -> Result<ActionResult, IskinError>;
 }

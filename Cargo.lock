@@ -810,10 +810,8 @@ dependencies = [
  "iskin",
  "iskin_config",
  "iskin_core",
- "iskin_env",
  "iskin_llm",
  "iskin_logger",
- "iskin_tools",
  "iskin_types",
  "iskin_webui",
  "serde",
@@ -873,7 +871,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "iskin_config",
- "iskin_env",
  "iskin_logger",
  "iskin_types",
  "serde_json",
