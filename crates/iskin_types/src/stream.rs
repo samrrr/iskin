@@ -1,6 +1,6 @@
-//! Stream model -- the vocabulary of the three-session architecture.
+//! Stream model -- session vocabulary shared with the Web UI transport.
 //!
-//! See `docs/concepts/stream-model.md`.
+//! See `docs/concepts/session-model.md`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

@@ -10,19 +10,16 @@ pub mod advance_from_3_to_next_stage;
 pub mod advance_from_4_to_next_stage;
 pub mod advance_from_5_to_next_stage;
 pub mod completion;
-pub mod create_plan;
 pub mod delete;
 pub mod edit;
 pub mod implementation_complete;
 pub mod need_info;
-mod noop;
 mod paths;
 pub mod provide_fix_info;
 pub mod provide_item_info;
 pub mod read;
 pub mod request_fix;
 pub mod run_command;
-pub mod spawn_impl;
 pub mod strategy_generation_complete;
 pub mod verification_complete;
 pub mod write;
@@ -52,7 +49,6 @@ pub fn conversation_toolset() -> ToolRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iskin_types::ToolHandler;
 
     #[test]
     fn conversation_has_advance() {
@@ -96,12 +92,33 @@ mod tests {
         }
     }
 
+    /// A non-terminal tool must not end its session: only the stage's
+    /// completion tool sets `should_stop`. Checked on a real tool doing real
+    /// work, since the flag comes from execution, not from the definition.
     #[test]
     fn normal_tools_do_not_signal_should_stop() {
+        // The file tools are confined to the configured roots, and other tests
+        // in this binary may have already claimed them -- put the fixture
+        // wherever this process is actually allowed to read.
+        let fallback = tempfile::TempDir::with_prefix("tools_should_stop").expect("tempdir");
+        let root = iskin_config::try_workspace_path()
+            .or_else(iskin_config::try_storage_path)
+            .cloned()
+            .unwrap_or_else(|| fallback.path().to_path_buf());
+        let file = root.join("should_stop_fixture.md");
+        std::fs::write(&file, "content").expect("write fixture");
+
         let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
         let out = rt
-            .block_on(super::noop::NoopHandler.execute(serde_json::json!({})))
-            .expect("noop should succeed");
-        assert!(!out.should_stop, "noop must not be terminal");
+            .block_on(
+                read::definition()
+                    .handler
+                    .execute(serde_json::json!({"path": file.display().to_string()})),
+            )
+            .expect("read should succeed");
+        assert_eq!(out.message, "content");
+        assert!(!out.should_stop, "read must not be terminal");
+
+        let _ = std::fs::remove_file(&file);
     }
 }
