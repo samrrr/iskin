@@ -1,45 +1,14 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>IskIn Chat</title>
-<link rel="stylesheet" href="style.css" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IskIn</title>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header>
-    <h1>IskIn</h1>
-    <button id="tab-stage" type="button">Stage</button>
-    <button id="tab-sessions" class="active" type="button">Sessions</button>
-    <span id="connection-dot" title="connecting"></span>
-    <label for="api-base">WS</label>
-    <input id="api-base" type="text" spellcheck="false" />
-  </header>
-  <div id="status-line" role="alert">
-    <span id="status-text"></span>
-    <button id="status-dismiss" type="button">Dismiss</button>
-  </div>
-  <div id="layout">
-    <div id="stage-panel" style="display:none; flex:1; padding:16px; flex-direction:column; gap:12px;">
-      <div id="stage-info" style="font-size:18px; font-weight:bold;">Stage 0</div>
-      <div id="stage-switch" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
-      <div id="stage-sessions" style="display:flex; flex-direction:column; gap:4px;"></div>
-    </div>
-    <div id="sessions-panel" style="display:flex; flex:1; min-height:0;">
-      <nav id="stream-list" aria-label="Streams"></nav>
-      <div id="content-area">
-        <div id="content-header">
-          <button id="tab-live" class="active" type="button">Live</button>
-          <button id="tab-transcript" type="button">Transcript</button>
-          <button id="tab-info" type="button">Info</button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <footer>
-    <input id="message-input" type="text" placeholder="Type a message…" autocomplete="off" autofocus />
-    <button id="send-button" type="button">Send</button>
-  </footer>
+  <!-- Everything below is rendered by React from src/ui.tsx. -->
+  <div id="root"></div>
   <script type="module" src="dist/main.js"></script>
 </body>
 </html>

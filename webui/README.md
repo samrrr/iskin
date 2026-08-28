@@ -1,24 +1,44 @@
 # IskIn Web UI (M2.8)
 
-Minimal browser chat client for the IskIn WebSocket API. Plain TypeScript —
-no frameworks, no bundlers. `tsc` compiles `src/main.ts`, and
-`crates/iskin_webui/build.rs` publishes the result **next to the built
-executable** as `target/<profile>/webui/`: `index.html` plus content-hashed
-`main.<hash>.js` and `style.<hash>.css`. The server serves that directory, so
-the binary and its UI travel together — copy the exe plus the `webui` folder
-and it works anywhere.
+Browser chat client for the IskIn WebSocket API. React 19 + TypeScript, bundled
+by esbuild.
 
-Nothing is written into this source directory by a build. `npm run build` below
-is for local type-checking convenience only and drops its output in `dist/`
-(git-ignored, not served).
+`crates/iskin_webui/build.rs` drives the whole build and publishes the result
+**next to the built executable** as `target/<profile>/webui/`: `index.html` plus
+content-hashed `main.<hash>.js` and `style.<hash>.css`. The server serves that
+directory, so the binary and its UI travel together — copy the exe plus the
+`webui` folder and it works anywhere.
+
+Two tools, two jobs: `tsc --noEmit` type-checks (esbuild strips types without
+checking them), esbuild bundles. React ships CJS only — no ESM, no UMD — so a
+bundler is not optional here, and `--define:process.env.NODE_ENV` is mandatory
+because React's entry point branches on it.
+
+Nothing is written into this source directory by a build.
+
+## Layout
+
+```
+src/
+├── protocol.ts   # wire types, mirrors docs/specs/api/api-contract.md
+├── store.ts      # state + WebSocket + polling. No DOM, no React.
+├── ui.tsx        # components; every value comes from the store
+└── main.tsx      # mount, then connect
+```
+
+The store publishes immutable snapshots and only publishes when something
+actually changed, so a 2-second poll that brings identical data re-renders
+nothing. React reconciliation is what keeps text selection, hover state and
+scroll position alive across polls — the hand-written DOM rebuild it replaced
+dropped all three every two seconds.
 
 ## Build
 
 ```bash
 cd webui
-npm ci
-npm run build    # tsc → dist/main.js (local only; the real build publishes to target/)
-npm run check    # tsc --noEmit (type-check only)
+npm ci --include=dev   # --include=dev matters: NODE_ENV=production makes npm prune devDeps
+npm run check          # tsc --noEmit
+npm run build          # esbuild → dist/main.js (local only; the real build publishes to target/)
 ```
 
 ## Run

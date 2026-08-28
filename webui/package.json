@@ -4,10 +4,15 @@
   "private": true,
   "description": "Minimal browser chat UI for the IskIn HTTP API (M2.8)",
   "scripts": {
-    "build": "tsc",
+    "build": "esbuild src/main.tsx --bundle --format=esm --target=es2020 --minify --outfile=dist/main.js",
     "check": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
+    "esbuild": "^0.28.2",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "typescript": "^5.9.3"
   }
 }

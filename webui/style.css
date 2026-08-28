@@ -100,18 +100,38 @@
     border-right: 1px solid var(--border);
     padding: 6px 0;
   }
-  #stream-list {
-    width: 250px;
-    flex-shrink: 0;
-    overflow-y: auto;
-    background: var(--panel);
-    border-right: 1px solid var(--border);
-    padding: 6px 0;
-  }
 
   /* ── Stage panel ── */
+  /* These lived as inline styles on the markup until React took over the DOM;
+     the panel is hidden by default and shown by the `visible` class. */
+  #stage-panel {
+    display: none;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    overflow-y: auto;
+  }
   #stage-panel.visible { display: flex !important; }
-  #sessions-panel { display: flex; }
+  #stage-info {
+    font-size: 18px;
+    font-weight: bold;
+  }
+  #stage-switch {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  #stage-sessions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  #sessions-panel {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
   #sessions-panel.hidden { display: none !important; }
 
   .stage-session-row {

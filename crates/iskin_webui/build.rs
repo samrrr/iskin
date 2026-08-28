@@ -44,10 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        webui.join("src/main.ts").display()
-    );
+    println!("cargo:rerun-if-changed={}", webui.join("src").display());
     println!(
         "cargo:rerun-if-changed={}",
         webui.join("tsconfig.json").display()
@@ -61,7 +58,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         webui.join("style.css").display()
     );
 
-    // ══ HTML integrity check ══
+    // ══ HTML shell check ══
+    //
+    // The markup now lives in `src/ui.tsx`; index.html is only a shell. What
+    // still has to hold is that the shell can host the app at all -- a missing
+    // mount point or script tag is a blank page with no error anywhere.
     {
         let html_path = webui.join("index.html");
         let css_path = webui.join("style.css");
@@ -78,41 +79,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| format!("cannot read webui/index.html: {error}"))?;
 
         let required = [
-            ("</head>", "closing head tag"),
-            ("<body>", "opening body tag"),
+            (
+                "id=\"root\"",
+                "React mount point -- without it nothing renders",
+            ),
+            (
+                "dist/main.js",
+                "module script tag -- without it no code loads",
+            ),
+            ("style.css", "stylesheet link"),
             ("</body>", "closing body tag"),
             ("</html>", "closing html tag"),
-            (
-                "<header>",
-                "opening header -- contains connection dot and API base",
-            ),
-            ("</header>", "closing header"),
-            (
-                "id=\"message-input\"",
-                "message input -- user can't send messages without it",
-            ),
-            ("id=\"send-button\"", "send button"),
-            ("id=\"content-area\"", "content area -- streams render here"),
-            ("id=\"stream-list\"", "stream list -- session navigation"),
-            ("id=\"tab-live\"", "Live tab"),
-            ("id=\"tab-transcript\"", "Transcript tab"),
-            (
-                "id=\"tab-info\"",
-                "Info tab -- session tools and system prompt",
-            ),
-            ("id=\"status-line\"", "status line -- errors shown here"),
         ];
 
         let mut missing = Vec::new();
-        for (tag, desc) in &required {
-            if !html.contains(tag) {
-                missing.push(format!("  MISSING: '{}' -- {desc}", tag));
+        for (needle, desc) in &required {
+            if !html.contains(needle) {
+                missing.push(format!("  MISSING: '{}' -- {desc}", needle));
             }
         }
 
         if !missing.is_empty() {
             return Err(format!(
-                "webui/index.html is structurally broken. Required elements missing:\n{}\n\
+                "webui/index.html is structurally broken. Required parts missing:\n{}\n\
                  The Web UI will show a blank page. Fix webui/index.html and rebuild.",
                 missing.join("\n")
             )
@@ -127,18 +116,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // `npm ci` gives a clean, deterministic install from package-lock.json
-    // (removes a stale/broken node_modules first). Check for the actual
-    // compiler entry file, not just the directory, so a broken install is
-    // caught and reinstalled rather than silently skipped.
-    if !webui
+    // (removes a stale/broken node_modules first). Check for the actual entry
+    // files, not just the directories, so a broken install is caught and
+    // reinstalled rather than silently skipped.
+    //
+    // `--include=dev` is not redundant: with NODE_ENV=production npm defaults to
+    // `omit=dev`, which not only skips devDependencies but prunes the ones
+    // already installed. Both tools we need are devDependencies, so without
+    // this flag such an environment produces an empty node_modules and a build
+    // that fails while npm reports success.
+    let tsc_js = webui
         .join("node_modules")
         .join("typescript")
         .join("lib")
-        .join("tsc.js")
-        .exists()
-    {
+        .join("tsc.js");
+    let esbuild_js = webui
+        .join("node_modules")
+        .join("esbuild")
+        .join("bin")
+        .join("esbuild");
+    if !tsc_js.exists() || !esbuild_js.exists() {
         let status = Command::new(&npm_cmd)
-            .args(["ci"])
+            .args(["ci", "--include=dev"])
             .current_dir(&webui)
             .status()
             .map_err(|error| format!("webui: cannot run `{npm_cmd} ci`: {error}"))?;
@@ -164,39 +163,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let staging = out_dir.join("webui");
     std::fs::create_dir_all(&staging)?;
 
-    // Run the TypeScript compiler directly via `node lib/tsc.js`, bypassing
-    // the npm/npx shim and PATH resolution (which can hit a Windows Store
-    // `tsc.exe` stub that exits 0 without compiling anything). `--outDir`
-    // overrides the `dist` from tsconfig.json.
-    let tsc_js = webui
-        .join("node_modules")
-        .join("typescript")
-        .join("lib")
-        .join("tsc.js");
+    // Both tools are invoked as `node <entry.js>`, never through a PATH lookup
+    // or an npm shim: on Windows a Microsoft Store `tsc.exe` stub sits on PATH
+    // and exits 0 without compiling anything.
+    //
+    // Two tools, two jobs: tsc type-checks (esbuild strips types without
+    // checking them, so skipping this would let type errors reach the browser),
+    // esbuild bundles (React ships CJS only -- it cannot be loaded by a browser
+    // unbundled).
     let tsconfig = webui.join("tsconfig.json");
     let status = Command::new(&node_cmd)
         .arg(&tsc_js)
+        .arg("--noEmit")
         .arg("--project")
         .arg(&tsconfig)
-        .arg("--outDir")
-        .arg(&staging)
         .current_dir(&webui)
         .status()
         .map_err(|error| format!("webui: cannot run `{node_cmd} tsc.js`: {error}"))?;
     if !status.success() {
         return Err(format!(
-            "webui: tsc failed (exit code {})",
+            "webui: tsc type check failed (exit code {})",
             status.code().unwrap_or(-1)
         )
         .into());
     }
 
-    // tsc must have emitted the bundle; a silent exit-0 without main.js means
-    // the compiler found no input files (tsconfig include/rootDir).
-    let main_js = staging.join("main.js");
+    // `--define:process.env.NODE_ENV` is mandatory, not an optimisation: React's
+    // CJS entry branches on it, and an unreplaced `process` reference throws in
+    // a browser.
+    let bundle = staging.join("main.js");
+    let bundle_status = Command::new(&node_cmd)
+        .arg(&esbuild_js)
+        .arg(webui.join("src").join("main.tsx"))
+        .arg("--bundle")
+        .arg("--format=esm")
+        .arg("--target=es2020")
+        .arg("--minify")
+        .arg("--define:process.env.NODE_ENV=\"production\"")
+        .arg(format!("--outfile={}", bundle.display()))
+        .current_dir(&webui)
+        .status()
+        .map_err(|error| format!("webui: cannot run `{node_cmd} esbuild`: {error}"))?;
+    if !bundle_status.success() {
+        return Err(format!(
+            "webui: esbuild failed (exit code {})",
+            bundle_status.code().unwrap_or(-1)
+        )
+        .into());
+    }
+
+    // A silent exit-0 without a bundle means esbuild found no entry point.
+    let main_js = bundle;
     if !main_js.exists() {
         return Err(format!(
-            "webui: tsc did not emit {} -- check webui/tsconfig.json (include/rootDir) and webui/src/",
+            "webui: esbuild did not emit {} -- check webui/src/main.tsx",
             main_js.display()
         )
         .into());
